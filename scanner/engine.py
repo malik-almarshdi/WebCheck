@@ -1,0 +1,236 @@
+"""Scan orchestration: runs every checker in order and assembles the result.
+
+This module is framework-independent; the Flask app calls :func:`run_scan`
+from a background thread and reads progress through the ``progress`` callback.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from .crawler import crawl_site, normalize_url
+from .findings import FAILED, INFO, PASSED, SEVERITY_ORDER, WARNING, CheckResult, Finding
+from .http_client import RateLimiter, SafeHttpClient
+from .image_checker import check_images
+from .link_checker import check_links
+from .security_checker import check_security_headers
+from .seo_checker import check_alt_text, check_js_rendering, check_meta_descriptions, check_titles
+from .url_safety import normalize_input_url, validate_url
+from .website_checker import check_availability
+
+SKIPPED = "skipped"
+
+LIMITS = {
+    "max_pages": (1, 50, 20),    # (min, max, default)
+    "max_depth": (0, 5, 3),
+    "max_links": (1, 500, 300),
+    "max_images": (1, 500, 300),
+}
+
+
+@dataclass
+class ScanOptions:
+    max_pages: int = 20
+    max_depth: int = 3
+    max_links: int = 300
+    max_images: int = 300
+    check_external_images: bool = False
+    request_interval: float = 0.2   # seconds between requests (rate limit)
+    max_duration: float = 300.0     # hard limit for one scan, seconds
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> "ScanOptions":
+        data = data or {}
+        values = {}
+        for key, (lo, hi, default) in LIMITS.items():
+            try:
+                v = int(data.get(key, default))
+            except (TypeError, ValueError):
+                v = default
+            values[key] = max(lo, min(hi, v))
+        values["check_external_images"] = data.get("check_external_images") is True
+        return cls(**values)
+
+
+class StopSignal:
+    """Combines a user cancel event with the scan's time limit.
+
+    Checkers only call ``is_set()``, so they stop for either reason.
+    """
+
+    def __init__(self, cancel_event=None, max_duration: float | None = None):
+        self.cancel_event = cancel_event
+        self.deadline = time.monotonic() + max_duration if max_duration else None
+
+    @property
+    def cancelled(self) -> bool:
+        return bool(self.cancel_event is not None and self.cancel_event.is_set())
+
+    @property
+    def timed_out(self) -> bool:
+        return self.deadline is not None and time.monotonic() >= self.deadline
+
+    def is_set(self) -> bool:
+        return self.cancelled or self.timed_out
+
+
+def prepare_url(raw: str) -> str:
+    """Normalise and validate user input. Raises UnsafeURLError on bad input."""
+    url = normalize_input_url(raw)
+    safe = validate_url(url)
+    return safe.url
+
+
+def _skipped(check_id: str, name: str, category: str) -> CheckResult:
+    return CheckResult(check_id, name, category, status=SKIPPED, summary="Not run — site unavailable")
+
+
+def run_scan(url: str, options: ScanOptions | None = None, progress=None, cancel_event=None,
+             client: SafeHttpClient | None = None) -> dict:
+    """Run a full scan of ``url`` (already validated by :func:`prepare_url`)."""
+    options = options or ScanOptions()
+    client = client or SafeHttpClient(rate_limiter=RateLimiter(options.request_interval))
+    stop = StopSignal(cancel_event, options.max_duration)
+    started_at = datetime.now(timezone.utc)
+    t0 = time.perf_counter()
+
+    def report(stage: str, pct: float, message: str = "", **extra):
+        if progress:
+            progress(stage=stage, percent=round(pct, 1), message=message, **extra)
+
+    checks: list[CheckResult] = []
+    pages = []
+    link_stats = {"checked": 0, "broken": 0}
+    image_stats = {"checked": 0, "broken": 0}
+
+    report("availability", 3, f"Connecting to {url}")
+    first, avail_checks, avail_info = check_availability(
+        client, url, progress=lambda msg: report("availability", 5, msg), stop=stop)
+    checks.extend(avail_checks)
+    site_up = avail_info["state"] == "available"
+
+    if not site_up:
+        checks += [
+            _skipped("broken_links", "Broken internal links", "Links"),
+            _skipped("broken_images", "Broken images", "Images"),
+            _skipped("page_title", "Page titles", "SEO"),
+            _skipped("meta_description", "Meta descriptions", "SEO"),
+            _skipped("alt_text", "Image alt text", "Accessibility"),
+        ]
+        # Security headers are NOT judged here: when the site is unavailable, the
+        # response usually comes from the hosting platform or a protection layer
+        # (error/loading/challenge page), not from the website itself.
+        checks.append(_skipped("security_headers", "Security headers", "Security"))
+    else:
+        # ---- Crawl ------------------------------------------------------------
+        crawl_start = normalize_url(first.final_url) or first.final_url
+
+        def crawl_progress(n, page_url):
+            report("crawling", 8 + 47 * min(1.0, n / options.max_pages),
+                   f"Crawled {n} page(s): {page_url}", pages_scanned=n)
+
+        report("crawling", 8, "Discovering pages")
+        crawl = crawl_site(client, crawl_start, options.max_pages, options.max_depth,
+                           progress=crawl_progress, cancel_event=stop, first_fetch=first)
+        pages = crawl.pages
+
+        # ---- Links ------------------------------------------------------------
+        def link_progress(done, total):
+            frac = done / total if total else 1
+            report("links", 55 + 20 * frac, f"Checked {done} of {total} internal links", links_checked=done)
+
+        report("links", 55, "Checking internal links")
+        link_check, link_stats = check_links(client, crawl, options.max_links, link_progress, stop)
+        checks.append(link_check)
+
+        # ---- Images -----------------------------------------------------------
+        def image_progress(done, total):
+            frac = done / total if total else 1
+            report("images", 75 + 17 * frac, f"Checked {done} of {total} images", images_checked=done)
+
+        report("images", 75, "Checking images")
+        image_check, image_stats = check_images(client, crawl, options.max_images, image_progress, stop,
+                                               include_external=options.check_external_images)
+        checks.append(image_check)
+
+        # ---- On-page + headers --------------------------------------------------
+        report("analysis", 93, "Analysing titles, meta descriptions, alt text and headers")
+        checks.append(check_titles(crawl))
+        checks.append(check_meta_descriptions(crawl))
+        alt_check, _ = check_alt_text(crawl)
+        checks.append(alt_check)
+        checks.append(check_js_rendering(crawl))
+        checks += check_security_headers(first.final_url, first.headers)
+
+        if not first.is_html:
+            avail_checks[0].findings.append(Finding(
+                "availability", "Start URL is not an HTML page", "Availability", INFO, first.final_url,
+                f"The start URL returned '{(first.content_type or 'unknown').split(';')[0]}' rather than HTML, "
+                "so there were no pages to crawl or analyse.",
+                "Scan the site's home page (or another HTML page) instead.",
+                locations=[{"page": first.final_url, "where": f"Content-Type: {first.content_type or 'missing'}"}],
+            ))
+        if crawl.limit_reached:
+            avail_checks[0].findings.append(Finding(
+                "availability", "Page limit reached", "Availability", INFO, crawl.start_url,
+                f"The crawl stopped after {options.max_pages} pages. Some pages were not analysed.",
+                "Increase the page limit or scan specific sections separately.",
+            ))
+
+    cancelled = stop.cancelled
+    timed_out = stop.timed_out and not cancelled
+    if timed_out:
+        checks[0].findings.append(Finding(
+            "availability", "Scan time limit reached", "Availability", INFO, url,
+            f"The scan stopped after the {int(options.max_duration)}-second limit; results are partial.",
+            "Lower the page limit or scan a smaller section of the site.",
+        ))
+    findings = [f for c in checks for f in c.findings]
+    findings.sort(key=lambda f: (SEVERITY_ORDER.index(f.severity), f.category, f.url))
+    severity_counts = {s: 0 for s in SEVERITY_ORDER}
+    for f in findings:
+        severity_counts[f.severity] += 1
+
+    counted = [c for c in checks if c.status != SKIPPED]
+    finished_at = datetime.now(timezone.utc)
+    result = {
+        "target_url": url,
+        "final_url": first.final_url,
+        "started_at": started_at.isoformat(),
+        "finished_at": finished_at.isoformat(),
+        "duration_s": round(time.perf_counter() - t0, 2),
+        "cancelled": cancelled,
+        "timed_out": timed_out,
+        "site_reachable": first.error is None,
+        "site_up": site_up,
+        "availability": {
+            **avail_info,
+            "status_code": first.status_code,
+            "response_time_ms": first.elapsed_ms,
+            "error": first.error,
+            "redirects": first.redirects,
+            "server": (first.headers or {}).get("Server"),
+        },
+        "options": options.__dict__,
+        "summary": {
+            "pages_scanned": len(pages),
+            "links_checked": link_stats.get("checked", 0),
+            "broken_links": link_stats.get("broken", 0),
+            "images_checked": image_stats.get("checked", 0),
+            "broken_images": image_stats.get("broken", 0),
+            "total_issues": sum(v for k, v in severity_counts.items() if k != INFO),
+            "informational": severity_counts[INFO],
+            "passed_checks": sum(1 for c in counted if c.status == PASSED),
+            "failed_checks": sum(1 for c in counted if c.status == FAILED),
+            "warning_checks": sum(1 for c in counted if c.status == WARNING),
+            "skipped_checks": sum(1 for c in checks if c.status == SKIPPED),
+            "requests_made": client.request_count,
+            "severity_counts": severity_counts,
+        },
+        "checks": [c.to_dict() for c in checks],
+        "pages": [p.to_dict() for p in pages],
+        "findings": [f.to_dict() for f in findings],
+    }
+    report("done", 100, "Scan complete")
+    return result

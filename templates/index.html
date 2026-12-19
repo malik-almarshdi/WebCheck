@@ -1,0 +1,301 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row g-4">
+  <!-- ============ Main column ============ -->
+  <div class="col-xl-9">
+
+    <!-- Scan panel -->
+    <section id="scan" class="card-glass scan-hero mb-4">
+      <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 mb-4">
+        <div>
+          <span class="eyebrow"><i class="bi bi-lightning-charge-fill"></i> Website quality scanner</span>
+          <h1 class="hero-title mt-2 mb-2">Find broken links, missing metadata &amp; weak headers</h1>
+          <p class="hero-sub mb-0">Enter any publicly accessible website. WebCheck crawls up to 50 pages and reports what needs fixing.</p>
+        </div>
+      </div>
+
+      <form id="scanForm" novalidate autocomplete="off">
+        <div class="scan-input-wrap">
+          <i class="bi bi-globe2 scan-input-icon"></i>
+          <input id="urlInput" type="text" inputmode="url" class="form-control scan-input" placeholder="https://www.example.com" aria-label="Website URL" maxlength="2048" required>
+          <button id="startBtn" type="submit" class="btn btn-primary btn-glow scan-btn">
+            <span class="btn-label"><i class="bi bi-play-fill"></i> Start Scan</span>
+            <span class="btn-loading d-none"><span class="spinner-border spinner-border-sm me-2"></span>Scanning…</span>
+          </button>
+        </div>
+        <div id="urlFeedback" class="form-error d-none" role="alert"></div>
+
+        <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3 mt-3">
+          <p class="use-note mb-0"><i class="bi bi-shield-check"></i> Scans public pages only, with polite, read-only requests. Please use responsibly.</p>
+          <button class="btn btn-link options-toggle p-0" type="button" data-bs-toggle="collapse" data-bs-target="#scanOptions" aria-expanded="false">
+            <i class="bi bi-sliders"></i> Scan options
+          </button>
+        </div>
+
+        <div class="collapse" id="scanOptions">
+          <div class="options-panel row g-3 mt-1">
+            <div class="col-sm-6 col-lg-3">
+              <label for="optPages" class="form-label">Max pages</label>
+              <select id="optPages" class="form-select">
+                <option value="5">5 pages</option>
+                <option value="10">10 pages</option>
+                <option value="20" selected>20 pages (default)</option>
+                <option value="35">35 pages</option>
+                <option value="50">50 pages</option>
+              </select>
+            </div>
+            <div class="col-sm-6 col-lg-3">
+              <label for="optDepth" class="form-label">Crawl depth</label>
+              <select id="optDepth" class="form-select">
+                <option value="0">0 – start page only</option>
+                <option value="1">1 level</option>
+                <option value="2">2 levels</option>
+                <option value="3" selected>3 levels (default)</option>
+                <option value="4">4 levels</option>
+                <option value="5">5 levels</option>
+              </select>
+            </div>
+            <div class="col-lg-6 d-flex flex-column justify-content-end gap-2">
+              <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" role="switch" id="optExternalImages">
+                <label class="form-check-label small" for="optExternalImages">Also check images hosted on other domains (CDNs)</label>
+              </div>
+              <p class="options-note mb-0"><i class="bi bi-info-circle"></i> Requests are rate-limited, only GET/HEAD are sent, forms are never submitted and other domains are never crawled. Scans stop after 5 minutes.</p>
+            </div>
+          </div>
+        </div>
+      </form>
+    </section>
+
+    <!-- Error alert -->
+    <div id="errorBox" class="alert alert-app alert-danger d-none d-flex align-items-start gap-3" role="alert">
+      <i class="bi bi-exclamation-octagon-fill fs-5"></i>
+      <div class="flex-grow-1"><strong id="errorTitle">Scan failed</strong><div id="errorMsg" class="small"></div></div>
+      <button type="button" class="btn-close" aria-label="Close" id="errorClose"></button>
+    </div>
+
+    <!-- Progress panel -->
+    <section id="progressPanel" class="card-glass mb-4 d-none" aria-live="polite">
+      <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
+        <div class="min-w-0">
+          <div class="section-label">Scan in progress</div>
+          <div class="progress-url text-truncate" id="progressUrl"></div>
+        </div>
+        <button id="cancelBtn" class="btn btn-outline-light btn-sm"><i class="bi bi-x-circle"></i> Cancel</button>
+      </div>
+      <ol class="stage-list" id="stageList">
+        <li data-stage="availability"><span class="dot"></span>Availability</li>
+        <li data-stage="crawling"><span class="dot"></span>Crawling pages</li>
+        <li data-stage="links"><span class="dot"></span>Checking links</li>
+        <li data-stage="images"><span class="dot"></span>Checking images</li>
+        <li data-stage="analysis"><span class="dot"></span>Analysis</li>
+      </ol>
+      <div class="progress app-progress my-3" role="progressbar" aria-label="Scan progress" aria-valuemin="0" aria-valuemax="100">
+        <div id="progressBar" class="progress-bar" style="width:0%"></div>
+      </div>
+      <div class="d-flex flex-column flex-md-row justify-content-between gap-2 small">
+        <span id="progressMsg" class="text-secondary progress-msg">Starting…</span>
+        <span class="text-nowrap progress-counters">
+          <span><i class="bi bi-file-earmark-text"></i> <b id="pcPages">0</b> pages</span>
+          <span><i class="bi bi-link-45deg"></i> <b id="pcLinks">0</b> links</span>
+          <span><i class="bi bi-image"></i> <b id="pcImages">0</b> images</span>
+          <span class="pc-pct"><b id="pcPct">0</b>%</span>
+        </span>
+      </div>
+    </section>
+
+    <!-- Empty state -->
+    <section id="emptyState" class="card-glass empty-state mb-4">
+      <div class="row align-items-center g-4">
+        <div class="col-lg-5 text-center text-lg-start">
+          <div class="empty-icon"><i class="bi bi-radar"></i></div>
+          <h2 class="h4 fw-bold mt-3">No scan results yet</h2>
+          <p class="text-secondary mb-0">Run your first scan above. Results, charts and a downloadable PDF report will appear here.</p>
+        </div>
+        <div class="col-lg-7">
+          <div class="check-tiles">
+            <div class="check-tile"><i class="bi bi-activity"></i><div><b>Availability</b><span>Status code &amp; response time</span></div></div>
+            <div class="check-tile"><i class="bi bi-link-45deg"></i><div><b>Broken links</b><span>Internal 4xx / 5xx links</span></div></div>
+            <div class="check-tile"><i class="bi bi-image"></i><div><b>Broken images</b><span>Failed image requests</span></div></div>
+            <div class="check-tile"><i class="bi bi-type-h1"></i><div><b>Page titles</b><span>Missing or empty &lt;title&gt;</span></div></div>
+            <div class="check-tile"><i class="bi bi-card-text"></i><div><b>Meta descriptions</b><span>Missing search snippets</span></div></div>
+            <div class="check-tile"><i class="bi bi-universal-access"></i><div><b>Alt text</b><span>Images without alt</span></div></div>
+            <div class="check-tile"><i class="bi bi-shield-lock"></i><div><b>Security headers</b><span>CSP, HSTS, XCTO, XFO</span></div></div>
+            <div class="check-tile"><i class="bi bi-lock"></i><div><b>HTTPS</b><span>Encrypted delivery</span></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Results -->
+    <section id="results" class="d-none">
+      <div class="results-head card-glass mb-4">
+        <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 align-items-lg-center">
+          <div class="min-w-0">
+            <div class="d-flex align-items-center gap-2 flex-wrap mb-1">
+              <span class="section-label mb-0">Scan report</span>
+              <span id="resStatusBadge" class="status-badge"></span>
+              <span id="resCancelled" class="status-badge warn d-none"><i class="bi bi-pause-circle"></i> Partial (cancelled)</span>
+              <span id="resTimedOut" class="status-badge warn d-none"><i class="bi bi-hourglass-bottom"></i> Partial (time limit)</span>
+            </div>
+            <h2 class="res-url text-truncate mb-1"><a id="resUrl" href="#" target="_blank" rel="noopener noreferrer nofollow"></a></h2>
+            <div class="res-meta">
+              <span><i class="bi bi-calendar3"></i> <span id="resDate"></span></span>
+              <span><i class="bi bi-stopwatch"></i> <span id="resDuration"></span></span>
+              <span><i class="bi bi-hdd-network"></i> <span id="resRequests"></span> requests</span>
+            </div>
+          </div>
+          <div class="d-flex gap-2 flex-shrink-0">
+            <button id="rescanBtn" class="btn btn-outline-light"><i class="bi bi-arrow-repeat"></i> Re-scan</button>
+            <a id="pdfBtn" class="btn btn-primary btn-glow" href="#"><i class="bi bi-file-earmark-pdf"></i> Export PDF</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Summary cards -->
+      <div class="stat-grid mb-4">
+        <div class="stat-card"><div class="stat-icon blue"><i class="bi bi-file-earmark-text"></i></div><div class="stat-value" id="sPages">0</div><div class="stat-label">Pages scanned</div></div>
+        <div class="stat-card"><div class="stat-icon blue"><i class="bi bi-link-45deg"></i></div><div class="stat-value" id="sLinks">0</div><div class="stat-label">Links checked</div></div>
+        <div class="stat-card"><div class="stat-icon blue"><i class="bi bi-image"></i></div><div class="stat-value" id="sImages">0</div><div class="stat-label">Images checked</div></div>
+        <div class="stat-card"><div class="stat-icon orange"><i class="bi bi-bug"></i></div><div class="stat-value" id="sIssues">0</div><div class="stat-label">Issues found</div></div>
+        <div class="stat-card"><div class="stat-icon green"><i class="bi bi-check2-circle"></i></div><div class="stat-value" id="sPassed">0</div><div class="stat-label">Passed checks</div></div>
+        <div class="stat-card"><div class="stat-icon red"><i class="bi bi-x-octagon"></i></div><div class="stat-value" id="sFailed">0</div><div class="stat-label">Failed checks</div></div>
+        <div class="stat-card"><div class="stat-icon amber"><i class="bi bi-exclamation-triangle"></i></div><div class="stat-value" id="sWarnings">0</div><div class="stat-label">Warnings</div></div>
+      </div>
+
+      <!-- Availability diagnosis (shown when the site was not simply "up") -->
+      <div class="avail-banner mb-4 d-none" id="availBanner" role="status"></div>
+
+      <!-- Availability strip -->
+      <div class="avail-strip card-glass mb-4" id="availStrip"></div>
+
+      <!-- Charts -->
+      <div class="row g-4 mb-4">
+        <div class="col-md-6 col-xl-4">
+          <div class="card-glass h-100">
+            <div class="section-label">Findings by severity</div>
+            <div class="chart-wrap"><canvas id="sevChart" aria-label="Findings by severity chart" role="img"></canvas></div>
+            <div class="chart-empty d-none" id="sevEmpty"><i class="bi bi-emoji-smile"></i> No findings</div>
+          </div>
+        </div>
+        <div class="col-md-6 col-xl-4">
+          <div class="card-glass h-100">
+            <div class="section-label">Check outcomes</div>
+            <div class="chart-wrap"><canvas id="checkChart" aria-label="Check outcomes chart" role="img"></canvas></div>
+          </div>
+        </div>
+        <div class="col-xl-4">
+          <div class="card-glass h-100">
+            <div class="section-label">Issues by category</div>
+            <div class="chart-wrap"><canvas id="catChart" aria-label="Issues by category chart" role="img"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Checks overview -->
+      <div class="card-glass mb-4">
+        <div class="section-label">Checks overview</div>
+        <div class="checks-grid" id="checksGrid"></div>
+      </div>
+
+      <!-- Findings -->
+      <div class="card-glass mb-4" id="findings">
+        <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 mb-3">
+          <div>
+            <div class="section-label mb-1">Detailed results</div>
+            <div class="text-secondary small"><span id="findingsShown">0</span> of <span id="findingsTotal">0</span> findings shown · click a row for details</div>
+          </div>
+          <div class="d-flex flex-column flex-sm-row gap-2">
+            <div class="search-wrap">
+              <i class="bi bi-search"></i>
+              <input id="searchInput" type="search" class="form-control form-control-sm" placeholder="Search issues, URLs…" aria-label="Search findings">
+            </div>
+            <select id="categoryFilter" class="form-select form-select-sm" aria-label="Filter by category">
+              <option value="">All categories</option>
+            </select>
+          </div>
+        </div>
+        <div class="sev-filters mb-3" id="sevFilters" role="group" aria-label="Filter by severity"></div>
+        <div class="table-responsive findings-table-wrap">
+          <table class="table app-table align-middle mb-0">
+            <thead>
+              <tr><th style="width:120px">Severity</th><th>Issue</th><th>Affected URL</th><th class="d-none d-md-table-cell" style="width:130px">Category</th><th style="width:36px"></th></tr>
+            </thead>
+            <tbody id="findingsBody"></tbody>
+          </table>
+          <div id="findingsEmpty" class="table-empty d-none"><i class="bi bi-funnel"></i> No findings match your filters.</div>
+        </div>
+      </div>
+
+      <!-- Pages scanned -->
+      <div class="card-glass mb-4">
+        <div class="section-label">Pages scanned</div>
+        <div class="table-responsive">
+          <table class="table app-table align-middle mb-0">
+            <thead><tr><th>URL</th><th style="width:90px">Status</th><th style="width:110px">Time</th><th class="d-none d-lg-table-cell">Title</th><th class="d-none d-md-table-cell text-end" style="width:90px">Links</th><th class="d-none d-md-table-cell text-end" style="width:90px">Images</th></tr></thead>
+            <tbody id="pagesBody"></tbody>
+          </table>
+          <div id="pagesEmpty" class="table-empty d-none"><i class="bi bi-file-earmark-x"></i> No pages could be analysed.</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ Sidebar ============ -->
+  <aside class="col-xl-3">
+    <div class="card-glass mb-4" id="recent">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <div class="section-label mb-0">Recent scans</div>
+        <span class="text-secondary small">this session</span>
+      </div>
+      <div id="recentList" class="recent-list"></div>
+      <div id="recentEmpty" class="recent-empty"><i class="bi bi-clock-history"></i><span>Your scans from this session will appear here.</span></div>
+    </div>
+
+    <div class="card-glass mb-4 legend-card">
+      <div class="section-label">Severity guide</div>
+      <ul class="legend-list">
+        <li><span class="sev sev-critical">Critical</span> Site down: DNS/connection failure, persistent server error, suspended</li>
+        <li><span class="sev sev-high">High</span> Temporary outage, TLS problems, server errors on linked pages</li>
+        <li><span class="sev sev-medium">Medium</span> Broken links/images, missing titles, no HTTPS</li>
+        <li><span class="sev sev-low">Low</span> Missing meta, alt text, security headers, slow cold start</li>
+        <li><span class="sev sev-info">Info</span> Notes — no action required</li>
+      </ul>
+    </div>
+
+    <div class="card-glass disclaimer-card">
+      <div class="d-flex gap-2">
+        <i class="bi bi-info-circle-fill text-primary"></i>
+        <p class="mb-0">WebCheck performs <b>basic, non-intrusive quality checks</b>. It is <b>not a complete security audit</b>. Missing security headers are hardening recommendations, not confirmed vulnerabilities. It only reads publicly accessible pages: it never logs in or bypasses CAPTCHAs or anti-bot protection. Please use it responsibly.</p>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- About modal -->
+<div class="modal fade" id="aboutModal" tabindex="-1" aria-labelledby="aboutTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content app-modal">
+      <div class="modal-header border-0">
+        <h5 class="modal-title" id="aboutTitle">About WebCheck</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p>WebCheck crawls a website (same domain only) and runs real HTTP checks for availability, broken internal links, broken images, page titles, meta descriptions, image alt text and common security headers.</p>
+        <p class="mb-2"><b>Safety rules</b></p>
+        <ul class="small text-secondary">
+          <li>Private, loopback, link-local and internal network addresses are blocked — including on every redirect.</li>
+          <li>Requests are rate-limited, time-limited and capped (default 20 pages).</li>
+          <li>Only GET and HEAD requests are sent. Forms are never submitted.</li>
+          <li>No exploitation, authentication bypass or intrusive testing is attempted.</li>
+        </ul>
+        <p class="small text-secondary mb-0">This tool is not a complete security audit.</p>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+{% endblock %}
