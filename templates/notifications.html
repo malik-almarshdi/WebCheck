@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Notifications – WebCheck{% endblock %}
+{% block nav_links %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><i class="bi bi-bell"></i> Alerts</span>
+    <h1 class="page-title mt-2">Notifications</h1>
+  </div>
+  {% if items|selectattr('read_at', 'none')|list %}
+  <form method="post" action="{{ url_for('notifications.read_all_page') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-sm btn-outline-light" type="submit"><i class="bi bi-check2-all"></i> Mark all as read</button>
+  </form>
+  {% endif %}
+</div>
+<section class="card-glass panel">
+  {% if not items %}
+  <div class="empty-state text-center"><div class="empty-icon"><i class="bi bi-bell-slash"></i></div>
+    <p class="muted mt-3 mb-0">No notifications. You will be told here when a monitored website goes down or gets new critical or high-severity issues.</p></div>
+  {% else %}
+  <ul class="notif-list" id="notificationList">
+    {% for n in items %}
+    <li class="notif {{ 'notif-unread' if n.read_at is none else '' }}">
+      <div class="d-flex justify-content-between gap-3">
+        <div>
+          <span class="sev sev-{{ n.severity }}">{{ {'site_down': 'Down', 'site_recovered': 'Recovered', 'new_issues': 'New issues'}[n.kind] }}</span>
+          <span class="fw-semibold ms-1">{{ n.title }}</span>
+          <div class="notif-body">{{ n.body }}</div>
+          <div class="muted small mt-1">{{ n.created_at.strftime('%Y-%m-%d %H:%M') }} UTC
+            {% if n.website_id %} · <a href="{{ url_for('websites.detail_page', website_id=n.website_id) }}">Website</a>{% endif %}
+            {% if n.scan_id %} · <a href="{{ url_for('dashboard', scan=n.scan_id) }}">Scan</a>{% endif %}</div>
+        </div>
+        {% if n.read_at is none %}
+        <form method="post" action="{{ url_for('notifications.read_page', nid=n.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-sm btn-outline-light" type="submit" title="Mark as read"><i class="bi bi-check2"></i></button>
+        </form>
+        {% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

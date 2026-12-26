@@ -84,6 +84,31 @@
 </section>
 {% endif %}
 
+{% if health.recommendations %}
+<section class="card-glass panel mb-4" id="recommendationsPanel">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <div class="section-label mb-0">Recommendations</div>
+    <span class="muted small">Ordered by the score points each fix gives back</span>
+  </div>
+  {% for r in health.recommendations[:8] %}
+  <div class="reco">
+    <div class="d-flex justify-content-between gap-3">
+      <div><span class="muted small">#{{ r.priority }}</span> <span class="sev sev-{{ r.severity }}">{{ r.severity|capitalize }}</span>
+        <span class="fw-semibold ms-1">{{ r.issue_type }}</span>{% if r.count > 1 %} <span class="muted small">· {{ r.count }} places</span>{% endif %}
+        {% if r.is_new %} <span class="chip chip-new small ms-1">New</span>{% endif %}</div>
+      {% if r.score_gain %}<span class="reco-gain" title="Health score after fixing every occurrence">+{{ r.score_gain }} points</span>{% endif %}
+    </div>
+    <dl class="mb-0">
+      {% if r.why %}<dt>Why it matters</dt><dd>{{ r.why }}</dd>{% endif %}
+      {% if r.how %}<dt>How to fix</dt><dd>{{ r.how }}</dd>{% endif %}
+      <dt>Where</dt><dd>{% for u in r.urls %}<div class="site-url">{{ u }}</div>{% endfor %}{% if r.more_urls %}<div class="muted small">and {{ r.more_urls }} more</div>{% endif %}</dd>
+    </dl>
+  </div>
+  {% endfor %}
+  {% if health.recommendations|length > 8 %}<p class="muted small mt-2 mb-0">{{ health.recommendations|length - 8 }} more in the full scan report.</p>{% endif %}
+</section>
+{% endif %}
+
 {% if health.trend|length > 1 %}
 <section class="card-glass panel mb-4">
   <div class="section-label">Quality trend</div>

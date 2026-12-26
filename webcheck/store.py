@@ -195,8 +195,12 @@ class ScanStore:
             log.exception("could not score scan", extra={"event": "score_failed", "scan_id": scan_id})
             return None
 
+    notifier = None                          # webcheck.notifications.NotificationService, set by the app
+
     def after_finish(self, session, scan_id: str) -> None:
-        """Extension point for later milestones (scores, history, notifications), same transaction."""
+        """Runs in the same transaction as the saved result (alerts use their own SAVEPOINT)."""
+        if self.notifier is not None:
+            self.notifier.on_scan_finished(session, scan_id)
 
     @staticmethod
     def _finding_rows(scan_id: str, findings: list[dict]) -> list[Finding]:

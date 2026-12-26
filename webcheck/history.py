@@ -89,6 +89,12 @@ class HistoryService:
             "new": new[:LIST_LIMIT], "resolved": resolved[:LIST_LIMIT], "recurring": recurring[:LIST_LIMIT],
         }
 
+    def fingerprints(self, scan_id: str) -> list[str]:
+        """Fingerprints in the order of result["findings"] (findings.position)."""
+        with self.db.session() as s:
+            return list(s.scalars(select(Finding.fingerprint).where(Finding.scan_id == scan_id)
+                                  .order_by(Finding.position)))
+
     def trend(self, user_id, website_id, limit: int = 30) -> list[dict]:
         """Completed scans, oldest first: score, issue counts, availability and category scores."""
         with self.db.session() as s:

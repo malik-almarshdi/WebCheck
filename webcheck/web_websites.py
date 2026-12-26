@@ -214,15 +214,26 @@ def _history():
     return current_app.extensions["webcheck_history"]
 
 
+def recommendations_for(latest, changes) -> list[dict]:
+    from webcheck.recommendations import recommendations
+    if latest is None or latest.result is None:
+        return []
+    new = {i["fingerprint"] for i in (changes or {}).get("new", [])} if changes and changes.get("previous_scan_id") \
+        else set()
+    return recommendations(latest.result, new_fingerprints=new, fingerprints=_history().fingerprints(latest.id))
+
+
 def health_payload(user_id, site) -> dict:
     latest = _history().latest_completed(user_id, site.id)
+    changes = _history().changes(user_id, latest.id) if latest else None
     return {
         "website_id": str(site.id),
         "latest_scan_id": latest.id if latest else None,
         "health": latest.score_breakdown if latest else None,
         "availability": latest.availability_state if latest else None,
-        "changes": _history().changes(user_id, latest.id) if latest else None,
+        "changes": changes,
         "trend": _history().trend(user_id, site.id),
+        "recommendations": recommendations_for(latest, changes),
     }
 
 
@@ -233,6 +244,16 @@ def api_health(website_id):
     if site is None:
         return _api_error("Website not found.", 404)
     return jsonify({"ok": True, **health_payload(current_user().id, site)})
+
+
+@bp.get("/api/websites/<website_id>/recommendations")
+@login_required
+def api_recommendations(website_id):
+    site = _svc().get(current_user().id, website_id)
+    if site is None:
+        return _api_error("Website not found.", 404)
+    payload = health_payload(current_user().id, site)
+    return jsonify({"ok": True, "scan_id": payload["latest_scan_id"], "recommendations": payload["recommendations"]})
 
 
 @bp.get("/api/websites/<website_id>/scans/<scan_id>/changes")

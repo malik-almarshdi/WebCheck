@@ -135,6 +135,45 @@ class Scan(Base):
     )
 
 
+NOTIFICATION_KINDS = ("new_issues", "site_down", "site_recovered")
+
+
+class Notification(Base):
+    """An in-app alert for one user. ``dedupe_key`` is unique per user, so a re-saved scan never alerts twice."""
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    website_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("websites.id", ondelete="CASCADE"))
+    scan_id: Mapped[str | None] = mapped_column(ForeignKey("scans.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(16))
+    title: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    dedupe_key: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(_in("kind", NOTIFICATION_KINDS), name="ck_notifications_kind"),
+        CheckConstraint(_in("severity", SEVERITIES), name="ck_notifications_severity"),
+        Index("uq_notifications_user_dedupe", "user_id", "dedupe_key", unique=True),
+        Index("ix_notifications_user_unread", "user_id", text("created_at DESC"),
+              postgresql_where=text("read_at IS NULL")),
+        Index("ix_notifications_user_created", "user_id", text("created_at DESC")),
+    )
+
+
+class AlertedIssue(Base):
+    """When a website's issue (by fingerprint) was last alerted: an issue is not re-alerted within a week."""
+    __tablename__ = "alerted_issues"
+
+    website_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("websites.id", ondelete="CASCADE"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    last_alerted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Finding(Base):
     __tablename__ = "findings"
 

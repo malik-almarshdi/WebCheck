@@ -101,6 +101,10 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         app.extensions["webcheck_websites"] = WebsiteService(db)
         from webcheck.history import HistoryService
         app.extensions["webcheck_history"] = HistoryService(db)
+        from webcheck.notifications import NotificationService
+        from webcheck.web_notifications import bp as notifications_bp
+        store.notifier = app.extensions["webcheck_notifications"] = NotificationService(db)
+        app.register_blueprint(notifications_bp)
         app.register_blueprint(websites_bp)
     if store is None:
         log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
