@@ -25,6 +25,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 SCAN_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
 ACTIVE_SCAN_STATUSES = ("queued", "running")
 SEVERITIES = ("critical", "high", "medium", "low", "info")
+MONITORING_FREQUENCIES = ("daily", "weekly")
 RESULT_SCHEMA_VERSION = 1
 
 
@@ -73,8 +74,15 @@ class Website(Base):
     normalized_url: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # M1.5 monitoring: when enabled, the scheduler scans it once next_scan_at has passed
+    monitoring_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    monitoring_frequency: Mapped[str] = mapped_column(String(8), server_default="daily")
+    next_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
+        CheckConstraint(_in("monitoring_frequency", MONITORING_FREQUENCIES), name="ck_websites_frequency"),
+        Index("ix_websites_due", "next_scan_at", postgresql_where=text("monitoring_enabled")),
         Index("uq_websites_user_url", "user_id", "normalized_url", unique=True),
         Index("ix_websites_user_name", "user_id", "name"),
     )

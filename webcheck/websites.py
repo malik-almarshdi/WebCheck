@@ -120,6 +120,36 @@ class WebsiteService:
             raise WebsiteError("You have already added this website.") from None
         return site
 
+    def set_monitoring(self, user_id, website_id, enabled, frequency=None) -> Website:
+        """Turn scheduled scans on or off. Turning on schedules the first scan within a few minutes."""
+        from webcheck.models import MONITORING_FREQUENCIES
+        from webcheck.scheduler import first_scan_time
+        site = self.get(user_id, website_id)
+        if site is None:
+            raise LookupError("website not found")
+        if not isinstance(enabled, bool):
+            raise WebsiteError("'enabled' must be true or false.")
+        frequency = frequency or site.monitoring_frequency
+        if frequency not in MONITORING_FREQUENCIES:
+            raise WebsiteError("Frequency must be 'daily' or 'weekly'.")
+        with self.db.session() as s:
+            row = s.get(Website, site.id)
+            turning_on = enabled and not row.monitoring_enabled
+            changed_freq = frequency != row.monitoring_frequency
+            row.monitoring_enabled, row.monitoring_frequency = enabled, frequency
+            if not enabled:
+                row.next_scan_at = None
+            elif turning_on or row.next_scan_at is None:
+                row.next_scan_at = first_scan_time()
+            elif changed_freq and row.last_scheduled_at is not None:
+                from webcheck.scheduler import INTERVALS
+                row.next_scan_at = max(row.last_scheduled_at + INTERVALS[frequency], first_scan_time())
+            row.updated_at = datetime.now(timezone.utc)
+            site = row
+        log.info("monitoring changed", extra={"event": "monitoring_changed", "website_id": str(site.id),
+                                              "enabled": enabled, "frequency": frequency})
+        return site
+
     def delete(self, user_id, website_id) -> bool:
         site = self.get(user_id, website_id)
         if site is None:
@@ -133,6 +163,8 @@ class WebsiteService:
 def website_public(site: Website, latest: Scan | None = None, **extra) -> dict:
     data = {"id": str(site.id), "name": site.name, "url": site.url,
             "created_at": site.created_at.isoformat() if site.created_at else None,
+            "monitoring": {"enabled": bool(site.monitoring_enabled), "frequency": site.monitoring_frequency,
+                           "next_scan_at": site.next_scan_at.isoformat() if site.next_scan_at else None},
             "latest_scan": scan_public(latest, include_result=False) if latest is not None else None}
     data.update(extra)
     return data

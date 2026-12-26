@@ -93,6 +93,20 @@ def edit_page(website_id):
     return redirect(url_for("websites.detail_page", website_id=site.id))
 
 
+@bp.post("/websites/<website_id>/monitoring")
+@login_required
+def monitoring_page(website_id):
+    check_csrf()
+    site = _site_or_404(website_id)
+    try:
+        _svc().set_monitoring(current_user().id, site.id, request.form.get("enabled") == "1",
+                              request.form.get("frequency") or None)
+        flash("Monitoring updated.", "success")
+    except WebsiteError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("websites.detail_page", website_id=site.id))
+
+
 @bp.post("/websites/<website_id>/delete")
 @login_required
 def delete_page(website_id):
@@ -153,8 +167,18 @@ def api_update(website_id):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _api_error("Send a JSON body with 'name' and/or 'url'.", 400)
+    monitoring = data.get("monitoring")
+    if monitoring is not None and not isinstance(monitoring, dict):
+        return _api_error("'monitoring' must be an object with 'enabled' and optionally 'frequency'.", 400)
     try:
-        site = _svc().update(current_user().id, website_id, name=data.get("name"), url=data.get("url"))
+        site = _svc().get(current_user().id, website_id)
+        if site is None:
+            raise LookupError
+        if "name" in data or "url" in data:
+            site = _svc().update(current_user().id, website_id, name=data.get("name"), url=data.get("url"))
+        if monitoring is not None:
+            site = _svc().set_monitoring(current_user().id, website_id, monitoring.get("enabled"),
+                                         monitoring.get("frequency"))
     except LookupError:
         return _api_error("Website not found.", 404)
     except WebsiteError as exc:

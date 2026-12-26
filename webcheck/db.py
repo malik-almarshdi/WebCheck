@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 log = logging.getLogger("webcheck.db")
 ROOT = Path(__file__).resolve().parents[1]
+LOCK_TIMEOUT_MS = 10_000
 
 
 class DatabaseError(RuntimeError):
@@ -54,7 +55,9 @@ class Database:
         self.url = normalise_url(url)
         self.engine: Engine = create_engine(
             self.url, pool_size=pool_size, max_overflow=5, pool_pre_ping=True, pool_recycle=1800, echo=echo,
-            connect_args={"connect_timeout": 10, "application_name": "webcheck"})
+            # lock_timeout: a lock conflict raises after 10 s instead of hanging a worker or request forever
+            connect_args={"connect_timeout": 10, "application_name": "webcheck",
+                          "options": f"-c lock_timeout={LOCK_TIMEOUT_MS}"})
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     @contextmanager

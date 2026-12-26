@@ -43,6 +43,23 @@
     </section>
   </div>
   <div class="col-lg-4">
+    <section class="card-glass panel mb-4" id="monitoringPanel">
+      <div class="section-label">Monitoring</div>
+      <form method="post" action="{{ url_for('websites.monitoring_page', website_id=site.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-check form-switch mb-2">
+          <input class="form-check-input" type="checkbox" role="switch" id="monEnabled" name="enabled" value="1" {% if site.monitoring_enabled %}checked{% endif %}>
+          <label class="form-check-label" for="monEnabled">Scan automatically</label>
+        </div>
+        <label for="frequency" class="form-label">How often</label>
+        <select id="frequency" name="frequency" class="form-select mb-2">
+          <option value="daily" {% if site.monitoring_frequency == 'daily' %}selected{% endif %}>Every day</option>
+          <option value="weekly" {% if site.monitoring_frequency == 'weekly' %}selected{% endif %}>Every week</option>
+        </select>
+        <p class="muted small mb-3">{% if site.monitoring_enabled and site.next_scan_at %}Next scan: {{ site.next_scan_at.strftime('%Y-%m-%d %H:%M') }} UTC{% else %}Monitoring is off.{% endif %}</p>
+        <button class="btn btn-outline-light w-100" type="submit">Save monitoring</button>
+      </form>
+    </section>
     <section class="card-glass panel mb-4">
       <div class="section-label">Settings</div>
       <form method="post" action="{{ url_for('websites.edit_page', website_id=site.id) }}" novalidate>

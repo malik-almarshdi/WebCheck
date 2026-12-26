@@ -107,6 +107,10 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
     app.extensions["webcheck_jobs"] = jobs
     if store is not None:
         maintenance = Maintenance(store, jobs)
+        from webcheck.scheduler import Scheduler
+        scheduler = Scheduler(store.db, jobs)
+        maintenance.add_task("scheduler", scheduler.tick)
+        app.extensions["webcheck_scheduler"] = scheduler
         app.extensions["webcheck_maintenance"] = maintenance
         if start_background:
             maintenance.start()

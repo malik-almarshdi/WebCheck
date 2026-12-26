@@ -32,11 +32,12 @@
   {% else %}
   <div class="table-responsive">
     <table class="table app-table align-middle mb-0" id="websitesTable">
-      <thead><tr><th>Website</th><th>Last scan</th><th class="text-end">Issues</th><th class="text-end">Actions</th></tr></thead>
+      <thead><tr><th>Website</th><th>Monitoring</th><th>Last scan</th><th class="text-end">Issues</th><th class="text-end">Actions</th></tr></thead>
       <tbody>
       {% for site in sites %}{% set last = latest.get(site.id) %}
         <tr>
           <td><a class="site-name" href="{{ url_for('websites.detail_page', website_id=site.id) }}">{{ site.name }}</a><div class="site-url">{{ site.url }}</div></td>
+          <td>{% if site.monitoring_enabled %}<span class="st st-completed"><i class="bi bi-broadcast"></i> {{ site.monitoring_frequency|capitalize }}</span>{% else %}<span class="st st-none">Off</span>{% endif %}</td>
           <td>{{ scan_status(last) }}{% if last %} <span class="muted small ms-1">{{ last.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</span>{% endif %}</td>
           <td class="text-end">{{ last.total_issues if last and last.total_issues is not none else '—' }}</td>
           <td class="text-end">
