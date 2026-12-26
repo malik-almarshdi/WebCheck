@@ -15,7 +15,7 @@ No change for users and no breaking API change. (One addition: the API can now a
 - **Threads for waiting scans.** Each accepted scan used to get its own thread, which waited for one of 3 slots, so the number of waiting threads had no limit. Scans now run on a fixed pool of 3 worker threads. At most 10 more wait in a queue (`WEBCHECK_MAX_QUEUED_SCANS`, 1–100), in arrival order.
   - When the server is full, `POST /api/scan` returns **503** with `Retry-After: 30`; the busy error subclasses the existing limit error, and per-session and per-IP limits still return 429.
   - A busy rejection doesn't use up rate-limit quota.
-  - Cancelling a waiting scan frees its place immediately.
+  - Cancelling a waiting scan removes it from the pending queue at once. The queue is a FIFO list guarded by the manager lock instead of `queue.Queue`, so cancelled scans can't pile up in it: before, 200 cancel cycles left 200 objects in a 2-place queue. Order is kept, and cancelling while a worker picks the job up is safe.
 - **W16: truncated labels.** Stat-card labels such as "Pages scanned" were cut off at desktop widths. They now wrap, and the cards keep equal heights.
 
 ### Added

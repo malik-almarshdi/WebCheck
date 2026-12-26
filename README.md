@@ -8,7 +8,7 @@
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%20–%203.14-3776AB?logo=python&logoColor=white">
   <img alt="Flask" src="https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-336%20passing-2ea44f">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-343%20passing-2ea44f">
   <img alt="Browser tests" src="https://img.shields.io/badge/browser%20tests-7%2F7-2ea44f">
   <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-3b82f6">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
@@ -150,7 +150,7 @@ All front-end assets are included in the project: Bootstrap 5.3, Bootstrap Icons
 python -m pytest -q
 ```
 
-The suite has 336 tests, plus 7 browser tests that run when Playwright is installed. It starts its own local test website with deliberate problems, so it needs no internet access.
+The suite has 343 tests, plus 7 browser tests that run when Playwright is installed. It starts its own local test website with deliberate problems, so it needs no internet access.
 
 For development, install the extra tools and run the same checks as CI:
 
@@ -189,7 +189,7 @@ Start the server with `python app.py` and open http://127.0.0.1:5000. Then:
 
 ## Testing and verification
 
-### Automated tests: 336 tests, all passing
+### Automated tests: 343 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -199,11 +199,11 @@ The suite starts its own local test website with deliberate problems, so it need
 
 | Python | Result |
 |---|---|
-| 3.10 | 336 passed, 1 skipped |
-| 3.11 | 336 passed, 1 skipped |
-| 3.12 | 336 passed, 1 skipped |
-| 3.13 | 336 passed, 1 skipped |
-| 3.14 | 336 passed, 1 skipped |
+| 3.10 | 343 passed, 1 skipped |
+| 3.11 | 343 passed, 1 skipped |
+| 3.12 | 343 passed, 1 skipped |
+| 3.13 | 343 passed, 1 skipped |
+| 3.14 | 343 passed, 1 skipped |
 
 The 1 skip is the browser test module, which skips itself as a unit when Playwright isn't installed.
 
@@ -377,7 +377,7 @@ A visited set prevents crawl loops. Only same-site pages are crawled, and `www.`
 - At least 0.2 s between requests to the target site, shared across worker threads.
 - If the site answers HTTP 429, the pace slows to between 0.5 s and 2 s per request.
 - One active scan per browser session.
-- At most 3 scans run at once per server, on a fixed pool of 3 worker threads. Up to 10 more wait in a queue, in arrival order; change this with `WEBCHECK_MAX_QUEUED_SCANS`. When 13 scans are active, new starts get HTTP 503 with `Retry-After: 30` and "The server is busy" until one finishes. A waiting scan can be cancelled, which frees its place immediately.
+- At most 3 scans run at once per server, on a fixed pool of 3 worker threads. Up to 10 more wait in a queue, in arrival order; change this with `WEBCHECK_MAX_QUEUED_SCANS`. When 13 scans are active, new starts get HTTP 503 with `Retry-After: 30` and "The server is busy" until one finishes. A waiting scan can be cancelled, which removes it from the queue at once, so cancelled scans never take up queue space.
 - At most 20 new scans per 10 minutes per client IP. Change this with `WEBCHECK_SCANS_PER_10_MIN`. A start refused because the server is busy doesn't count.
 - Finished scans and their results are kept for **4 hours** after they finish (and the newest 200 at most), then removed. Queued and running scans are never removed.
 
@@ -526,15 +526,15 @@ result = run_scan(prepare_url("example.com"), ScanOptions.from_dict({"max_pages"
 
 ## Verification details
 
-**Automated tests: 336 tests, all passing** (version 1.1.0, including the M0 review changes). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
+**Automated tests: 343 tests, all passing** (version 1.1.0, including the M0 review changes). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
 
 | Python | Result |
 |---|---|
-| 3.10.20 | 336 passed, 1 skipped (browser tests: Playwright not installed) |
-| 3.11.18 | 336 passed, 1 skipped |
-| 3.12.3 | 336 passed, 1 skipped |
-| 3.13.18 | 336 passed, 1 skipped |
-| 3.14.6 | 336 passed, 1 skipped |
+| 3.10.20 | 343 passed, 1 skipped (browser tests: Playwright not installed) |
+| 3.11.18 | 343 passed, 1 skipped |
+| 3.12.3 | 343 passed, 1 skipped |
+| 3.13.18 | 343 passed, 1 skipped |
+| 3.14.6 | 343 passed, 1 skipped |
 
 The 7 browser tests passed locally with Playwright 1.63 and Chromium, and they run in CI on every push. Version 1.0.0 was also tested on the Python 3.15 beta; 1.1.0 wasn't.
 
@@ -550,7 +550,7 @@ The tests use a local fixture website and cover:
 - NAT64 classification, DNS-rebinding protection, pinned connections and HTTPS certificate checks with pinning
 - the API flow (a scan starts with only a URL, with no ownership or permission step anywhere), session isolation, CSRF Origin check, rate limits and cancellation
 - PDF generation and its text, including Arabic text and partial results, plus the availability diagnosis, request timeline, "why it matters" and locations
-- **capacity** (v1.1): a fixed pool of 3 worker threads however many scans wait, an exact server-wide limit under 40 simultaneous starts, HTTP 503 with `Retry-After`, FIFO order, immediate cancellation of waiting scans, workers that survive failing scans, and 4-hour retention counted from when a scan finishes
+- **capacity** (v1.1): a fixed pool of 3 worker threads however many scans wait, an exact server-wide limit under 40 simultaneous starts, HTTP 503 with `Retry-After`, FIFO order, immediate cancellation of waiting scans (removed from the queue, which stays within its capacity and keeps FIFO order through hundreds of cancel-and-replace cycles, also when a worker is picking the job up at that moment), workers that survive failing scans, and 4-hour retention counted from when a scan finishes
 - **log sanitisation** (v1.1): credentials, query strings, tokens and secret-looking path segments never reach the logs, whether in access logs, scan events, tracebacks or development-server lines, in both JSON and text format
 - **concurrency** (v1.1): one active scan per session under 10 simultaneous requests, exact rate limiting under concurrency, queued and running jobs never evicted, bounded rate-limit memory, and HTTP sessions closed after every scan
 - **configuration and logging** (v1.1): production refuses to start without a secret, with Secure cookies switched off, or with the debugger or the test-only switch on; HSTS in production; proxy hop counts; request IDs; JSON access logs without query strings; scan lifecycle events

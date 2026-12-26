@@ -16,13 +16,20 @@ Concurrency rules (see tests/test_concurrency.py):
 * Scans run on a fixed pool of MAX_CONCURRENT_SCANS worker threads, and at most
   MAX_QUEUED_SCANS more may wait. Further starts are refused with
   ServerBusyError (HTTP 503), so waiting scans can never pile up threads.
+* Waiting jobs live in one FIFO deque guarded by the manager lock (the same
+  lock as the job store). Cancelling a waiting job removes it from the deque
+  under that lock, so cancelled jobs never accumulate. A worker takes a job
+  from the deque under the same lock, so a job is either still waiting (and
+  cancel removes it) or already taken (and cancel marks it; _run skips it).
+  The deque therefore only ever holds queued jobs, and
+  len(pending) <= max_active - jobs held by workers; when every worker is
+  busy, len(pending) <= max_queued.
 * Finished jobs are kept for JOB_TTL_SECONDS (4 hours) after they finish.
 """
 from __future__ import annotations
 
 import logging
 import os
-import queue
 import threading
 import time
 import uuid
@@ -123,7 +130,9 @@ class JobManager:
         self._last_sweep = time.time()
         self.max_workers = max(1, max_workers if max_workers is not None else MAX_CONCURRENT_SCANS)
         self.max_queued = max(0, max_queued if max_queued is not None else MAX_QUEUED_SCANS)
-        self._queue: "queue.Queue[ScanJob | None]" = queue.Queue()
+        self._pending: "deque[ScanJob]" = deque()      # waiting jobs, FIFO; guarded by self._lock
+        self._work = threading.Condition(self._lock)     # signalled when a job is added or on shutdown
+        self._stopping = False
         self._workers: list[threading.Thread] = []
 
     # -- rate limiting -----------------------------------------------------------
@@ -171,6 +180,16 @@ class JobManager:
         with self._lock:
             return self._active_total_locked()
 
+    def pending_count(self) -> int:
+        """Jobs physically waiting for a worker (never includes cancelled jobs)."""
+        with self._lock:
+            return len(self._pending)
+
+    def pending_ids(self) -> list[str]:
+        """Ids of waiting jobs in the order they will run."""
+        with self._lock:
+            return [j.id for j in self._pending]
+
     def worker_count(self) -> int:
         with self._lock:
             return sum(1 for t in self._workers if t.is_alive())
@@ -178,6 +197,7 @@ class JobManager:
     def _ensure_workers_locked(self) -> None:
         """Start the fixed worker pool on first use (and replace any worker that died)."""
         self._workers = [t for t in self._workers if t.is_alive()]
+        self._stopping = False                   # cancels an earlier shutdown(); surviving workers carry on
         while len(self._workers) < self.max_workers:
             t = threading.Thread(target=self._worker_loop, daemon=True,
                                  name=f"scan-worker-{len(self._workers) + 1}")
@@ -186,25 +206,28 @@ class JobManager:
 
     def _worker_loop(self) -> None:
         while True:
-            job = self._queue.get()
-            try:
-                if job is None:          # shutdown sentinel
+            with self._work:
+                while not self._pending and not self._stopping:
+                    self._work.wait()
+                if not self._pending:            # stopping and nothing left to run
                     return
+                job = self._pending.popleft()    # taken under the lock: cancel() can no longer find it here
+            try:
                 self._run(job)
-            except Exception:            # a worker must survive anything a job does
-                log.exception("scan worker error", extra={"event": "worker_error",
-                                                          "scan_id": getattr(job, "id", None)})
-            finally:
-                self._queue.task_done()
+            except Exception:                    # a worker must survive anything a job does
+                log.exception("scan worker error", extra={"event": "worker_error", "scan_id": job.id})
 
     def shutdown(self, timeout: float = 5.0) -> None:
-        """Stop the worker threads after the scans already queued (used by tests)."""
-        with self._lock:
+        """Stop the worker threads after the jobs already waiting have run (used by tests)."""
+        with self._work:
             workers, self._workers = self._workers, []
-        for _ in workers:
-            self._queue.put(None)
+            self._stopping = True
+            self._work.notify_all()
         for t in workers:
             t.join(timeout)
+        with self._lock:
+            # a worker still busy after the timeout stays in the pool, so the pool never exceeds max_workers
+            self._workers = [t for t in workers if t.is_alive()] + self._workers
 
     # -- lifecycle ------------------------------------------------------------------
     def _prune_locked(self, reserve: int = 0) -> None:
@@ -257,7 +280,8 @@ class JobManager:
             self._prune_locked(reserve=1)
             self._jobs[job.id] = job
             self._ensure_workers_locked()
-            self._queue.put(job)
+            self._pending.append(job)
+            self._work.notify()
             queued = active_total + 1 - self.max_workers
         log.info("scan queued", extra={"event": "scan_queued", "scan_id": job.id, "target": redact_url(url),
                                        "max_pages": options.max_pages, "max_depth": options.max_depth,
@@ -306,17 +330,24 @@ class JobManager:
         return job
 
     def cancel(self, job_id: str, owner: str) -> bool:
-        job = self.get(job_id, owner)
-        if not job:
-            return False
-        with job.lock:
-            if job.status not in ACTIVE_STATES:
+        # Lock order everywhere: manager lock, then job lock. Holding the manager lock
+        # means no worker can take this job from the pending deque while we decide.
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner != owner:
                 return False
-            job.cancel_event.set()
-            waiting = job.status == "queued"
-            if waiting:                     # frees its queue place at once; the worker skips it
-                job._set_status_locked("cancelled")
-                job.progress.update({"stage": "cancelled", "message": "Cancelled before it started"})
+            with job.lock:
+                if job.status not in ACTIVE_STATES:
+                    return False
+                job.cancel_event.set()
+                waiting = job.status == "queued"
+                if waiting:
+                    try:
+                        self._pending.remove(job)     # physically drop it; FIFO order of the rest is kept
+                    except ValueError:
+                        pass                          # a worker has just taken it; _run will skip it
+                    job._set_status_locked("cancelled")
+                    job.progress.update({"stage": "cancelled", "message": "Cancelled before it started"})
         if waiting:
             log.info("scan cancelled before start", extra={"event": "scan_cancelled", "scan_id": job.id})
         else:
