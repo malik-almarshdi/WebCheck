@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Dashboard – WebCheck{% endblock %}
+{% block nav_links %}{% endblock %}
+{% block content %}
+{% set sm = d.summary %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><i class="bi bi-speedometer2"></i> Quality overview</span>
+    <h1 class="page-title mt-2">Dashboard</h1>
+  </div>
+  <a class="btn btn-primary btn-glow" href="{{ url_for('websites.list_page') }}"><i class="bi bi-plus-lg"></i> Add website</a>
+</div>
+
+{% if not d.websites %}
+<section class="card-glass panel">
+  <div class="empty-state text-center">
+    <div class="empty-icon"><i class="bi bi-globe2"></i></div>
+    <h2 class="h5 fw-bold mt-3">Add your first website</h2>
+    <p class="muted mb-3">WebCheck will track its health, availability and issues over time.</p>
+    <a class="btn btn-primary btn-glow" href="{{ url_for('websites.list_page') }}">Add a website</a>
+  </div>
+</section>
+{% else %}
+<div class="kpi-grid mb-4" id="kpis">
+  <div class="stat-card"><div class="stat-icon blue"><i class="bi bi-heart-pulse"></i></div>
+    <div class="stat-value {% if sm.grade %}score-{{ sm.grade|lower|replace(' ', '-') }}{% endif %}" id="kpiScore">{{ sm.health_score if sm.health_score is not none else '—' }}</div>
+    <div class="stat-label">Average health score{% if sm.grade %} · {{ sm.grade }}{% endif %}</div></div>
+  <div class="stat-card"><div class="stat-icon green"><i class="bi bi-activity"></i></div>
+    <div class="stat-value" id="kpiAvailable">{{ sm.available }}<small class="muted fs-6">/{{ sm.scanned }}</small></div>
+    <div class="stat-label">Available in latest scan</div></div>
+  <div class="stat-card"><div class="stat-icon amber"><i class="bi bi-exclamation-diamond"></i></div>
+    <div class="stat-value" id="kpiOpen">{{ sm.open_issues }}</div><div class="stat-label">Open issues</div></div>
+  <div class="stat-card"><div class="stat-icon red"><i class="bi bi-plus-circle"></i></div>
+    <div class="stat-value {{ 'delta-down-strong' if sm.new_issues else '' }}" id="kpiNew">{{ sm.new_issues }}</div><div class="stat-label">New since previous scans</div></div>
+  <div class="stat-card"><div class="stat-icon green"><i class="bi bi-check-circle"></i></div>
+    <div class="stat-value {{ 'delta-up-strong' if sm.resolved_issues else '' }}" id="kpiResolved">{{ sm.resolved_issues }}</div><div class="stat-label">Resolved since previous scans</div></div>
+  <div class="stat-card"><div class="stat-icon blue"><i class="bi bi-broadcast"></i></div>
+    <div class="stat-value" id="kpiMonitored">{{ sm.monitored }}<small class="muted fs-6">/{{ sm.websites }}</small></div>
+    <div class="stat-label">Websites monitored</div></div>
+</div>
+
+<div class="row g-4 mb-4">
+  <div class="col-xl-8">
+    <section class="card-glass panel h-100">
+      <div class="section-label">Websites</div>
+      <div class="table-responsive">
+        <table class="table app-table align-middle mb-0" id="overviewTable">
+          <thead><tr><th>Website</th><th class="text-end">Score</th><th>Availability</th><th class="text-end">Open</th><th class="text-end">New</th><th class="text-end">Resolved</th><th>Monitoring</th></tr></thead>
+          <tbody>
+          {% for w in d.websites %}
+            <tr>
+              <td><a class="site-name" href="{{ url_for('websites.detail_page', website_id=w.id) }}">{{ w.name }}</a>
+                <div class="muted small">{% if w.scanning %}<span class="st st-running">Scanning…</span>{% elif w.last_scan_at %}Last scan {{ w.last_scan_at[:16]|replace('T', ' ') }} UTC{% else %}Not scanned yet{% endif %}</div></td>
+              <td class="text-end">{% if w.score is not none %}<span class="score-pill score-{{ (w.grade or '')|lower|replace(' ', '-') }}">{{ w.score }}</span>{% if w.score_change %}<div class="small {{ 'delta-up' if w.score_change > 0 else 'delta-down' }}">{{ '%+d'|format(w.score_change) }}</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+              <td>{% if w.available is none %}<span class="muted">—</span>{% elif w.available %}<span class="st st-completed"><i class="bi bi-check-circle"></i> Up</span>{% else %}<span class="st st-failed"><i class="bi bi-x-circle"></i> Down</span>{% endif %}</td>
+              <td class="text-end">{{ w.open_issues if w.open_issues is not none else '—' }}</td>
+              <td class="text-end">{{ w.new_issues if w.new_issues is not none else '—' }}</td>
+              <td class="text-end">{{ w.resolved_issues if w.resolved_issues is not none else '—' }}</td>
+              <td>{% if w.monitoring.enabled %}<span class="st st-completed">{{ w.monitoring.frequency|capitalize }}</span>{% else %}<span class="st st-none">Off</span>{% endif %}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <div class="col-xl-4">
+    <section class="card-glass panel h-100">
+      <div class="d-flex justify-content-between align-items-center"><div class="section-label">Alerts</div>
+        <a class="small" href="{{ url_for('notifications.page') }}">All</a></div>
+      {% if not d.notifications %}<p class="muted small mb-0">No unread alerts.</p>{% else %}
+      <ul class="change-list" id="overviewAlerts">
+        {% for n in d.notifications %}<li><span class="sev sev-{{ n.severity }}">{{ {'site_down': 'Down', 'site_recovered': 'Recovered', 'new_issues': 'New issues'}[n.kind] }}</span> {{ n.title }}<div class="muted small">{{ n.created_at[:16]|replace('T', ' ') }} UTC</div></li>{% endfor %}
+      </ul>{% endif %}
+    </section>
+  </div>
+</div>
+
+<div class="row g-4">
+  <div class="col-xl-7">
+    <section class="card-glass panel h-100">
+      <div class="section-label">Quality trend (average score per day, last 30 days)</div>
+      {% if d.trend|length > 1 %}
+      <div class="chart-wrap"><canvas id="overviewChart" role="img" aria-label="Average health score per day"></canvas></div>
+      <script type="application/json" id="overviewTrendData">{{ d.trend|tojson }}</script>
+      {% else %}<p class="muted small mb-0">The trend appears after scans on at least two different days.</p>{% endif %}
+    </section>
+  </div>
+  <div class="col-xl-5">
+    <section class="card-glass panel h-100">
+      <div class="section-label">Recent scans</div>
+      {% if not d.recent_scans %}<p class="muted small mb-0">No scans yet.</p>{% else %}
+      <ul class="change-list" id="recentScans">
+        {% for r in d.recent_scans %}<li class="d-flex justify-content-between align-items-center gap-2"><div><a href="{{ url_for('dashboard', scan=r.id) }}">{{ r.website or r.url }}</a>
+          <div class="muted small">{{ r.trigger|capitalize }} · <span class="st st-{{ r.status }}">{{ r.status|capitalize }}</span></div></div>
+          <span class="score-pill">{{ r.health_score if r.health_score is not none else '—' }}</span></li>{% endfor %}
+      </ul>{% endif %}
+    </section>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/website.js') }}"></script>{% endblock %}

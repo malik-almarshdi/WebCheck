@@ -221,7 +221,7 @@ def _safe_next(target: str | None) -> str:
     """Only same-site relative paths (no //host, no scheme) are followed after sign-in."""
     if target and target.startswith("/") and not target.startswith("//") and "\\" not in target:
         return target
-    return url_for("dashboard")
+    return url_for("overview.page")
 
 
 def _start_session(user: User) -> None:
@@ -263,7 +263,7 @@ def create_blueprint(settings) -> Blueprint:
         if not settings.registration_open:
             abort(404)
         if current_user():
-            return redirect(url_for("dashboard"))
+            return redirect(url_for("overview.page"))
         error, email = None, ""
         if request.method == "POST":
             check_csrf()
@@ -275,7 +275,7 @@ def create_blueprint(settings) -> Blueprint:
                 try:
                     user = current_app.extensions["webcheck_auth"].register(email, password)
                     _start_session(user)
-                    return redirect(url_for("dashboard"))
+                    return redirect(url_for("overview.page"))
                 except AuthError as exc:
                     error = str(exc)
         return render_template("auth/register.html", error=error, email=email,

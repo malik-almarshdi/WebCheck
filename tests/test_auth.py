@@ -83,7 +83,7 @@ def test_without_a_database_there_are_no_account_pages(client):
 def test_register_signs_in_and_stores_only_a_scrypt_hash(app, db):
     c = app.test_client()
     r = register(c)
-    assert r.status_code == 302 and r.headers["Location"].endswith("/")
+    assert r.status_code == 302 and r.headers["Location"] == "/overview"
     assert signed_in(c)
     u = user_row(db, "ana@example.com")
     assert u.password_hash.startswith("scrypt:") and PASSWORD not in u.password_hash
@@ -214,8 +214,8 @@ def test_sign_in_starts_a_fresh_session(app):
 
 
 @pytest.mark.parametrize("target, expected", [
-    ("/api/scans", "/api/scans"), ("//evil.example/x", "/"), ("https://evil.example/", "/"),
-    ("/\\evil.example", "/"), ("", "/"),
+    ("/api/scans", "/api/scans"), ("//evil.example/x", "/overview"), ("https://evil.example/", "/overview"),
+    ("/\\evil.example", "/overview"), ("", "/overview"),
 ])
 def test_only_local_redirects_after_login(app, target, expected):
     register(app.test_client())

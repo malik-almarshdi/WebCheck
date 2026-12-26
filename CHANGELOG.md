@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.0.0a1 – M1 Quality Intelligence Platform (unreleased, branch `feature/m1-quality-platform`)
+
+A Website Quality Intelligence Platform built on the unchanged scanner. It's **optional**: without `WEBCHECK_DATABASE_URL`, WebCheck behaves exactly as 1.1.0. The scanning engine, the anonymous scanner page, the existing JSON API responses and the PDF report are unchanged.
+
+### Added
+- **PostgreSQL persistence** (SQLAlchemy 2, psycopg 3, Alembic migrations `0001`–`0006`; `python -m webcheck migrate`):
+  - scans keep their full result, plus a row per finding with a line-number-free fingerprint
+  - scans survive restarts and the 4-hour in-memory limit
+  - heartbeats recover scans interrupted by a crash
+  - the app refuses to start on an unreachable or unmigrated database
+- **Accounts:**
+  - registration, sign-in and sign-out
+  - passwords stored as scrypt hashes, under a password policy
+  - account lockout and per-IP attempt limits, with no way to tell whether an e-mail address has an account
+  - session fixation protection, "sign out everywhere", CSRF tokens on every form
+  - `WEBCHECK_REGISTRATION=closed` hides sign-up; `WEBCHECK_REQUIRE_LOGIN=1` turns off anonymous scanning
+- **Strict per-user data isolation** for websites, scans, reports and notifications. Another user's data answers 404.
+- **Website management:** up to 50 websites per user, with pages and a JSON API. Every address is checked against the SSRF rules when added and before every scan.
+- **Scheduled monitoring** (daily or weekly):
+  - claims due websites safely across processes (`SKIP LOCKED`)
+  - never starts overlapping scans of a website (partial unique index)
+  - respects server capacity and keeps 2 places free for manual scans
+  - defers rather than skips when the server is busy
+- **Health Score (0–100):**
+  - six categories with documented weights, each built only from real findings
+  - "not measured" instead of invented values; versioned formula
+- **History:** new, resolved and recurring issues against the previous scan, first-seen dates, and a trend of the score and open issues.
+- **Recommendations:** deterministic and ranked by the score points each fix gives back.
+- **Alerts:** in-app notifications for new critical or high-severity issues and for availability changes (down or recovered). Deduplicated in the database; the same issue isn't alerted again within 7 days.
+- **Dashboard:** average health, availability, open, new and resolved issues, monitoring, trend, recent scans and alerts.
+- **CI:** PostgreSQL 16 service for the test and browser jobs. Database tests are required in CI and skipped locally without `WEBCHECK_TEST_DATABASE_URL`.
+
+### Changed
+- **Finished scans are saved first.** The job manager stores a finished scan before showing it as finished, so "completed" always means "stored". Without persistence nothing changes.
+- **Lock timeout.** Database sessions use `lock_timeout = 10s`, so a lock conflict raises instead of hanging.
+- **Version 2.0.0a1.**
+
 ## 1.1.0 – M0 Stabilisation (unreleased, branch `feature/m0-stabilisation`)
 
 No change for users and no breaking API change. (One addition: the API can now answer `503` when the server's scan queue is full.) This release fixes the bugs found in the Phase 1 audit and adds the engineering foundation (CI, configuration, logging) that later milestones build on.

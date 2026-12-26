@@ -8,9 +8,9 @@
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%20–%203.14-3776AB?logo=python&logoColor=white">
   <img alt="Flask" src="https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-348%20passing-2ea44f">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-536%20passing-2ea44f">
   <img alt="Browser tests" src="https://img.shields.io/badge/browser%20tests-7%2F7-2ea44f">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-3b82f6">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.0.0a1-3b82f6">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
 </p>
 
@@ -150,7 +150,16 @@ All front-end assets are included in the project: Bootstrap 5.3, Bootstrap Icons
 python -m pytest -q
 ```
 
-The suite has 348 tests, plus 7 browser tests that run when Playwright is installed. It starts its own local test website with deliberate problems, so it needs no internet access.
+The suite has 536 tests. It starts its own local test website with deliberate problems, so it needs no internet access.
+- The 9 browser tests run only when Playwright is installed.
+- The 138 database tests run only when a PostgreSQL test database is given. Without one they're skipped, and the rest of the suite still runs (398 tests).
+
+To run the database tests, point them at an empty database whose name ends in `_test`. The suite rebuilds that database's schema and empties its tables, and refuses any database with another name:
+
+```bash
+createdb webcheck_test
+WEBCHECK_TEST_DATABASE_URL="postgresql://user:password@localhost/webcheck_test" python -m pytest -q
+```
 
 For development, install the extra tools and run the same checks as CI:
 
@@ -187,29 +196,109 @@ Start the server with `python app.py` and open http://127.0.0.1:5000. Then:
 
 ---
 
+## Quality platform (PostgreSQL)
+
+Version 2.0 adds a **Website Quality Intelligence Platform** on top of the scanner. It's switched on by setting `WEBCHECK_DATABASE_URL`; without it, WebCheck works exactly as in v1.1 (anonymous, in memory).
+
+### Set-up
+
+```bash
+# 1. A PostgreSQL 13+ database (14+ recommended)
+createdb webcheck
+export WEBCHECK_DATABASE_URL="postgresql://webcheck:<password>@localhost:5432/webcheck"
+
+# 2. Create or upgrade the schema (run again after every update)
+python -m webcheck migrate
+
+# 3. Start WebCheck as usual
+python app.py
+```
+
+The app refuses to start if the database is unreachable, or if its schema isn't at the latest migration, and says how to fix it. `python -m webcheck current` shows the schema version.
+
+### What it adds
+
+- **Accounts.** Register, sign in and sign out.
+  - Passwords are stored only as Werkzeug scrypt hashes and need at least 10 characters; common passwords are refused.
+  - An account locks for 15 minutes after 10 wrong passwords, and sign-in attempts per IP address are limited.
+  - Every form carries a CSRF token.
+  - "Sign out everywhere" ends all of a user's sessions.
+  - Anonymous scans made in a browser just before signing in move into the account.
+- **Strict data isolation.** Every query is scoped to the signed-in user. Another user's website, scan, report or notification answers "not found", which also hides that it exists. Anonymous scans stay tied to their browser session, as in v1.1.
+- **Websites.** Add up to 50 websites, rename them or delete them. A website's address is checked against the same SSRF rules as a scan when it's added, and again before every scan.
+- **Monitoring.** Daily or weekly scheduled scans per website, which can be turned on or off. The scheduler:
+  - runs in every process and claims due websites with `FOR NO KEY UPDATE SKIP LOCKED`
+  - never starts two overlapping scans of one website (also enforced by a partial unique index)
+  - leaves two queue places free for people scanning by hand
+  - defers instead of skipping when the server is busy
+- **Health Score (0–100).**
+  - **Inputs:** computed only from the scanner's own findings, never estimated. A category whose checks didn't run is shown as "not measured".
+  - **Weights:** Availability 30, Performance 15, SEO 15, Accessibility 15, Security headers 10, Links & images 15.
+  - **Deductions:** each category starts at 100 and loses fixed points per finding: critical 40, high 25, medium 10, low 3. One issue type can cost at most twice its severity's points.
+  - **Unavailable site:** it scores 0, and the reason is shown.
+  - The full definition is in [`webcheck/scoring.py`](webcheck/scoring.py).
+- **History.** Each scan is compared with the previous one of the same website: **new**, **resolved** and **recurring** issues, with the date each recurring issue was first seen. Issues are matched by a fingerprint that ignores line numbers, so editing a page doesn't make old problems look new. A trend chart shows the score and open issues over time.
+- **Recommendations.** One per issue type, saying what it is, why it matters, how to fix it and where. They're ordered by how many score points each fix gives back, computed by re-scoring the scan without that issue type. No external AI service is used.
+- **Alerts.** In-app notifications, with an unread count in the navigation bar:
+  - when a website goes down or comes back
+  - when new critical or high-severity issues appear
+
+  Duplicates are impossible at the database level, and the same issue isn't alerted again within 7 days.
+- **Dashboard.** Average health, availability, open, new and resolved issues, monitoring status, the trend over 30 days, recent scans and unread alerts. Each figure's definition is in [`webcheck/dashboard.py`](webcheck/dashboard.py).
+
+### Data model
+
+| Table | Holds |
+|---|---|
+| `users` | Accounts: e-mail (unique regardless of letter case), scrypt hash, lockout fields, `session_version` |
+| `websites` | Each user's websites and their monitoring settings (`monitoring_enabled`, `monitoring_frequency`, `next_scan_at`) |
+| `scans` | Every scan: owner (a user, or an anonymous session), website, trigger (`manual` or `scheduled`), status, heartbeat, the full engine result as JSONB (so the PDF and the results view work unchanged), summary columns and the health score with its formula version |
+| `findings` | One row per finding, with its fingerprint (for comparison across scans) |
+| `notifications` | In-app alerts; `dedupe_key` is unique per user |
+| `alerted_issues` | When each issue of a website was last alerted (no repeats within 7 days) |
+
+The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0006`. Each can be downgraded, and a test checks that the models and migrations match.
+
+### Reliability
+
+- **Saved before shown as finished.** A finished scan is saved before it's shown as finished, so a scan that reads "completed" is already stored. A database error when a scan starts refuses the start with HTTP 503 and leaves nothing behind. An error while saving, scoring or alerting is logged and never breaks the scan itself.
+- **Crashes and restarts.** The process running a scan keeps a heartbeat. Scans whose heartbeat stops, after a crash or restart, are marked failed after 5 minutes, which also works safely with several processes.
+- **Lock timeout.** Database sessions use `lock_timeout = 10s`, so a lock conflict raises an error instead of hanging.
+
+---
+
 ## Testing and verification
 
-### Automated tests: 348 tests, all passing
+### Automated tests: 536 tests, all passing
 
 ```bash
 python -m pytest -q
 ```
 
-The suite starts its own local test website with deliberate problems, so it needs **no internet access**. Version 1.1.0 was installed from a clean copy (new virtual environment and `pip install -r requirements.txt`) and tested on each Python version:
+The suite starts its own local test website with deliberate problems, so it needs **no internet access**.
+
+Version 2.0.0a1 was installed from a clean copy (new virtual environment and `pip install -r requirements.txt`) and tested on each Python version against PostgreSQL 16, with the database tests required:
 
 | Python | Result |
 |---|---|
-| 3.10 | 348 passed, 1 skipped |
-| 3.11 | 348 passed, 1 skipped |
-| 3.12 | 348 passed, 1 skipped |
-| 3.13 | 348 passed, 1 skipped |
-| 3.14 | 348 passed, 1 skipped |
+| 3.10 | 527 passed, 2 skipped |
+| 3.11 | 527 passed, 2 skipped |
+| 3.12 | 527 passed, 2 skipped |
+| 3.13 | 527 passed, 2 skipped |
+| 3.14 | 527 passed, 2 skipped |
 
-The 1 skip is the browser test module, which skips itself as a unit when Playwright isn't installed.
+The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **536 passed**.
 
-### Browser tests: 7/7 passed
+### Browser tests: 9/9 passed
 
-`tests/e2e/test_ui_smoke.py` drives the real dashboard in headless Chromium. It checks:
+`tests/e2e/test_platform_smoke.py` drives the quality platform in headless Chromium (2 tests). In one session it signs up, adds a website, scans it twice, then checks:
+- the score, breakdown, changes, recommendations and trend chart
+- turning monitoring on
+- the dashboard and notifications
+- no JavaScript or Content-Security-Policy errors anywhere
+- no horizontal overflow on desktop or mobile
+
+`tests/e2e/test_ui_smoke.py` drives the anonymous scanner in headless Chromium (7 tests). It checks:
 - the page loads with no JavaScript errors
 - input validation, and server-side blocking of a private address
 - a full scan of the demo site, the exact location of a broken link, the PDF download and the recent-scans list
@@ -222,8 +311,8 @@ They run in CI on every push. To run them locally, install `requirements-dev.txt
 
 GitHub Actions (`.github/workflows/ci.yml`) runs four jobs on every push and pull request:
 - **lint:** ruff
-- **test:** the full suite on Python 3.10 to 3.14
-- **e2e:** the browser tests in Chromium; a missing browser fails the job
+- **test:** the full suite on Python 3.10 to 3.14, against a PostgreSQL 16 service; a missing database fails the job
+- **e2e:** the browser tests in Chromium, also with PostgreSQL; a missing browser fails the job
 - **audit:** `pip-audit` for known vulnerabilities in the dependencies
 
 ### Not verified
@@ -412,6 +501,9 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. Polling and static-file requests are logged at `DEBUG`. |
 | `WEBCHECK_DEV_ALLOW_HOSTS` | empty | **For testing only.** A comma-separated list of hosts, such as `127.0.0.1`, that may bypass the private-address block. **Refused in production.** |
 | `FLASK_DEBUG` | off | Set `1` for the Flask debugger (development only). **Refused in production.** |
+| `WEBCHECK_DATABASE_URL` | empty | PostgreSQL URL (`postgresql://user:password@host:5432/db`). Turns on the quality platform: accounts, websites, history, monitoring and alerts. It's never printed or logged. |
+| `WEBCHECK_REGISTRATION` | `open` | `closed` hides the sign-up page; accounts must then already exist. |
+| `WEBCHECK_REQUIRE_LOGIN` | off | `1` requires signing in for the scanner and its API too: no anonymous scanning. Needs `WEBCHECK_DATABASE_URL`. |
 
 ### Logging
 
@@ -461,7 +553,7 @@ gunicorn -w 1 --threads 8 -b 0.0.0.0:8000 app:app
 
 For defence in depth, also block outbound traffic to private ranges with the host firewall.
 
-`GET /healthz` returns `{"ok": true, "version": "1.1.0"}` for monitoring.
+`GET /healthz` returns `{"ok": true, "version": "2.0.0a1"}` for monitoring. With a database configured it also reports `"database": "ok"`, and answers 503 if the database is unreachable.
 
 ---
 
@@ -474,6 +566,21 @@ For defence in depth, also block outbound traffic to private ranges with the hos
 | `POST /api/scan/<id>/cancel` | Cancel a running scan. A partial result is kept. |
 | `GET /api/scans` | Recent scans for this browser session |
 | `GET /api/scan/<id>/report.pdf` | Download the PDF report |
+
+With the quality platform on, these endpoints need a signed-in session. Errors are JSON; another user's ids answer 404.
+
+| Method & path | Description |
+|---|---|
+| `GET` / `POST /api/websites` | List your websites, with their latest scan and monitoring settings, or add one: `{"url": "...", "name": "..."}` |
+| `GET` / `PATCH` / `DELETE /api/websites/<id>` | Read, change (`name`, `url`, `monitoring: {"enabled": true, "frequency": "daily"}`) or delete a website, together with its history |
+| `POST /api/websites/<id>/scan` | Scan now (`202`; `429` if a scan of it is already running) |
+| `GET /api/websites/<id>/scans` | Scan history (`?limit=` up to 100) |
+| `GET /api/websites/<id>/health` | Latest score breakdown, changes since the previous scan, trend and recommendations |
+| `GET /api/websites/<id>/scans/<scan>/changes` | New, resolved and recurring issues for one scan |
+| `GET /api/websites/<id>/recommendations` | Ranked recommendations for the latest scan |
+| `GET /api/dashboard` | Everything on the dashboard |
+| `GET /api/notifications` | Your alerts (`?unread=1`), with the unread count |
+| `POST /api/notifications/<id>/read`, `POST /api/notifications/read-all` | Mark alerts as read |
 
 ---
 
@@ -488,7 +595,20 @@ version.py                 Application version
 pyproject.toml             Project metadata, pytest and ruff settings
 requirements.txt           Runtime + test dependencies
 requirements-dev.txt       Lint, audit and browser-test tools
-.github/workflows/ci.yml   CI: lint, tests (Python 3.10–3.14), browser tests, dependency audit
+.github/workflows/ci.yml   CI: lint, tests (Python 3.10–3.14, PostgreSQL 16), browser tests, dependency audit
+alembic.ini, migrations/   Database migrations (Alembic): 0001 scans … 0006 notifications
+webcheck/                  Quality platform (active only with WEBCHECK_DATABASE_URL)
+  db.py, models.py         SQLAlchemy engine/sessions and the schema
+  store.py                 Persists scans and findings (JobManager listener), fingerprints, recovery
+  maintenance.py           Per-process thread: heartbeats, stale-scan recovery, scheduler
+  auth.py                  Accounts, sign-in, sessions, CSRF tokens, login_required
+  websites.py              Website management; web_websites.py: pages and API
+  scheduler.py             Daily/weekly monitoring
+  scoring.py               Health Score (documented formula)
+  history.py               New/resolved/recurring issues, trends
+  recommendations.py       Ranked, deterministic recommendations
+  notifications.py         Deduplicated alerts; web_notifications.py: pages and API
+  dashboard.py             Dashboard figures; web_dashboard.py: page and API
 LICENSE                    MIT licence
 scanner/
   url_safety.py            URL validation, IP classification (incl. NAT64), SSRF rules
@@ -506,7 +626,7 @@ scanner/
 reporting/
   pdf_report.py            ReportLab PDF (Unicode font, Arabic shaping)
   fonts/                   DejaVu Sans + licence
-templates/                 base.html, index.html, 404.html
+templates/                 base.html, index.html, 404.html, auth/, websites/, overview.html, notifications.html
 static/css, js, images     App styles, dashboard script, logo
 static/vendor/             Bootstrap, Bootstrap Icons, Chart.js, fonts (+ licences)
 reports/                   Saved PDF reports (deleted after 24 h)
@@ -526,17 +646,17 @@ result = run_scan(prepare_url("example.com"), ScanOptions.from_dict({"max_pages"
 
 ## Verification details
 
-**Automated tests: 348 tests, all passing** (version 1.1.0, including the M0 review changes). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
+**Automated tests: 536 tests, all passing** (version 2.0.0a1). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
 
 | Python | Result |
 |---|---|
-| 3.10.20 | 348 passed, 1 skipped (browser tests: Playwright not installed) |
-| 3.11.18 | 348 passed, 1 skipped |
-| 3.12.3 | 348 passed, 1 skipped |
-| 3.13.18 | 348 passed, 1 skipped |
-| 3.14.6 | 348 passed, 1 skipped |
+| 3.10.20 | 527 passed, 2 skipped (browser tests: Playwright not installed) |
+| 3.11.18 | 527 passed, 2 skipped |
+| 3.12.3 | 527 passed, 2 skipped |
+| 3.13.18 | 527 passed, 2 skipped |
+| 3.14.6 | 527 passed, 2 skipped |
 
-The 7 browser tests passed locally with Playwright 1.63 and Chromium, and they run in CI on every push. Version 1.0.0 was also tested on the Python 3.15 beta; 1.1.0 wasn't.
+These runs used PostgreSQL 16 with the database tests required. The 9 browser tests passed locally with Playwright 1.63 and Chromium, and they run in CI on every push. Version 1.0.0 was also tested on the Python 3.15 beta; 2.0.0a1 wasn't.
 
 The tests use a local fixture website and cover:
 - scanning a valid site, and the page, depth and time limits
@@ -586,7 +706,10 @@ The tests use a local fixture website and cover:
 - **`robots.txt` isn't read.** Crawl rules aren't consulted. The page limit, depth limit, 5-minute cap and rate limiting keep the load on a site low.
 - `srcset` / `<picture>` sources, CSS background images and `<link>` assets aren't checked.
 - Security headers are checked on the start page only.
-- Scans and recent results live in memory. They are lost when the app restarts, and they need a single worker process.
+- Without `WEBCHECK_DATABASE_URL`, scans live in memory: they're lost on restart and need a single process. With the database they're stored. Scans still **run** inside the web process's worker pool, so a scan that was running when that process stopped is marked failed (after 5 minutes) rather than resumed.
+- Cancelling a scan works from the process that is running it. With several web processes behind a load balancer, a cancel request that reaches another process answers "not running".
+- Alerts are in-app only. E-mail or chat delivery needs an SMTP server or webhook to be chosen first.
+- Scanned data is kept until the website or account is deleted; there's no automatic retention clean-up yet.
 - In the PDF, Arabic and Hebrew text is shaped and ordered correctly within lines. Complex scripts that need other shaping engines (for example Indic scripts) may not display correctly.
 
 ---

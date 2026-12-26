@@ -1,4 +1,4 @@
-/* Website page: quality trend chart (health score and open issues over time).
+/* Website page and dashboard: quality trend charts.
    Data comes from a JSON <script> block, so no inline script is needed (CSP: script-src 'self'). */
 (() => {
   "use strict";
@@ -30,5 +30,27 @@
               ticks: { color: text, precision: 0 }, grid: { drawOnChartArea: false } },
       },
     },
+  });
+})();
+
+/* Dashboard: average health score per day. */
+(() => {
+  "use strict";
+  const el = document.getElementById("overviewTrendData");
+  const canvas = document.getElementById("overviewChart");
+  if (!el || !canvas || !window.Chart) return;
+  let points;
+  try { points = JSON.parse(el.textContent); } catch (e) { return; }
+  const grid = "rgba(148,163,184,.12)", text = "#94a3b8";
+  new Chart(canvas, {
+    type: "line",
+    data: { labels: points.map((p) => p.day), datasets: [{ label: "Average health score",
+      data: points.map((p) => p.score), borderColor: "#3b82f6", backgroundColor: "rgba(59,130,246,.15)",
+      fill: true, tension: 0.25, pointRadius: 3 }] },
+    options: { responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false },
+                 tooltip: { callbacks: { afterLabel: (c) => `${points[c.dataIndex].scans} scan(s)` } } },
+      scales: { x: { ticks: { color: text }, grid: { color: grid } },
+                y: { min: 0, max: 100, ticks: { color: text }, grid: { color: grid } } } },
   });
 })();
