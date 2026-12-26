@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from scanner import ScanOptions, UnsafeURLError, prepare_url
-from webcheck.models import Scan, Website
+from webcheck.models import Scan, User, Website
 from webcheck.store import normalise_url, scan_public
 
 log = logging.getLogger("webcheck.websites")
@@ -89,15 +89,19 @@ class WebsiteService:
 
     # -- writes -----------------------------------------------------------------------------
     def create(self, user_id, name, url) -> Website:
-        url = _check_url(url)
+        url = _check_url(url)                       # DNS lookups happen before any lock is taken
         name = _clean_name(name, url)
-        with self.db.session() as s:
-            count = s.scalar(select(func.count()).select_from(Website).where(Website.user_id == user_id))
-            if count >= MAX_WEBSITES_PER_USER:
-                raise WebsiteError(f"You can manage up to {MAX_WEBSITES_PER_USER} websites.")
         site = Website(user_id=user_id, name=name, url=url, normalized_url=normalise_url(url))
         try:
             with self.db.session() as s:
+                # One transaction, serialised per user: lock the user's row, then count and insert.
+                # FOR NO KEY UPDATE does not block the FK checks of the user's scans and websites.
+                locked = s.scalar(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
+                if locked is None:
+                    raise WebsiteError("Your account no longer exists.")
+                count = s.scalar(select(func.count()).select_from(Website).where(Website.user_id == user_id))
+                if count >= MAX_WEBSITES_PER_USER:
+                    raise WebsiteError(f"You can manage up to {MAX_WEBSITES_PER_USER} websites.")
                 s.add(site)
         except IntegrityError:
             raise WebsiteError("You have already added this website.") from None
