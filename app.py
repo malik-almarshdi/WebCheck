@@ -22,6 +22,8 @@ from logging_config import configure_logging
 from reporting.pdf_report import generate_pdf
 from scanner import ScanOptions, UnsafeURLError, prepare_url
 from version import __version__
+from webcheck.db import DatabaseError
+from webcheck.store import scan_public
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPORTS_DIR = os.path.join(BASE_DIR, "reports")
@@ -45,8 +47,13 @@ def _prune_reports(directory: str) -> None:
         pass
 
 
-def create_app(settings: Settings | None = None) -> Flask:
-    """Build the Flask app. Raises ConfigError if the environment is invalid."""
+def create_app(settings: Settings | None = None, *, start_background: bool = True) -> Flask:
+    """Build the Flask app. Raises ConfigError if the environment is invalid, and
+    DatabaseError if WEBCHECK_DATABASE_URL is set but the database is unreachable or not migrated.
+
+    ``start_background=False`` (tests) skips the maintenance thread; call
+    ``app.extensions["webcheck_maintenance"].tick()`` instead.
+    """
     settings = settings or load_settings()
     configure_logging(settings.log_level, settings.log_format)
     for warning in settings.warnings:
@@ -71,8 +78,31 @@ def create_app(settings: Settings | None = None) -> Flask:
         hops = settings.trust_proxy_hops
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
 
-    jobs = JobManager()
+    store = None
+    if settings.database_url:                       # M1: persistent scans (optional)
+        from webcheck.db import Database
+        from webcheck.maintenance import Maintenance
+        from webcheck.store import ScanStore
+        db = Database(settings.database_url)
+        try:
+            db.check_schema()
+        except BaseException:
+            db.dispose()                            # do not leak pooled connections when refusing to start
+            raise
+        store = ScanStore(db)
+        app.extensions["webcheck_db"] = db
+        app.extensions["webcheck_store"] = store
+    if store is None:
+        log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
+                 extra={"event": "persistence_disabled"})
+    jobs = JobManager(listener=store)
     app.extensions["webcheck_jobs"] = jobs
+    if store is not None:
+        maintenance = Maintenance(store, jobs)
+        app.extensions["webcheck_maintenance"] = maintenance
+        if start_background:
+            maintenance.start()
+        log.info("persistence enabled", extra={"event": "persistence_enabled"})
 
     def owner_id() -> str:
         if "sid" not in session:
@@ -161,7 +191,11 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     @app.get("/healthz")
     def health():
-        return jsonify({"ok": True, "version": __version__})
+        if store is None:
+            return jsonify({"ok": True, "version": __version__})
+        db_ok = store.db.ping()
+        return jsonify({"ok": db_ok, "version": __version__, "database": "ok" if db_ok else "unavailable"}), \
+            (200 if db_ok else 503)
 
     # ---- API --------------------------------------------------------------------------
     @app.post("/api/scan")
@@ -178,7 +212,10 @@ def create_app(settings: Settings | None = None) -> Flask:
             return api_error(str(exc), 400)
         options = ScanOptions.from_dict(data.get("options") if isinstance(data.get("options"), dict) else None)
         try:
-            job = jobs.start(url, owner_id(), options, client_id())
+            job = jobs.start(url, owner_id(), options, client_id(), meta={"owner_session": owner_id()})
+        except DatabaseError:
+            log.exception("could not save the scan", extra={"event": "scan_store_failed"})
+            return api_error("Scan history is temporarily unavailable. Please try again shortly.", 503)
         except ServerBusyError as exc:          # server-wide queue full
             resp, status = api_error(str(exc), 503)
             resp.headers["Retry-After"] = str(exc.retry_after)
@@ -187,12 +224,25 @@ def create_app(settings: Settings | None = None) -> Flask:
             return api_error(str(exc), 429)
         return jsonify({"ok": True, "scan": job.public(include_result=False)}), 202
 
+    def find_scan(scan_id: str, include_result: bool):
+        """The caller's scan as a public dict: live job first, then the database. None if not theirs."""
+        if not SCAN_ID_RE.fullmatch(scan_id):
+            return None
+        job = jobs.get(scan_id, owner_id())
+        if job:
+            return job.public(include_result=include_result)
+        if store is not None:
+            row = store.get_for_session(scan_id, owner_id())
+            if row is not None:
+                return scan_public(row, include_result=include_result)
+        return None
+
     @app.get("/api/scan/<scan_id>")
     def scan_status(scan_id):
-        job = jobs.get(scan_id, owner_id()) if SCAN_ID_RE.fullmatch(scan_id) else None
-        if not job:
+        scan = find_scan(scan_id, include_result=True)
+        if not scan:
             return api_error("Scan not found. Scans are kept only for the current browser session.", 404)
-        return jsonify({"ok": True, "scan": job.public(include_result=True)})
+        return jsonify({"ok": True, "scan": scan})
 
     @app.post("/api/scan/<scan_id>/cancel")
     def cancel_scan(scan_id):
@@ -202,15 +252,24 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     @app.get("/api/scans")
     def recent_scans():
-        items = [j.public(include_result=False) for j in jobs.list_for(owner_id())]
+        live = {j.id: j.public(include_result=False) for j in jobs.list_for(owner_id())}
+        if store is None:
+            items = list(live.values())
+        else:   # history from the database; scans still in memory show their live progress
+            items = [live.get(r.id) or scan_public(r, include_result=False)
+                     for r in store.list_for_session(owner_id(), limit=10)]
+            known = {i["id"] for i in items}
+            items += [v for k, v in live.items() if k not in known]
+            items.sort(key=lambda i: i.get("created") or 0, reverse=True)
+            items = items[:10]
         return jsonify({"ok": True, "scans": items})
 
     @app.get("/api/scan/<scan_id>/report.pdf")
     def scan_report(scan_id):
-        job = jobs.get(scan_id, owner_id()) if SCAN_ID_RE.fullmatch(scan_id) else None
-        if not job or job.result is None:
+        scan = find_scan(scan_id, include_result=True)
+        if not scan or scan.get("result") is None:
             return api_error("The report is available once the scan has finished.", 404)
-        result = job.result
+        result = scan["result"]
         host = re.sub(r"[^A-Za-z0-9.-]+", "-", urlsplit(result["final_url"]).hostname or "site")[:60]
         stamp = result["started_at"][:19].replace(":", "").replace("-", "")
         filename = f"webcheck-report-{host}-{stamp}.pdf"
@@ -266,6 +325,8 @@ try:
     app = create_app()
 except ConfigError as exc:   # fail fast with a readable message instead of starting insecurely
     raise SystemExit(f"WebCheck configuration error: {exc}") from None
+except DatabaseError as exc:
+    raise SystemExit(f"WebCheck database error: {exc}") from None
 
 if __name__ == "__main__":
     _settings: Settings = app.config["WEBCHECK_SETTINGS"]

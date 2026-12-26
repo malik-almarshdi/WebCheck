@@ -1,0 +1,220 @@
+"""Persistent scan storage (M1.2).
+
+``ScanStore`` is the JobManager listener that writes each scan's lifecycle to
+PostgreSQL, and the read side used by the API once a scan has left memory
+(evicted after 4 hours, finished in another process, or from before a restart).
+
+Access rule (enforced in every query here): a scan is visible only to its
+owner. In M1.2 the owner is the anonymous browser session (``owner_session``),
+exactly as in v1.1; later milestones add the signed-in user.
+
+Crash safety: the process holding a scan refreshes its ``heartbeat_at``: the
+maintenance thread touches every queued or running scan it holds about every
+minute, and progress updates touch running scans at most every HEARTBEAT_SECONDS. ``recover_stale`` marks queued/running scans whose
+heartbeat is older than STALE_AFTER_SECONDS as failed, so a restart or a
+killed process never leaves scans "running" forever. Because it goes by the
+heartbeat, it is safe with several processes.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit, urlunsplit
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import SQLAlchemyError
+
+from webcheck.db import Database, DatabaseError
+from webcheck.models import ACTIVE_SCAN_STATUSES, RESULT_SCHEMA_VERSION, Finding, Scan
+
+log = logging.getLogger("webcheck.store")
+
+HEARTBEAT_SECONDS = 15
+STALE_AFTER_SECONDS = 5 * 60
+INTERRUPTED_ERROR = "The scan was interrupted (the server restarted or stopped) and did not finish."
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _ts(epoch: float | None) -> datetime | None:
+    return datetime.fromtimestamp(epoch, timezone.utc) if epoch else None
+
+
+# ---- fingerprints ---------------------------------------------------------------------
+def normalise_url(url: str | None) -> str:
+    """Lower-case scheme and host, drop default ports, fragments and a trailing slash."""
+    if not url:
+        return ""
+    try:
+        p = urlsplit(url.strip())
+    except ValueError:
+        return url.strip()
+    host = (p.hostname or "").lower()
+    port = p.port
+    if port and not ((p.scheme == "http" and port == 80) or (p.scheme == "https" and port == 443)):
+        host = f"{host}:{port}"
+    path = p.path or "/"
+    if len(path) > 1:
+        path = path.rstrip("/")
+    return urlunsplit((p.scheme.lower(), host, path, p.query, ""))
+
+
+def _norm_snippet(s: str | None) -> str:
+    return " ".join((s or "").split())[:300]
+
+
+def fingerprint(f: dict) -> str:
+    """Stable identity of one problem across scans: what, where, and the offending markup.
+
+    Line numbers are deliberately left out: they shift whenever content above changes.
+    """
+    loc = (f.get("locations") or [{}])[0] or {}
+    parts = [f.get("check_id", ""), f.get("issue_type", ""), normalise_url(f.get("url")),
+             normalise_url(f.get("source_page")) if not loc else normalise_url(loc.get("page")),
+             _norm_snippet(loc.get("snippet") or loc.get("where"))]
+    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
+
+
+# ---- public view (same shape as jobs.ScanJob.public) -----------------------------------
+def scan_public(row: Scan, include_result: bool = True) -> dict:
+    data = {
+        "id": row.id,
+        "url": row.url,
+        "status": row.status,
+        "progress": dict(row.progress or {}),
+        "error": row.error,
+        "created": row.created_at.timestamp() if row.created_at else None,
+    }
+    if row.result is not None:
+        data["summary"] = row.result.get("summary")
+        data["finished_at"] = row.result.get("finished_at")
+        if include_result:
+            data["result"] = row.result
+    return data
+
+
+class ScanStore:
+    """JobManager listener + queries. Thread-safe: every call opens its own session."""
+
+    def __init__(self, db: Database):
+        self.db = db
+        self._beats: dict[str, float] = {}
+        self._beats_lock = threading.Lock()
+
+    # -- listener hooks (called by jobs.JobManager) ----------------------------------------
+    def job_queued(self, job) -> None:
+        try:
+            self._insert(job)
+        except SQLAlchemyError as exc:
+            raise DatabaseError(f"could not save the scan ({exc.__class__.__name__})") from exc
+
+    def _insert(self, job) -> None:
+        with self.db.session() as s:
+            s.add(Scan(
+                id=job.id, owner_session=job.meta.get("owner_session", job.owner),
+                trigger=job.meta.get("trigger", "manual"), url=job.url, status="queued",
+                options=dict(job.options.__dict__), progress=dict(job.progress), heartbeat_at=_now()))
+
+    def job_started(self, job) -> None:
+        now = _now()
+        with self._beats_lock:
+            self._beats[job.id] = time.monotonic()
+        with self.db.session() as s:
+            s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "queued").values(
+                status="running", started_at=_ts(job.started) or now, heartbeat_at=now,
+                progress=dict(job.progress)))
+
+    def job_progress(self, job) -> None:
+        """Heartbeat: at most one small UPDATE every HEARTBEAT_SECONDS per scan."""
+        now_m = time.monotonic()
+        with self._beats_lock:
+            if now_m - self._beats.get(job.id, 0) < HEARTBEAT_SECONDS:
+                return
+            self._beats[job.id] = now_m
+        with job.lock:
+            progress = dict(job.progress)
+        with self.db.session() as s:
+            s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "running").values(
+                heartbeat_at=_now(), progress=progress))
+
+    def job_finished(self, job) -> None:
+        with self._beats_lock:
+            self._beats.pop(job.id, None)
+        with job.lock:
+            status, result, error, progress = job.status, job.result, job.error, dict(job.progress)
+            finished = _ts(job.finished) or _now()
+        values = {"status": status, "error": error, "progress": progress, "finished_at": finished,
+                  "heartbeat_at": None}
+        if result is not None:
+            summary = result.get("summary") or {}
+            values.update(
+                result=result, result_schema_version=RESULT_SCHEMA_VERSION, final_url=result.get("final_url"),
+                availability_state=(result.get("availability") or {}).get("state"),
+                pages_scanned=summary.get("pages_scanned"), total_issues=summary.get("total_issues"),
+                severity_counts=summary.get("severity_counts"))
+        with self.db.session() as s:
+            s.execute(update(Scan).where(Scan.id == job.id).values(**values))
+            if result is not None:
+                s.execute(delete(Finding).where(Finding.scan_id == job.id))   # idempotent re-save
+                s.add_all(self._finding_rows(job.id, result.get("findings") or []))
+            self.after_finish(s, job.id)
+        log.info("scan saved", extra={"event": "scan_saved", "scan_id": job.id, "status": status,
+                                      "findings": len((result or {}).get("findings") or [])})
+
+    def after_finish(self, session, scan_id: str) -> None:
+        """Extension point for later milestones (scores, history, notifications), same transaction."""
+
+    @staticmethod
+    def _finding_rows(scan_id: str, findings: list[dict]) -> list[Finding]:
+        rows = []
+        for i, f in enumerate(findings):
+            rows.append(Finding(
+                scan_id=scan_id, position=i, fingerprint=fingerprint(f), check_id=f.get("check_id", ""),
+                issue_type=f.get("issue_type", ""), category=f.get("category", ""),
+                severity=f.get("severity", "info"), url=f.get("url") or "", source_page=f.get("source_page"),
+                description=f.get("description") or "", solution=f.get("solution") or "",
+                impact=f.get("impact"), evidence=f.get("evidence"), locations=f.get("locations") or []))
+        return rows
+
+    # -- queries (always owner-scoped) ------------------------------------------------------
+    def get_for_session(self, scan_id: str, owner_session: str) -> Scan | None:
+        with self.db.session() as s:
+            return s.scalar(select(Scan).where(Scan.id == scan_id, Scan.owner_session == owner_session))
+
+    def list_for_session(self, owner_session: str, limit: int = 10) -> list[Scan]:
+        with self.db.session() as s:
+            return list(s.scalars(select(Scan).where(Scan.owner_session == owner_session)
+                                  .order_by(Scan.created_at.desc()).limit(limit)))
+
+    def findings_for(self, scan_id: str) -> list[Finding]:
+        with self.db.session() as s:
+            return list(s.scalars(select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.position)))
+
+    # -- maintenance --------------------------------------------------------------------------
+    def touch(self, scan_ids: list[str]) -> None:
+        """Refresh the heartbeat of scans this process still holds (waiting or running)."""
+        if not scan_ids:
+            return
+        with self.db.session() as s:
+            s.execute(update(Scan).where(Scan.id.in_(scan_ids), Scan.status.in_(ACTIVE_SCAN_STATUSES))
+                      .values(heartbeat_at=_now()))
+
+    def recover_stale(self, older_than: float = STALE_AFTER_SECONDS) -> int:
+        """Fail queued/running scans whose heartbeat stopped (crash or restart). Returns the count."""
+        cutoff = _now() - timedelta(seconds=older_than)
+        with self.db.session() as s:
+            ids = list(s.scalars(
+                update(Scan)
+                .where(Scan.status.in_(ACTIVE_SCAN_STATUSES),
+                       (Scan.heartbeat_at < cutoff) | (Scan.heartbeat_at.is_(None)))
+                .values(status="failed", error=INTERRUPTED_ERROR, finished_at=_now(), heartbeat_at=None,
+                        progress={"stage": "failed", "percent": 0, "message": "Interrupted"})
+                .returning(Scan.id)))
+        if ids:
+            log.warning("interrupted scans marked failed", extra={"event": "scans_recovered", "count": len(ids)})
+        return len(ids)

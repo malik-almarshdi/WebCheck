@@ -1,0 +1,95 @@
+"""Database engine and sessions (SQLAlchemy 2 + psycopg 3).
+
+One ``Database`` per app. Code opens short transactions with::
+
+    with db.session() as s:      # commits on success, rolls back on error
+        ...
+
+Sessions are never shared between threads, so scan workers and web
+requests each use their own.
+"""
+from __future__ import annotations
+
+import logging
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import Session, sessionmaker
+
+log = logging.getLogger("webcheck.db")
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DatabaseError(RuntimeError):
+    """The database is unreachable or its schema is not at the expected version."""
+
+
+def normalise_url(url: str) -> str:
+    """Accept postgres:// and postgresql:// and use the psycopg 3 driver."""
+    u = make_url(url)
+    if u.drivername in ("postgres", "postgresql", "postgresql+psycopg"):
+        return u.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
+    raise ValueError("WEBCHECK_DATABASE_URL must be a PostgreSQL URL (postgresql://user:password@host/dbname).")
+
+
+def alembic_config(url: str):
+    from alembic.config import Config
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "migrations"))
+    cfg.attributes["database_url"] = normalise_url(url)
+    return cfg
+
+
+def upgrade(url: str, revision: str = "head") -> None:
+    """Apply migrations (``python -m webcheck migrate``)."""
+    from alembic import command
+    command.upgrade(alembic_config(url), revision)
+
+
+class Database:
+    def __init__(self, url: str, *, pool_size: int = 5, echo: bool = False):
+        self.url = normalise_url(url)
+        self.engine: Engine = create_engine(
+            self.url, pool_size=pool_size, max_overflow=5, pool_pre_ping=True, pool_recycle=1800, echo=echo,
+            connect_args={"connect_timeout": 10, "application_name": "webcheck"})
+        self._sessions = sessionmaker(self.engine, expire_on_commit=False)
+
+    @contextmanager
+    def session(self) -> Iterator[Session]:
+        s = self._sessions()
+        try:
+            yield s
+            s.commit()
+        except BaseException:
+            s.rollback()
+            raise
+        finally:
+            s.close()
+
+    def ping(self) -> bool:
+        try:
+            with self.engine.connect() as c:
+                c.execute(text("select 1"))
+            return True
+        except Exception:
+            return False
+
+    def check_schema(self) -> None:
+        """Fail fast when migrations have not been applied (instead of failing on the first request)."""
+        from alembic.runtime.migration import MigrationContext
+        from alembic.script import ScriptDirectory
+        head = ScriptDirectory.from_config(alembic_config(self.url)).get_current_head()
+        try:
+            with self.engine.connect() as c:
+                current = MigrationContext.configure(c).get_current_revision()
+        except Exception as exc:
+            raise DatabaseError(f"cannot connect to the database ({exc.__class__.__name__}).") from None
+        if current != head:
+            raise DatabaseError(f"database schema is at revision {current or 'none'}, expected {head}. "
+                                "Run: python -m webcheck migrate")
+
+    def dispose(self) -> None:
+        self.engine.dispose()

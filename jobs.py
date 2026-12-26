@@ -25,6 +25,11 @@ Concurrency rules (see tests/test_concurrency.py):
   len(pending) <= max_active - jobs held by workers; when every worker is
   busy, len(pending) <= max_queued.
 * Finished jobs are kept for JOB_TTL_SECONDS (4 hours) after they finish.
+* An optional ``listener`` (M1: webcheck.store.ScanStore) is told about every
+  lifecycle step so scans can be persisted. ``job_queued`` runs inside the
+  start() critical section and may refuse the start by raising JobLimitError;
+  every other hook is best-effort: an error there is logged and never stops
+  or fails the scan itself. Without a listener nothing changes.
 """
 from __future__ import annotations
 
@@ -76,17 +81,19 @@ class ServerBusyError(JobLimitError):
 
 
 class ScanJob:
-    def __init__(self, url: str, owner: str, options: ScanOptions):
+    def __init__(self, url: str, owner: str, options: ScanOptions, meta: dict | None = None):
         self.id = uuid.uuid4().hex
         self.url = url
         self.owner = owner
         self.options = options
+        self.meta: dict = dict(meta or {})       # platform context (user, website, trigger); not used for limits
         self.status = "queued"   # queued | running | completed | failed | cancelled
         self.progress = {"stage": "queued", "percent": 0, "message": "Waiting to start",
                          "pages_scanned": 0, "links_checked": 0, "images_checked": 0}
         self.result: dict | None = None
         self.error: str | None = None
         self.created = time.time()
+        self.started: float | None = None
         self.finished: float | None = None
         self.cancel_event = threading.Event()
         self.lock = threading.Lock()
@@ -123,13 +130,14 @@ class ScanJob:
 
 
 class JobManager:
-    def __init__(self, max_workers: int | None = None, max_queued: int | None = None):
+    def __init__(self, max_workers: int | None = None, max_queued: int | None = None, listener=None):
         self._jobs: "OrderedDict[str, ScanJob]" = OrderedDict()
         self._lock = threading.Lock()
         self._starts: "defaultdict[str, deque]" = defaultdict(deque)
         self._last_sweep = time.time()
         self.max_workers = max(1, max_workers if max_workers is not None else MAX_CONCURRENT_SCANS)
         self.max_queued = max(0, max_queued if max_queued is not None else MAX_QUEUED_SCANS)
+        self.listener = listener
         self._pending: "deque[ScanJob]" = deque()      # waiting jobs, FIFO; guarded by self._lock
         self._work = threading.Condition(self._lock)     # signalled when a job is added or on shutdown
         self._stopping = False
@@ -283,7 +291,19 @@ class JobManager:
                         extra={"event": "job_store_over_capacity", "stored": len(self._jobs),
                                "capacity": MAX_STORED_JOBS})
 
-    def start(self, url: str, owner: str, options: ScanOptions, client_id: str) -> ScanJob:
+    def _notify(self, hook: str, job: ScanJob) -> None:
+        """Best-effort listener call: never lets persistence problems break a scan."""
+        if self.listener is None:
+            return
+        try:
+            getattr(self.listener, hook)(job)
+        except Exception:
+            log.exception("scan listener error", extra={"event": "listener_error", "hook": hook, "scan_id": job.id})
+
+    def start(self, url: str, owner: str, options: ScanOptions, client_id: str,
+              meta: dict | None = None, rate_limited: bool = True) -> ScanJob:
+        """Queue a scan. ``rate_limited=False`` is for the scheduler, which has its own pacing;
+        the per-owner and server-wide limits always apply."""
         with self._lock:
             # one critical section: session limit -> rate limit -> create -> store (W1)
             active = sum(1 for j in self._jobs.values() if j.owner == owner and j.status in ACTIVE_STATES)
@@ -296,13 +316,21 @@ class JobManager:
                                    "active": active_total, "max_active": self.max_active})
                 raise ServerBusyError("The server is busy with other scans right now. "
                                       f"Please try again in about {BUSY_RETRY_AFTER_SECONDS} seconds.")
-            try:
-                self._check_rate_limit_locked(client_id, time.time())
-            except JobLimitError:
-                log.warning("scan rejected by rate limit",
-                            extra={"event": "scan_rate_limited", "client": client_id})
-                raise
-            job = ScanJob(url, owner, options)
+            if rate_limited:
+                try:
+                    self._check_rate_limit_locked(client_id, time.time())
+                except JobLimitError:
+                    log.warning("scan rejected by rate limit",
+                                extra={"event": "scan_rate_limited", "client": client_id})
+                    raise
+            job = ScanJob(url, owner, options, meta)
+            if self.listener is not None:
+                try:
+                    self.listener.job_queued(job)        # e.g. insert the row; may refuse (JobLimitError)
+                except BaseException:
+                    if rate_limited and self._starts.get(client_id):
+                        self._starts[client_id].pop()    # the refused start costs no quota
+                    raise
             self._prune_locked(reserve=1)
             self._jobs[job.id] = job
             self._ensure_workers_locked()
@@ -327,11 +355,20 @@ class JobManager:
                 cancelled = False
         if cancelled:
             log.info("scan cancelled before start", extra={"event": "scan_cancelled", "scan_id": job.id})
+            self._notify("job_finished", job)
             return
         started = time.monotonic()
+        job.started = time.time()
         log.info("scan started", extra={"event": "scan_started", "scan_id": job.id})
+        self._notify("job_started", job)
+
+        def progress(**kw):
+            job.update_progress(**kw)
+            self._notify("job_progress", job)
+
         try:
-            result = run_scan(job.url, job.options, progress=job.update_progress, cancel_event=job.cancel_event)
+            result = run_scan(job.url, job.options, progress=progress if self.listener else job.update_progress,
+                              cancel_event=job.cancel_event)
             with job.lock:
                 job.result = result
             job.set_status("cancelled" if result.get("cancelled") else "completed")
@@ -347,6 +384,7 @@ class JobManager:
             with job.lock:
                 job.error = f"The scan failed unexpectedly ({exc.__class__.__name__})."
             job.set_status("failed")
+        self._notify("job_finished", job)
 
     def get(self, job_id: str, owner: str) -> ScanJob | None:
         with self._lock:
@@ -376,6 +414,7 @@ class JobManager:
                     job.progress.update({"stage": "cancelled", "message": "Cancelled before it started"})
         if waiting:
             log.info("scan cancelled before start", extra={"event": "scan_cancelled", "scan_id": job.id})
+            self._notify("job_finished", job)
         else:
             log.info("scan cancel requested", extra={"event": "scan_cancel_requested", "scan_id": job.id})
         return True
@@ -384,6 +423,19 @@ class JobManager:
         with self._lock:
             jobs = [j for j in self._jobs.values() if j.owner == owner]
         return sorted(jobs, key=lambda j: j.created, reverse=True)[:limit]
+
+    def peek(self, job_id: str) -> ScanJob | None:
+        """The in-memory job, without an owner check (callers authorise it themselves)."""
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def active_ids(self) -> list[str]:
+        with self._lock:
+            return [j.id for j in self._jobs.values() if j.status in ACTIVE_STATES]
+
+    def active_for(self, owner: str) -> list[ScanJob]:
+        with self._lock:
+            return [j for j in self._jobs.values() if j.owner == owner and j.status in ACTIVE_STATES]
 
     def stored_count(self) -> int:
         with self._lock:

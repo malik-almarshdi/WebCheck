@@ -7,6 +7,10 @@ reportlab>=4.0,<6
 arabic-reshaper>=3.0,<4      # PDF: join Arabic letters correctly
 python-bidi>=0.5,<1          # PDF: right-to-left text ordering
 truststore>=0.9              # verify TLS with the OS certificate store (like Chrome/curl)
+# M1 persistence (used only when WEBCHECK_DATABASE_URL is set)
+SQLAlchemy>=2.0.30,<3
+alembic>=1.13,<2             # versioned database migrations
+psycopg[binary]>=3.2,<4      # PostgreSQL driver (psycopg 3)
 
 # --- tests -----------------------------------------------------------------
 pytest>=8

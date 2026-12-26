@@ -32,6 +32,22 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    # PostgreSQL for the M1 database tests. The credentials exist only inside this
+    # throwaway CI container; the database name must end in "_test" (see tests/conftest.py).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: webcheck
+          POSTGRES_PASSWORD: webcheck-ci
+          POSTGRES_DB: webcheck_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U webcheck -d webcheck_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      WEBCHECK_TEST_DATABASE_URL: postgresql://webcheck:webcheck-ci@127.0.0.1:5432/webcheck_test
+      WEBCHECK_DB_REQUIRED: "1"          # a missing database fails the job instead of skipping
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

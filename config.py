@@ -43,6 +43,7 @@ class Settings:
     log_level: str = "INFO"
     log_format: str = "text"
     dev_allow_hosts: tuple = ()
+    database_url: str | None = field(default=None, repr=False)   # contains a password: never printed
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -149,6 +150,15 @@ def load_settings(environ=None) -> Settings:
     if log_level not in LOG_LEVELS:
         raise ConfigError(f"WEBCHECK_LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}, not {log_level!r}.")
 
+    database_url = (environ.get("WEBCHECK_DATABASE_URL") or "").strip() or None
+    if database_url:
+        from webcheck.db import normalise_url        # only needed when persistence is on
+        try:
+            normalise_url(database_url)
+        except Exception:
+            raise ConfigError("WEBCHECK_DATABASE_URL must be a PostgreSQL URL "
+                              "(postgresql://user:password@host:5432/dbname).") from None
+
     return Settings(
         env=env,
         secret_key=secret,
@@ -161,5 +171,6 @@ def load_settings(environ=None) -> Settings:
         log_level=log_level,
         log_format=log_format,
         dev_allow_hosts=dev_hosts,
+        database_url=database_url,
         warnings=tuple(warnings),
     )
