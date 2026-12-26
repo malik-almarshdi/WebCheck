@@ -6,16 +6,18 @@ report rendering in ``reporting/``.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
-import secrets
 import time
 import uuid
 from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, render_template, request, send_file, session
+from flask import Flask, g, jsonify, render_template, request, send_file, session
 
+from config import ConfigError, Settings, load_settings
 from jobs import JobLimitError, JobManager
+from logging_config import configure_logging
 from reporting.pdf_report import generate_pdf
 from scanner import ScanOptions, UnsafeURLError, prepare_url
 from version import __version__
@@ -24,6 +26,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPORTS_DIR = os.path.join(BASE_DIR, "reports")
 REPORT_RETENTION_SECONDS = 24 * 3600
 SCAN_ID_RE = re.compile(r"[0-9a-f]{32}")
+REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{8,64}")
+QUIET_PATHS = re.compile(r"^/(static/|healthz$|api/scan/[0-9a-f]{32}$)")   # logged at DEBUG (polling, assets)
+
+log = logging.getLogger("webcheck.app")
 
 
 def _prune_reports(directory: str) -> None:
@@ -38,23 +44,31 @@ def _prune_reports(directory: str) -> None:
         pass
 
 
-def create_app() -> Flask:
+def create_app(settings: Settings | None = None) -> Flask:
+    """Build the Flask app. Raises ConfigError if the environment is invalid."""
+    settings = settings or load_settings()
+    configure_logging(settings.log_level, settings.log_format)
+    for warning in settings.warnings:
+        log.warning(warning, extra={"event": "config_warning"})
+
     app = Flask(__name__)
     app.config.update(
-        SECRET_KEY=os.environ.get("WEBCHECK_SECRET_KEY") or secrets.token_hex(32),
+        SECRET_KEY=settings.secret_key,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=os.environ.get("WEBCHECK_SECURE_COOKIES") == "1",
+        SESSION_COOKIE_SECURE=settings.secure_cookies,
         MAX_CONTENT_LENGTH=16 * 1024,
         REPORTS_DIR=REPORTS_DIR,
+        WEBCHECK_SETTINGS=settings,
     )
     app.json.sort_keys = False
 
-    if os.environ.get("WEBCHECK_TRUST_PROXY") == "1":
-        # Behind exactly one reverse proxy: take the client address it appends,
+    if settings.trust_proxy_hops:
+        # Behind N trusted reverse proxies: take the client address they append,
         # instead of trusting a spoofable left-most X-Forwarded-For entry.
         from werkzeug.middleware.proxy_fix import ProxyFix
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+        hops = settings.trust_proxy_hops
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
 
     jobs = JobManager()
     app.extensions["webcheck_jobs"] = jobs
@@ -76,6 +90,13 @@ def create_app() -> Flask:
         return {"app_version": __version__}
 
     @app.before_request
+    def start_request_context():
+        """Request id (reuses a sane incoming X-Request-ID) and timer for the access log."""
+        incoming = request.headers.get("X-Request-ID", "")
+        g.request_id = incoming if REQUEST_ID_RE.fullmatch(incoming) else uuid.uuid4().hex
+        g.request_started = time.perf_counter()
+
+    @app.before_request
     def same_origin_for_writes():
         """Reject cross-site state-changing requests (CSRF defence).
 
@@ -87,8 +108,10 @@ def create_app() -> Flask:
             origin = request.headers.get("Origin")
             if origin and origin != "null":
                 if urlsplit(origin).netloc.lower() != request.host.lower():
+                    log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": request.path})
                     return api_error("Cross-site request blocked.", 403)
             elif origin == "null":
+                log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": request.path})
                 return api_error("Cross-site request blocked.", 403)
 
     @app.after_request
@@ -101,8 +124,26 @@ def create_app() -> Flask:
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; "
             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         )
+        resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+        resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        if settings.secure_cookies:
+            # served over HTTPS (production default): tell browsers to never use plain HTTP
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if request.path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
+        rid = g.get("request_id")
+        if rid:
+            resp.headers["X-Request-ID"] = rid
+        return resp
+
+    @app.after_request
+    def access_log(resp):
+        started = g.get("request_started")
+        level = logging.DEBUG if QUIET_PATHS.match(request.path) and resp.status_code < 400 else logging.INFO
+        log.log(level, "request", extra={
+            "event": "http_request", "method": request.method, "path": request.path,   # path only: no query string
+            "status": resp.status_code, "client": request.remote_addr,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 1) if started else None})
         return resp
 
     # ---- Pages ------------------------------------------------------------------------
@@ -201,6 +242,8 @@ def create_app() -> Flask:
 
     @app.errorhandler(500)
     def server_error(e):
+        log.error("unhandled error", extra={"event": "http_500", "path": request.path},
+                  exc_info=getattr(e, "original_exception", None) or True)
         if request.path.startswith("/api/"):
             return api_error("Internal server error.", 500)
         return "Internal server error", 500
@@ -208,10 +251,13 @@ def create_app() -> Flask:
     return app
 
 
-app = create_app()
+try:
+    app = create_app()
+except ConfigError as exc:   # fail fast with a readable message instead of starting insecurely
+    raise SystemExit(f"WebCheck configuration error: {exc}") from None
 
 if __name__ == "__main__":
-    host = os.environ.get("WEBCHECK_HOST", "127.0.0.1")
-    port = int(os.environ.get("WEBCHECK_PORT", "5000"))
-    print(f" * WebCheck {__version__} running on http://{host}:{port}/")
-    app.run(host=host, port=port, debug=os.environ.get("FLASK_DEBUG") == "1", threaded=True)
+    _settings: Settings = app.config["WEBCHECK_SETTINGS"]
+    log.info(f"WebCheck {__version__} running on http://{_settings.host}:{_settings.port}/",
+             extra={"event": "startup", "env": _settings.env, "version": __version__})
+    app.run(host=_settings.host, port=_settings.port, debug=_settings.debug, threaded=True)
