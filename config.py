@@ -44,13 +44,24 @@ class Settings:
     log_format: str = "text"
     dev_allow_hosts: tuple = ()
     database_url: str | None = field(default=None, repr=False)   # contains a password: never printed
-    registration_open: bool = True     # WEBCHECK_REGISTRATION=open|closed (needs a database)
+    registration_open: bool = True     # WEBCHECK_REGISTRATION=open|closed; closed by default in production
     require_login: bool = False        # WEBCHECK_REQUIRE_LOGIN=1: no anonymous scanning
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
     def is_production(self) -> bool:
         return self.env == "production"
+
+
+def _db_needs_tls(url: str) -> bool:
+    from urllib.parse import parse_qs, urlsplit
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    local = host in ("", "localhost", "127.0.0.1", "::1") or host.startswith("/")
+    return not local and "sslmode" not in parse_qs(parts.query)
 
 
 def _flag(environ, name: str, default: bool = False) -> bool:
@@ -161,12 +172,22 @@ def load_settings(environ=None) -> Settings:
             raise ConfigError("WEBCHECK_DATABASE_URL must be a PostgreSQL URL "
                               "(postgresql://user:password@host:5432/dbname).") from None
 
-    registration = (environ.get("WEBCHECK_REGISTRATION") or "open").strip().lower()
+    registration = (environ.get("WEBCHECK_REGISTRATION") or ("closed" if production else "open")).strip().lower()
     if registration not in ("open", "closed"):
         raise ConfigError(f"WEBCHECK_REGISTRATION must be 'open' or 'closed', not {registration!r}.")
     require_login = _flag(environ, "WEBCHECK_REQUIRE_LOGIN", default=False)
     if require_login and not database_url:
         raise ConfigError("WEBCHECK_REQUIRE_LOGIN=1 needs accounts, which need WEBCHECK_DATABASE_URL.")
+    if production and database_url:                   # valid but worth a second look in production
+        if registration == "open":
+            warnings.append("WEBCHECK_REGISTRATION=open in production: anyone who can reach WebCheck can "
+                            "create an account. Create accounts with 'python -m webcheck create-user' instead.")
+        if not require_login:
+            warnings.append("WEBCHECK_REQUIRE_LOGIN is off: visitors who are not signed in can still use the "
+                            "scanner. Set WEBCHECK_REQUIRE_LOGIN=1 for an internal-only deployment.")
+        if _db_needs_tls(database_url):
+            warnings.append("The database is not on this machine and WEBCHECK_DATABASE_URL has no sslmode: "
+                            "add ?sslmode=require (or verify-full) so the connection is encrypted.")
 
     return Settings(
         env=env,

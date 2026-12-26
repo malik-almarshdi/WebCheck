@@ -3,6 +3,9 @@
 Commands:
     migrate [revision]   upgrade to ``revision`` (default: head)
     current              print the database's current revision
+    create-user EMAIL    create an account (for closed registration). The password is
+                         read from WEBCHECK_NEW_USER_PASSWORD or asked for without echo;
+                         it is never taken from the command line (shell history).
 
 The database URL comes from WEBCHECK_DATABASE_URL and is never printed.
 """
@@ -28,8 +31,38 @@ def main(argv: list[str]) -> int:
     if cmd == "current":
         command.current(cfg)
         return 0
+    if cmd == "create-user":
+        return _create_user(url, argv[1:])
     print(__doc__, file=sys.stderr)
     return 2
+
+
+def _create_user(url: str, args: list[str]) -> int:
+    import getpass
+
+    from webcheck.auth import AuthError, AuthService
+    from webcheck.db import Database
+    if len(args) != 1:
+        print("Usage: python -m webcheck create-user EMAIL", file=sys.stderr)
+        return 2
+    password = os.environ.get("WEBCHECK_NEW_USER_PASSWORD")
+    if password is None:
+        password = getpass.getpass("Password: ")
+        if password != getpass.getpass("Repeat password: "):
+            print("The two passwords do not match.", file=sys.stderr)
+            return 2
+    db = Database(url, pool_size=1)
+    try:
+        service = AuthService(db)
+        service.registrations.limit = 10**9            # an operator at the console is not rate limited
+        user = service.register(args[0], password, client="cli")
+    except AuthError as exc:
+        print(f"Not created: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        db.dispose()
+    print(f"Created account {user.email}.")
+    return 0
 
 
 if __name__ == "__main__":

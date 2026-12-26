@@ -65,6 +65,9 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=settings.secure_cookies,
+        # __Host- prefix (HTTPS only): browsers refuse it unless Secure, Path=/ and no Domain, so a
+        # sibling subdomain cannot plant or overwrite the session cookie
+        SESSION_COOKIE_NAME="__Host-session" if settings.secure_cookies else "session",
         MAX_CONTENT_LENGTH=16 * 1024,
         PERMANENT_SESSION_LIFETIME=7 * 24 * 3600,     # signed-in sessions; anonymous ones end with the browser
         REPORTS_DIR=REPORTS_DIR,
@@ -175,6 +178,17 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                 return api_error("Sign in to continue.", 401)
             from flask import redirect, url_for
             return redirect(url_for("auth.login", next=request.path))
+
+    proxy_warning = {"sent": False}
+
+    @app.before_request
+    def warn_untrusted_forwarding():
+        if not settings.trust_proxy_hops and not proxy_warning["sent"] and "X-Forwarded-For" in request.headers:
+            proxy_warning["sent"] = True
+            log.warning("requests carry X-Forwarded-For but WEBCHECK_TRUST_PROXY is 0: every client behind the "
+                        "proxy shares one address for rate limits. Set WEBCHECK_TRUST_PROXY to the number of "
+                        "proxies in front of WebCheck (only if it cannot be reached directly).",
+                        extra={"event": "proxy_not_trusted"})
 
     @app.before_request
     def start_request_context():

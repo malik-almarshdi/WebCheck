@@ -403,3 +403,67 @@ def test_a_crashed_scan_does_not_block_monitoring_after_recovery(app, db, site, 
         statuses = dict(s.execute(select(Scan.id, Scan.status)).all())
     assert statuses.pop("d" * 32) == "failed"
     assert list(statuses.values()) == ["queued"] or list(statuses.values()) == ["running"]
+
+
+# ---- 5. production configuration ----------------------------------------------------------------
+PROD = {"WEBCHECK_ENV": "production", "WEBCHECK_SECRET_KEY": "k" * 48}
+
+
+def test_registration_is_closed_by_default_in_production(database_url):
+    from config import load_settings
+    assert load_settings({**PROD, "WEBCHECK_DATABASE_URL": database_url}).registration_open is False
+    assert load_settings({**PROD, "WEBCHECK_DATABASE_URL": database_url,
+                          "WEBCHECK_REGISTRATION": "open"}).registration_open is True
+    assert load_settings({"WEBCHECK_DATABASE_URL": database_url}).registration_open is True    # development
+
+
+def test_create_user_command_makes_closed_registration_usable(db, monkeypatch, capsys):
+    import webcheck.__main__ as cli
+    monkeypatch.setenv("WEBCHECK_DATABASE_URL", db.url)
+    monkeypatch.setenv("WEBCHECK_NEW_USER_PASSWORD", "a-long-admin-password")
+    assert cli.main(["create-user", "admin@example.com"]) == 0
+    assert "a-long-admin-password" not in capsys.readouterr().out
+    monkeypatch.setenv("WEBCHECK_NEW_USER_PASSWORD", "short")
+    assert cli.main(["create-user", "weak@example.com"]) == 2                     # policy applies
+    monkeypatch.setenv("WEBCHECK_NEW_USER_PASSWORD", "another-long-password")
+    assert cli.main(["create-user", "ADMIN@example.com"]) == 2                    # duplicate
+    from webcheck.auth import AuthService
+    assert AuthService(db, "x").authenticate("admin@example.com", "a-long-admin-password", "cli-test")
+
+
+def test_production_cookie_is_host_prefixed_and_locked_down(database_url, tmp_path):
+    from app import create_app
+    from config import load_settings
+    a = create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": database_url, "WEBCHECK_REGISTRATION": "open"}),
+                   start_background=False)
+    try:
+        c = a.test_client()
+        r = c.get("/login", base_url="https://webcheck.example")
+        cookie = r.headers.get("Set-Cookie", "")
+        assert cookie.startswith("__Host-session="), cookie
+        for attr in ("Secure", "HttpOnly", "Path=/", "SameSite=Lax"):
+            assert attr in cookie
+        assert "Domain=" not in cookie
+    finally:
+        a.extensions["webcheck_jobs"].shutdown(timeout=10)
+        a.extensions["webcheck_db"].dispose()
+
+
+def test_production_warnings_for_risky_but_valid_settings(database_url):
+    from config import load_settings
+    remote = "postgresql://u:p@db.internal.example:5432/webcheck_test"
+    w = " ".join(load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote, "WEBCHECK_REGISTRATION": "open"}).warnings)
+    assert "sslmode" in w and "WEBCHECK_REGISTRATION=open" in w and "WEBCHECK_REQUIRE_LOGIN" in w
+    ok = load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote + "?sslmode=require", "WEBCHECK_REQUIRE_LOGIN": "1"})
+    assert ok.warnings == ()
+    assert load_settings(PROD).warnings == ()                                     # v1.1 production unchanged
+
+
+def test_forwarded_headers_without_trusted_proxy_are_reported_once(app, caplog):
+    import logging
+    c = app.test_client()
+    with caplog.at_level(logging.WARNING, logger="webcheck.app"):
+        for _ in range(3):
+            c.get("/healthz", headers={"X-Forwarded-For": "198.51.100.7"})
+    hits = [r for r in caplog.records if getattr(r, "event", "") == "proxy_not_trusted"]
+    assert len(hits) == 1 and "WEBCHECK_TRUST_PROXY" in hits[0].getMessage()
