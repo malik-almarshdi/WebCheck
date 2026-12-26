@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% from "websites/_status.html" import scan_status %}
+{% block title %}Websites – WebCheck{% endblock %}
+{% block nav_links %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><i class="bi bi-collection"></i> Your websites</span>
+    <h1 class="page-title mt-2">Websites</h1>
+  </div>
+  <span class="muted small">{{ sites|length }} of 50</span>
+</div>
+
+<section class="card-glass panel mb-4">
+  <div class="section-label">Add a website</div>
+  <form method="post" action="{{ url_for('websites.create_page') }}" class="row g-2 align-items-end" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-4"><label for="name" class="form-label">Name <span class="muted">(optional)</span></label>
+      <input id="name" name="name" class="form-control" maxlength="100" placeholder="Company site"></div>
+    <div class="col-md-6"><label for="url" class="form-label">Address</label>
+      <input id="url" name="url" class="form-control" inputmode="url" maxlength="2048" placeholder="https://www.example.com" required></div>
+    <div class="col-md-2"><button class="btn btn-primary btn-glow w-100" type="submit"><i class="bi bi-plus-lg"></i> Add</button></div>
+  </form>
+</section>
+
+<section class="card-glass panel">
+  {% if not sites %}
+  <div class="empty-state text-center">
+    <div class="empty-icon"><i class="bi bi-globe2"></i></div>
+    <p class="muted mt-3 mb-0">No websites yet. Add one above to start tracking its quality.</p>
+  </div>
+  {% else %}
+  <div class="table-responsive">
+    <table class="table app-table align-middle mb-0" id="websitesTable">
+      <thead><tr><th>Website</th><th>Last scan</th><th class="text-end">Issues</th><th class="text-end">Actions</th></tr></thead>
+      <tbody>
+      {% for site in sites %}{% set last = latest.get(site.id) %}
+        <tr>
+          <td><a class="site-name" href="{{ url_for('websites.detail_page', website_id=site.id) }}">{{ site.name }}</a><div class="site-url">{{ site.url }}</div></td>
+          <td>{{ scan_status(last) }}{% if last %} <span class="muted small ms-1">{{ last.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</span>{% endif %}</td>
+          <td class="text-end">{{ last.total_issues if last and last.total_issues is not none else '—' }}</td>
+          <td class="text-end">
+            <form method="post" action="{{ url_for('websites.scan_page', website_id=site.id) }}" class="d-inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-light" type="submit"><i class="bi bi-play-fill"></i> Scan now</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

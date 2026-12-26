@@ -512,4 +512,7 @@
   }));
 
   loadRecent();
+  // M1: open a stored scan from a link, e.g. /?scan=<id> from a website's history
+  const linked = new URLSearchParams(window.location.search).get("scan");
+  if (linked && /^[0-9a-f]{32}$/.test(linked)) openScan(linked);
 })();

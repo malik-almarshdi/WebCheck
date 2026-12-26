@@ -25,7 +25,9 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import delete, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+from jobs import JobLimitError
 
 from webcheck.db import Database, DatabaseError
 from webcheck.models import ACTIVE_SCAN_STATUSES, RESULT_SCHEMA_VERSION, Finding, Scan
@@ -35,6 +37,10 @@ log = logging.getLogger("webcheck.store")
 HEARTBEAT_SECONDS = 15
 STALE_AFTER_SECONDS = 5 * 60
 INTERRUPTED_ERROR = "The scan was interrupted (the server restarted or stopped) and did not finish."
+
+
+class ScanAlreadyActive(JobLimitError):
+    """The database already holds a queued or running scan of this website (HTTP 429/409)."""
 
 
 def _now() -> datetime:
@@ -110,13 +116,18 @@ class ScanStore:
     def job_queued(self, job) -> None:
         try:
             self._insert(job)
+        except IntegrityError as exc:
+            if "uq_scans_website_active" in str(exc.orig):      # another process is already scanning it
+                raise ScanAlreadyActive("A scan of this website is already running.") from None
+            raise DatabaseError(f"could not save the scan ({exc.__class__.__name__})") from exc
         except SQLAlchemyError as exc:
             raise DatabaseError(f"could not save the scan ({exc.__class__.__name__})") from exc
 
     def _insert(self, job) -> None:
         with self.db.session() as s:
             s.add(Scan(
-                id=job.id, user_id=job.meta.get("user_id"), owner_session=job.meta.get("owner_session", job.owner),
+                id=job.id, user_id=job.meta.get("user_id"), website_id=job.meta.get("website_id"),
+                owner_session=job.meta.get("owner_session", job.owner),
                 trigger=job.meta.get("trigger", "manual"), url=job.url, status="queued",
                 options=dict(job.options.__dict__), progress=dict(job.progress), heartbeat_at=_now()))
 

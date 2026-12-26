@@ -419,6 +419,11 @@ class JobManager:
             log.info("scan cancel requested", extra={"event": "scan_cancel_requested", "scan_id": job.id})
         return True
 
+    def list_where(self, predicate, limit: int = 10) -> list[ScanJob]:
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if predicate(j)]
+        return sorted(jobs, key=lambda j: j.created, reverse=True)[:limit]
+
     def list_for(self, owner: str, limit: int = 10) -> list[ScanJob]:
         with self._lock:
             jobs = [j for j in self._jobs.values() if j.owner == owner]

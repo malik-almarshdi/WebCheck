@@ -61,6 +61,25 @@ class User(Base):
     )
 
 
+class Website(Base):
+    """A site a user manages. ``normalized_url`` makes "Example.com/" and "example.com" the same site."""
+    __tablename__ = "websites"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(100))
+    url: Mapped[str] = mapped_column(Text)
+    normalized_url: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("uq_websites_user_url", "user_id", "normalized_url", unique=True),
+        Index("ix_websites_user_name", "user_id", "name"),
+    )
+
+
 class Scan(Base):
     __tablename__ = "scans"
 
@@ -68,6 +87,7 @@ class Scan(Base):
     # who may see it: a signed-in user, or (user_id NULL) an anonymous browser session as in v1.1
     user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     owner_session: Mapped[str | None] = mapped_column(String(64))
+    website_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("websites.id", ondelete="CASCADE"))
     trigger: Mapped[str] = mapped_column(String(16), server_default="manual")
     url: Mapped[str] = mapped_column(Text)
     final_url: Mapped[str | None] = mapped_column(Text)
@@ -94,6 +114,10 @@ class Scan(Base):
         CheckConstraint(_in("trigger", ("manual", "scheduled")), name="ck_scans_trigger"),
         Index("ix_scans_owner_session_created", "owner_session", text("created_at DESC")),
         Index("ix_scans_user_created", "user_id", text("created_at DESC")),
+        Index("ix_scans_website_created", "website_id", text("created_at DESC")),
+        # never two overlapping scans of one website, even across processes
+        Index("uq_scans_website_active", "website_id", unique=True,
+              postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
         Index("ix_scans_active_heartbeat", "heartbeat_at", postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
     )
 

@@ -96,6 +96,10 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         from webcheck.auth import AuthService, create_blueprint
         app.extensions["webcheck_auth"] = AuthService(db)
         app.register_blueprint(create_blueprint(settings))
+        from webcheck.web_websites import bp as websites_bp
+        from webcheck.websites import WebsiteService
+        app.extensions["webcheck_websites"] = WebsiteService(db)
+        app.register_blueprint(websites_bp)
     if store is None:
         log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
                  extra={"event": "persistence_disabled"})
@@ -285,7 +289,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
     @app.get("/api/scans")
     def recent_scans():
-        live = {j.id: j.public(include_result=False) for j in jobs.list_for(owner_key()) if can_see(j)}
+        live = {j.id: j.public(include_result=False) for j in jobs.list_where(can_see)}
         if store is None:
             items = list(live.values())
         else:   # history from the database; scans still in memory show their live progress

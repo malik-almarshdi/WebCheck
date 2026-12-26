@@ -1,0 +1,196 @@
+"""Website pages and JSON API (M1.4). Every route requires sign-in and is scoped to the user."""
+from __future__ import annotations
+
+from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
+
+from jobs import JobLimitError, ServerBusyError
+from scanner import UnsafeURLError
+from webcheck.auth import check_csrf, current_user, login_required
+from webcheck.db import DatabaseError
+from webcheck.store import scan_public
+from webcheck.websites import WebsiteError, start_website_scan, website_public
+
+bp = Blueprint("websites", __name__)
+
+
+def _svc():
+    return current_app.extensions["webcheck_websites"]
+
+
+def _jobs():
+    return current_app.extensions["webcheck_jobs"]
+
+
+def _site_or_404(website_id):
+    site = _svc().get(current_user().id, website_id)
+    if site is None:
+        abort(404)
+    return site
+
+
+def _api_error(message: str, status: int):
+    return jsonify({"ok": False, "error": message}), status
+
+
+def _start(site):
+    """Start a manual scan; returns (job, None) or (None, (message, status, retry_after))."""
+    try:
+        return start_website_scan(_jobs(), site, trigger="manual", client=request.remote_addr or "unknown"), None
+    except ServerBusyError as exc:
+        return None, (str(exc), 503, exc.retry_after)
+    except JobLimitError as exc:
+        msg = str(exc)
+        if "already running in this session" in msg:
+            msg = "A scan of this website is already running."
+        return None, (msg, 429, None)
+    except UnsafeURLError as exc:
+        return None, (str(exc), 400, None)
+    except DatabaseError:
+        return None, ("Scan history is temporarily unavailable. Please try again shortly.", 503, None)
+
+
+# ---- HTML -------------------------------------------------------------------------------------
+@bp.get("/websites")
+@login_required
+def list_page():
+    user = current_user()
+    sites = _svc().list_for(user.id)
+    latest = _svc().latest_scans(user.id)
+    return render_template("websites/list.html", sites=sites, latest=latest)
+
+
+@bp.post("/websites")
+@login_required
+def create_page():
+    check_csrf()
+    try:
+        site = _svc().create(current_user().id, request.form.get("name"), request.form.get("url"))
+    except WebsiteError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("websites.list_page"))
+    flash(f"Added {site.name}.", "success")
+    return redirect(url_for("websites.detail_page", website_id=site.id))
+
+
+@bp.get("/websites/<website_id>")
+@login_required
+def detail_page(website_id):
+    site = _site_or_404(website_id)
+    scans = _svc().scans(current_user().id, site.id)
+    return render_template("websites/detail.html", site=site, scans=scans)
+
+
+@bp.post("/websites/<website_id>/edit")
+@login_required
+def edit_page(website_id):
+    check_csrf()
+    site = _site_or_404(website_id)
+    try:
+        _svc().update(current_user().id, site.id, name=request.form.get("name"), url=request.form.get("url"))
+        flash("Saved.", "success")
+    except WebsiteError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("websites.detail_page", website_id=site.id))
+
+
+@bp.post("/websites/<website_id>/delete")
+@login_required
+def delete_page(website_id):
+    check_csrf()
+    site = _site_or_404(website_id)
+    _svc().delete(current_user().id, site.id)
+    flash(f"Deleted {site.name} and its scan history.", "success")
+    return redirect(url_for("websites.list_page"))
+
+
+@bp.post("/websites/<website_id>/scan")
+@login_required
+def scan_page(website_id):
+    check_csrf()
+    site = _site_or_404(website_id)
+    job, err = _start(site)
+    if err:
+        flash(err[0], "error")
+        return redirect(url_for("websites.detail_page", website_id=site.id))
+    return redirect(url_for("dashboard", scan=job.id))      # live progress in the scanner view
+
+
+# ---- JSON API ----------------------------------------------------------------------------------
+@bp.get("/api/websites")
+@login_required
+def api_list():
+    user = current_user()
+    latest = _svc().latest_scans(user.id)
+    return jsonify({"ok": True, "websites": [website_public(s, latest.get(s.id)) for s in _svc().list_for(user.id)]})
+
+
+@bp.post("/api/websites")
+@login_required
+def api_create():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _api_error("Send a JSON body with 'url' and optionally 'name'.", 400)
+    try:
+        site = _svc().create(current_user().id, data.get("name"), data.get("url"))
+    except WebsiteError as exc:
+        return _api_error(str(exc), 400)
+    return jsonify({"ok": True, "website": website_public(site)}), 201
+
+
+@bp.get("/api/websites/<website_id>")
+@login_required
+def api_get(website_id):
+    site = _svc().get(current_user().id, website_id)
+    if site is None:
+        return _api_error("Website not found.", 404)
+    scans = _svc().scans(current_user().id, site.id, limit=1)
+    return jsonify({"ok": True, "website": website_public(site, scans[0] if scans else None)})
+
+
+@bp.patch("/api/websites/<website_id>")
+@login_required
+def api_update(website_id):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _api_error("Send a JSON body with 'name' and/or 'url'.", 400)
+    try:
+        site = _svc().update(current_user().id, website_id, name=data.get("name"), url=data.get("url"))
+    except LookupError:
+        return _api_error("Website not found.", 404)
+    except WebsiteError as exc:
+        return _api_error(str(exc), 400)
+    return jsonify({"ok": True, "website": website_public(site)})
+
+
+@bp.delete("/api/websites/<website_id>")
+@login_required
+def api_delete(website_id):
+    if not _svc().delete(current_user().id, website_id):
+        return _api_error("Website not found.", 404)
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/websites/<website_id>/scan")
+@login_required
+def api_scan(website_id):
+    site = _svc().get(current_user().id, website_id)
+    if site is None:
+        return _api_error("Website not found.", 404)
+    job, err = _start(site)
+    if err:
+        resp, status = _api_error(err[0], err[1])
+        if err[2]:
+            resp.headers["Retry-After"] = str(err[2])
+        return resp, status
+    return jsonify({"ok": True, "scan": job.public(include_result=False)}), 202
+
+
+@bp.get("/api/websites/<website_id>/scans")
+@login_required
+def api_scans(website_id):
+    site = _svc().get(current_user().id, website_id)
+    if site is None:
+        return _api_error("Website not found.", 404)
+    limit = min(max(request.args.get("limit", 20, type=int) or 20, 1), 100)
+    rows = _svc().scans(current_user().id, site.id, limit=limit)
+    return jsonify({"ok": True, "scans": [scan_public(r, include_result=False) for r in rows]})
