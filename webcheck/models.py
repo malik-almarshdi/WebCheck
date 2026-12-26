@@ -174,6 +174,17 @@ class AlertedIssue(Base):
     last_alerted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class RateLimit(Base):
+    """Shared rate-limit counters (webcheck/ratelimit.py). ``bucket`` holds an HMAC, never a raw IP or e-mail."""
+    __tablename__ = "rate_limits"
+
+    bucket: Mapped[str] = mapped_column(String(120), primary_key=True)
+    window_start: Mapped[int] = mapped_column(BigInteger, primary_key=True)   # epoch seconds
+    hits: Mapped[int] = mapped_column(Integer)
+
+    __table_args__ = (Index("ix_rate_limits_window", "window_start"),)
+
+
 class Finding(Base):
     __tablename__ = "findings"
 

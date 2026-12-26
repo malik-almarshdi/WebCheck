@@ -5,7 +5,7 @@ import threading
 import time
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 import jobs
 from config import ConfigError, load_settings
@@ -156,9 +156,9 @@ def test_account_locks_after_repeated_failures(app, db):
     for _ in range(auth_mod.MAX_FAILED):
         login(app.test_client(), password="wrong-password-123")
     r = login(app.test_client())                                   # even the right password
-    assert r.status_code == 401 and "temporarily locked" in r.get_data(as_text=True)
+    assert r.status_code == 429 and "Too many failed sign-ins" in r.get_data(as_text=True)
     with db.session() as s:                                        # lock expires
-        s.execute(update(User).values(locked_until=None))
+        s.execute(text("DELETE FROM rate_limits"))
     c = app.test_client()
     login(c)
     assert signed_in(c)
@@ -195,7 +195,7 @@ def test_attempts_per_client_are_limited(app, monkeypatch):
     for _ in range(3):
         login(app.test_client(), email="x@example.com")
     r = login(app.test_client(), email="x@example.com")
-    assert r.status_code == 401 and "Too many sign-in attempts" in r.get_data(as_text=True)
+    assert r.status_code == 429 and "Too many sign-in attempts" in r.get_data(as_text=True)
 
 
 def test_sign_in_starts_a_fresh_session(app):

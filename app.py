@@ -94,7 +94,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
         from webcheck.auth import AuthService, create_blueprint
-        app.extensions["webcheck_auth"] = AuthService(db)
+        app.extensions["webcheck_auth"] = AuthService(db, settings.secret_key)
         app.register_blueprint(create_blueprint(settings))
         from webcheck.web_websites import bp as websites_bp
         from webcheck.websites import WebsiteService
@@ -121,6 +121,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         from webcheck.scheduler import Scheduler
         scheduler = Scheduler(store.db, jobs)
         maintenance.add_task("scheduler", scheduler.tick)
+        from webcheck.ratelimit import purge_old
+        maintenance.add_task("purge_rate_limits", lambda: purge_old(store.db))
         app.extensions["webcheck_scheduler"] = scheduler
         app.extensions["webcheck_maintenance"] = maintenance
         if start_background:

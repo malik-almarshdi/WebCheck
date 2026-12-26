@@ -9,11 +9,16 @@ Security decisions:
   production). Sign-in clears the old session first (no session fixation).
   The cookie carries ``users.session_version``; bumping it signs out every
   session of that user.
-* Guessing: an account is locked for LOCK_MINUTES after MAX_FAILED wrong
-  passwords (stored in the database, so it holds across processes), and each
-  client IP may try at most LOGIN_ATTEMPTS_PER_10_MIN times.
-* No user enumeration: unknown e-mail and wrong password give the same
-  message, and an unknown e-mail still costs one hash verification.
+* Guessing: limits shared by every process through PostgreSQL
+  (webcheck/ratelimit.py): an e-mail address is locked for LOCK_MINUTES after
+  MAX_FAILED failed sign-ins, each client IP may try LOGIN_ATTEMPTS_PER_10_MIN
+  times, and register REGISTRATIONS_PER_HOUR times.
+* No user enumeration through sign-in: unknown e-mail and wrong password give
+  the same answer and cost the same (one hash check), and the lockout counts
+  failures per e-mail address whether or not an account exists, so a locked
+  "ghost" address answers exactly like a locked real one. (Registration still
+  says when an address is taken; it is rate limited, and production closes
+  registration by default.)
 * CSRF: every HTML form carries a per-session token (checked here), on top of
   the app's Origin check and SameSite cookies. JSON endpoints rely on the
   Origin check plus the JSON content type, as in v1.1.
@@ -24,11 +29,8 @@ import hmac
 import logging
 import re
 import secrets
-import threading
-import time
 import uuid
-from collections import defaultdict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import wraps
 
 from flask import (Blueprint, abort, current_app, g, jsonify, redirect, render_template, request, session,
@@ -45,6 +47,7 @@ MIN_PASSWORD, MAX_PASSWORD = 10, 128
 MAX_FAILED = 10
 LOCK_MINUTES = 15
 LOGIN_ATTEMPTS_PER_10_MIN = 30
+REGISTRATIONS_PER_HOUR = 10
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9-]{1,63})+$")
 COMMON_PASSWORDS = frozenset({
     "password", "password1", "password12", "password123", "1234567890", "12345678910", "qwertyuiop",
@@ -56,7 +59,9 @@ GENERIC_LOGIN_ERROR = "Incorrect e-mail address or password."
 
 
 class AuthError(ValueError):
-    pass
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
 
 
 def _now() -> datetime:
@@ -85,35 +90,18 @@ def validate_password(password: str, email: str = "") -> None:
         raise AuthError("Your password must not be your e-mail address.")
 
 
-class _AttemptLimiter:
-    """Sliding-window limit on sign-in attempts per client (in memory, per process)."""
-
-    def __init__(self, limit: int, window: float = 600):
-        self.limit, self.window = limit, window
-        self._hits: "defaultdict[str, deque]" = defaultdict(deque)
-        self._lock = threading.Lock()
-
-    def hit(self, key: str) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            if len(self._hits) > 10_000:                     # bound memory
-                for k in [k for k, q in self._hits.items() if not q or now - q[-1] > self.window]:
-                    del self._hits[k]
-            q = self._hits[key]
-            while q and now - q[0] > self.window:
-                q.popleft()
-            if len(q) >= self.limit:
-                return False
-            q.append(now)
-            return True
-
-
 class AuthService:
-    def __init__(self, db):
+    def __init__(self, db, secret: str = ""):
+        from webcheck.ratelimit import SharedRateLimiter
         self.db = db
-        self.limiter = _AttemptLimiter(LOGIN_ATTEMPTS_PER_10_MIN)
+        self.limiter = SharedRateLimiter(db, secret, "login-ip", LOGIN_ATTEMPTS_PER_10_MIN, 600)
+        self.failures = SharedRateLimiter(db, secret, "login-fail", MAX_FAILED, LOCK_MINUTES * 60)
+        self.registrations = SharedRateLimiter(db, secret, "register-ip", REGISTRATIONS_PER_HOUR, 3600)
 
-    def register(self, email: str, password: str) -> User:
+    def register(self, email: str, password: str, client: str = "unknown") -> User:
+        if not self.registrations.hit(client):              # every attempt counts: bounds e-mail probing too
+            log.warning("registration rate limited", extra={"event": "register_rate_limited", "client": client})
+            raise AuthError("Too many sign-up attempts. Please try again later.", 429)
         email = validate_email(email)
         validate_password(password, email)
         user = User(email=email, password_hash=generate_password_hash(password))
@@ -128,21 +116,24 @@ class AuthService:
     def authenticate(self, email: str, password: str, client: str) -> User:
         if not self.limiter.hit(client):
             log.warning("sign-in rate limited", extra={"event": "login_rate_limited", "client": client})
-            raise AuthError("Too many sign-in attempts. Please wait a few minutes and try again.")
+            raise AuthError("Too many sign-in attempts. Please wait a few minutes and try again.", 429)
         email = normalise_email(email)
+        if self.failures.exceeded(email):                   # same answer whether or not the account exists
+            log.warning("sign-in to locked address", extra={"event": "login_locked", "client": client})
+            raise AuthError(f"Too many failed sign-ins for this e-mail address. "
+                            f"Try again in {LOCK_MINUTES} minutes.", 429)
         with self.db.session() as s:
             user = s.scalar(select(User).where(func.lower(User.email) == email.lower()))
         if user is None:
             check_password_hash(_DUMMY_HASH, password or "")           # same cost as a real check
+            self.failures.hit(email)
             log.info("sign-in failed", extra={"event": "login_failed", "reason": "unknown", "client": client})
-            raise AuthError(GENERIC_LOGIN_ERROR)
-        if user.locked_until and user.locked_until > _now():
-            log.warning("sign-in to locked account", extra={"event": "login_locked", "user_id": str(user.id)})
-            raise AuthError(f"This account is temporarily locked after too many failed sign-ins. "
-                            f"Try again in {LOCK_MINUTES} minutes.")
+            raise AuthError(GENERIC_LOGIN_ERROR, 401)
         if not check_password_hash(user.password_hash, password or "") or not user.is_active:
-            self._record_failure(user.id, client)          # committed before the error is raised
-            raise AuthError(GENERIC_LOGIN_ERROR)
+            self.failures.hit(email)
+            self._record_failure(user.id, client)
+            raise AuthError(GENERIC_LOGIN_ERROR, 401)
+        self.failures.reset(email)
         with self.db.session() as s:
             s.execute(update(User).where(User.id == user.id).values(
                 failed_logins=0, locked_until=None, last_login_at=_now()))
@@ -150,14 +141,9 @@ class AuthService:
         return user
 
     def _record_failure(self, user_id, client: str) -> None:
-        """Count a wrong password atomically (safe under concurrent attempts) and lock at MAX_FAILED."""
+        """Per-account failure count, for information only (the lockout itself is the shared limiter)."""
         with self.db.session() as s:
-            failed = s.scalar(update(User).where(User.id == user_id)
-                              .values(failed_logins=User.failed_logins + 1).returning(User.failed_logins))
-            if failed is not None and failed >= MAX_FAILED:
-                s.execute(update(User).where(User.id == user_id).values(
-                    failed_logins=0, locked_until=_now() + timedelta(minutes=LOCK_MINUTES)))
-                log.warning("account locked", extra={"event": "account_locked", "user_id": str(user_id)})
+            s.execute(update(User).where(User.id == user_id).values(failed_logins=User.failed_logins + 1))
         log.info("sign-in failed", extra={"event": "login_failed", "reason": "password",
                                           "user_id": str(user_id), "client": client})
 
@@ -264,7 +250,7 @@ def create_blueprint(settings) -> Blueprint:
             abort(404)
         if current_user():
             return redirect(url_for("overview.page"))
-        error, email = None, ""
+        error, email, status = None, "", 400
         if request.method == "POST":
             check_csrf()
             email = request.form.get("email", "")
@@ -273,19 +259,19 @@ def create_blueprint(settings) -> Blueprint:
                 error = "The two passwords do not match."
             else:
                 try:
-                    user = current_app.extensions["webcheck_auth"].register(email, password)
+                    user = current_app.extensions["webcheck_auth"].register(email, password, client())
                     _start_session(user)
                     return redirect(url_for("overview.page"))
                 except AuthError as exc:
-                    error = str(exc)
+                    error, status = str(exc), exc.status
         return render_template("auth/register.html", error=error, email=email,
-                               min_password=MIN_PASSWORD), (400 if error else 200)
+                               min_password=MIN_PASSWORD), (status if error else 200)
 
     @bp.route("/login", methods=["GET", "POST"])
     def login():
         if current_user():
             return redirect(_safe_next(request.args.get("next")))
-        error, email = None, ""
+        error, email, status = None, "", 401
         if request.method == "POST":
             check_csrf()
             email = request.form.get("email", "")
@@ -295,9 +281,9 @@ def create_blueprint(settings) -> Blueprint:
                 _start_session(user)
                 return redirect(_safe_next(request.form.get("next") or request.args.get("next")))
             except AuthError as exc:
-                error = str(exc)
+                error, status = str(exc), exc.status
         return render_template("auth/login.html", error=error, email=email,
-                               next=request.args.get("next", "")), (401 if error else 200)
+                               next=request.args.get("next", "")), (status if error else 200)
 
     @bp.post("/logout")
     def logout():
