@@ -49,7 +49,8 @@ def test_dashboard_has_no_ownership_checkbox(client):
     assert "i own this website" not in html
     assert 'type="checkbox" id="consent' not in html
     import os
-    js = open(os.path.join(os.path.dirname(__file__), "..", "static", "js", "app.js"), encoding="utf-8").read().lower()
+    from pathlib import Path
+    js = Path(os.path.dirname(__file__), "..", "static", "js", "app.js").read_text(encoding="utf-8").lower()
     assert "consent" not in js
 
 
@@ -62,7 +63,8 @@ def test_no_consent_requirement_anywhere_in_codebase():
         dirs[:] = [d for d in dirs if d not in ("vendor", ".venv", "venv", "__pycache__", ".git", "tests")]
         for name in files:
             if name.endswith((".py", ".html", ".js", ".css", ".md")):
-                text = open(os.path.join(folder, name), encoding="utf-8").read().lower()
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:     # closed: no ResourceWarning
+                    text = fh.read().lower()
                 if "consent" in text or "i own this website" in text or "permission to scan" in text:
                     offenders.append(os.path.relpath(os.path.join(folder, name), root))
     # CHANGELOG.md may mention the removal as history; nothing else may mention consent.
