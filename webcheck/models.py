@@ -109,6 +109,10 @@ class Scan(Base):
     severity_counts: Mapped[dict | None] = mapped_column(JSONB)
     result: Mapped[dict | None] = mapped_column(JSONB)
     result_schema_version: Mapped[int | None] = mapped_column(SmallInteger)
+    # M1.6 health score (webcheck/scoring.py); NULL for unfinished or cancelled scans
+    health_score: Mapped[int | None] = mapped_column(SmallInteger)
+    score_version: Mapped[int | None] = mapped_column(SmallInteger)
+    score_breakdown: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -120,6 +124,7 @@ class Scan(Base):
     __table_args__ = (
         CheckConstraint(_in("status", SCAN_STATUSES), name="ck_scans_status"),
         CheckConstraint(_in("trigger", ("manual", "scheduled")), name="ck_scans_trigger"),
+        CheckConstraint("health_score IS NULL OR health_score BETWEEN 0 AND 100", name="ck_scans_health_score"),
         Index("ix_scans_owner_session_created", "owner_session", text("created_at DESC")),
         Index("ix_scans_user_created", "user_id", text("created_at DESC")),
         Index("ix_scans_website_created", "website_id", text("created_at DESC")),

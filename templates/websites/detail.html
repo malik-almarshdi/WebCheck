@@ -15,6 +15,83 @@
   </form>
 </div>
 
+{% set h = health.health %}{% set ch = health.changes %}
+<div class="row g-4 mb-4" id="healthPanel">
+  <div class="col-lg-4">
+    <section class="card-glass panel h-100">
+      <div class="section-label">Health score</div>
+      {% if h and h.score is not none %}
+      <div class="score-big score-{{ (h.grade or 'none')|lower|replace(' ', '-') }}"><span id="healthScore">{{ h.score }}</span><small>/100</small></div>
+      <div class="fw-semibold mt-1">{{ h.grade }}</div>
+      <p class="muted small mt-2 mb-0">{{ h.explanation }}</p>
+      {% if ch and ch.score_change is not none %}<p class="small mt-2 mb-0 {{ 'delta-up' if ch.score_change > 0 else ('delta-down' if ch.score_change < 0 else 'muted') }}">{{ '%+d'|format(ch.score_change) }} since the previous scan</p>{% endif %}
+      {% else %}
+      <p class="muted mb-0">No completed scan yet. The score appears after the first scan.</p>
+      {% endif %}
+    </section>
+  </div>
+  <div class="col-lg-8">
+    <section class="card-glass panel h-100">
+      <div class="section-label">Score breakdown</div>
+      {% if h %}
+      <table class="table app-table align-middle mb-0" id="scoreBreakdown">
+        <thead><tr><th>Category</th><th class="text-end">Weight</th><th class="text-end">Score</th><th>Why</th></tr></thead>
+        <tbody>
+        {% for c in h.categories %}
+          <tr>
+            <td class="fw-semibold">{{ c.label }}</td>
+            <td class="text-end muted">{{ c.weight }}%</td>
+            <td class="text-end">{% if c.measured %}<span class="fw-bold">{{ c.score }}</span>{% else %}<span class="muted">Not measured</span>{% endif %}</td>
+            <td class="small">{{ c.explanation }}{% if c.deductions %}<ul class="deductions">{% for d in c.deductions[:4] %}<li><span class="sev sev-{{ d.severity }}">{{ d.severity|capitalize }}</span> {{ d.issue_type }}{% if d.count > 1 %} ×{{ d.count }}{% endif %} <span class="muted">−{{ d.points }}</span></li>{% endfor %}</ul>{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <p class="muted small mt-2 mb-0">Each category starts at 100: critical −40, high −25, medium −10, low −3 per finding; one issue type costs at most twice its points.</p>
+      {% else %}<p class="muted mb-0">Run a scan to see how the score is made up.</p>{% endif %}
+    </section>
+  </div>
+</div>
+
+{% if ch %}
+<section class="card-glass panel mb-4" id="changesPanel">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div class="section-label mb-0">Since the previous scan</div>
+    <div class="d-flex gap-2 small">
+      <span class="chip chip-new">{{ ch.counts.new }} new</span>
+      <span class="chip chip-resolved">{{ ch.counts.resolved }} resolved</span>
+      <span class="chip chip-recurring">{{ ch.counts.recurring }} recurring</span>
+      <span class="chip">{{ ch.counts.open }} open</span>
+    </div>
+  </div>
+  {% if not ch.previous_scan_id %}<p class="muted small mb-0">This is the first completed scan, so there is nothing to compare with yet.</p>
+  {% else %}
+  <div class="row g-3">
+    {% for key, title in [('new', 'New issues'), ('resolved', 'Resolved'), ('recurring', 'Recurring')] %}
+    <div class="col-md-4">
+      <div class="fw-semibold mb-2">{{ title }}</div>
+      {% set items = ch[key] %}
+      {% if not items %}<p class="muted small mb-0">None.</p>{% else %}
+      <ul class="change-list" id="changes-{{ key }}">
+        {% for i in items[:8] %}<li><span class="sev sev-{{ i.severity }}">{{ i.severity|capitalize }}</span> {{ i.issue_type }}<div class="site-url">{{ i.url }}</div>{% if key == 'recurring' and i.first_seen %}<div class="muted small">Since {{ i.first_seen[:10] }} · in {{ i.seen_in }} scans</div>{% endif %}</li>{% endfor %}
+      </ul>
+      {% if items|length > 8 %}<p class="muted small mb-0">and {{ items|length - 8 }} more</p>{% endif %}
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if health.trend|length > 1 %}
+<section class="card-glass panel mb-4">
+  <div class="section-label">Quality trend</div>
+  <div class="chart-wrap"><canvas id="trendChart" aria-label="Health score and open issues over time" role="img"></canvas></div>
+  <script type="application/json" id="trendData">{{ health.trend|tojson }}</script>
+</section>
+{% endif %}
+
 <div class="row g-4">
   <div class="col-lg-8">
     <section class="card-glass panel">
@@ -24,7 +101,7 @@
       {% else %}
       <div class="table-responsive">
         <table class="table app-table align-middle mb-0" id="scanHistory">
-          <thead><tr><th>Started (UTC)</th><th>Status</th><th>Trigger</th><th class="text-end">Pages</th><th class="text-end">Issues</th><th></th></tr></thead>
+          <thead><tr><th>Started (UTC)</th><th>Status</th><th>Trigger</th><th class="text-end">Pages</th><th class="text-end">Issues</th><th class="text-end">Score</th><th></th></tr></thead>
           <tbody>
           {% for s in scans %}
             <tr>
@@ -33,6 +110,7 @@
               <td class="muted small">{{ s.trigger|capitalize }}</td>
               <td class="text-end">{{ s.pages_scanned if s.pages_scanned is not none else '—' }}</td>
               <td class="text-end">{{ s.total_issues if s.total_issues is not none else '—' }}</td>
+              <td class="text-end">{{ s.health_score if s.health_score is not none else '—' }}</td>
               <td class="text-end"><a class="btn btn-sm btn-outline-light" href="{{ url_for('dashboard', scan=s.id) }}">Open</a></td>
             </tr>
           {% endfor %}
@@ -82,3 +160,4 @@
   </div>
 </div>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/website.js') }}"></script>{% endblock %}

@@ -88,6 +88,7 @@ class ScanJob:
         self.options = options
         self.meta: dict = dict(meta or {})       # platform context (user, website, trigger); not used for limits
         self.final_status: str | None = None     # set just before the finished hook runs
+        self.extra_public: dict = {}             # extra fields a listener adds to public() (e.g. health_score)
         self.status = "queued"   # queued | running | completed | failed | cancelled
         self.progress = {"stage": "queued", "percent": 0, "message": "Waiting to start",
                          "pages_scanned": 0, "links_checked": 0, "images_checked": 0}
@@ -122,6 +123,7 @@ class ScanJob:
                 "error": self.error,
                 "created": self.created,
             }
+            data.update(self.extra_public)
             if self.result is not None:
                 data["summary"] = self.result["summary"]
                 data["finished_at"] = self.result["finished_at"]

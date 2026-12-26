@@ -77,7 +77,8 @@ def create_page():
 def detail_page(website_id):
     site = _site_or_404(website_id)
     scans = _svc().scans(current_user().id, site.id)
-    return render_template("websites/detail.html", site=site, scans=scans)
+    health = health_payload(current_user().id, site)
+    return render_template("websites/detail.html", site=site, scans=scans, health=health)
 
 
 @bp.post("/websites/<website_id>/edit")
@@ -207,6 +208,41 @@ def api_scan(website_id):
             resp.headers["Retry-After"] = str(err[2])
         return resp, status
     return jsonify({"ok": True, "scan": job.public(include_result=False)}), 202
+
+
+def _history():
+    return current_app.extensions["webcheck_history"]
+
+
+def health_payload(user_id, site) -> dict:
+    latest = _history().latest_completed(user_id, site.id)
+    return {
+        "website_id": str(site.id),
+        "latest_scan_id": latest.id if latest else None,
+        "health": latest.score_breakdown if latest else None,
+        "availability": latest.availability_state if latest else None,
+        "changes": _history().changes(user_id, latest.id) if latest else None,
+        "trend": _history().trend(user_id, site.id),
+    }
+
+
+@bp.get("/api/websites/<website_id>/health")
+@login_required
+def api_health(website_id):
+    site = _svc().get(current_user().id, website_id)
+    if site is None:
+        return _api_error("Website not found.", 404)
+    return jsonify({"ok": True, **health_payload(current_user().id, site)})
+
+
+@bp.get("/api/websites/<website_id>/scans/<scan_id>/changes")
+@login_required
+def api_changes(website_id, scan_id):
+    site = _svc().get(current_user().id, website_id)
+    changes = _history().changes(current_user().id, scan_id, website_id=site.id) if site else None
+    if changes is None or site is None:
+        return _api_error("Completed scan not found for this website.", 404)
+    return jsonify({"ok": True, "changes": changes})
 
 
 @bp.get("/api/websites/<website_id>/scans")

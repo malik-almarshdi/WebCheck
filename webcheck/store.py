@@ -31,6 +31,7 @@ from jobs import JobLimitError
 
 from webcheck.db import Database, DatabaseError
 from webcheck.models import ACTIVE_SCAN_STATUSES, RESULT_SCHEMA_VERSION, Finding, Scan
+from webcheck.scoring import compute as compute_score
 
 log = logging.getLogger("webcheck.store")
 
@@ -96,6 +97,8 @@ def scan_public(row: Scan, include_result: bool = True) -> dict:
         "error": row.error,
         "created": row.created_at.timestamp() if row.created_at else None,
     }
+    if row.health_score is not None:
+        data["health_score"] = row.health_score
     if row.result is not None:
         data["summary"] = row.result.get("summary")
         data["finished_at"] = row.result.get("finished_at")
@@ -164,6 +167,12 @@ class ScanStore:
                   "heartbeat_at": None}
         if result is not None:
             summary = result.get("summary") or {}
+            score = self._score(job.id, result) if status == "completed" else None
+            if score and score.get("score") is not None:
+                with job.lock:
+                    job.extra_public["health_score"] = score["score"]
+            values.update(health_score=score["score"] if score else None,
+                          score_version=score["version"] if score else None, score_breakdown=score)
             values.update(
                 result=result, result_schema_version=RESULT_SCHEMA_VERSION, final_url=result.get("final_url"),
                 availability_state=(result.get("availability") or {}).get("state"),
@@ -177,6 +186,14 @@ class ScanStore:
             self.after_finish(s, job.id)
         log.info("scan saved", extra={"event": "scan_saved", "scan_id": job.id, "status": status,
                                       "findings": len((result or {}).get("findings") or [])})
+
+    @staticmethod
+    def _score(scan_id: str, result: dict) -> dict | None:
+        try:
+            return compute_score(result)
+        except Exception:                    # a scoring bug must never stop the scan from being saved
+            log.exception("could not score scan", extra={"event": "score_failed", "scan_id": scan_id})
+            return None
 
     def after_finish(self, session, scan_id: str) -> None:
         """Extension point for later milestones (scores, history, notifications), same transaction."""
