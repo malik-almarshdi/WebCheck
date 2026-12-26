@@ -33,7 +33,7 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class Settings:
     env: str = "development"
-    secret_key: str = ""
+    secret_key: str = field(default="", repr=False)       # never printed
     secret_key_generated: bool = False
     secure_cookies: bool = False
     trust_proxy_hops: int = 0

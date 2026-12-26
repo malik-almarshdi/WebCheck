@@ -5,10 +5,11 @@ Security decisions:
 * Passwords: Werkzeug's scrypt hash (salted, memory-hard); never logged or
   stored in clear. Policy: 10–128 characters, not the e-mail address, not one
   of the most common passwords.
-* Sessions: Flask's signed, HttpOnly, SameSite=Lax cookie (Secure in
-  production). Sign-in clears the old session first (no session fixation).
-  The cookie carries ``users.session_version``; bumping it signs out every
-  session of that user.
+* Sessions: Flask's signed, HttpOnly, SameSite=Lax cookie (Secure and
+  ``__Host-`` prefixed in production). Sign-in clears the old session first
+  (no session fixation). A session ends SESSION_MAX_AGE after sign-in however
+  much it is used. The cookie carries ``users.session_version``; bumping it
+  ("sign out everywhere") ends every session of that user.
 * Guessing: limits shared by every process through PostgreSQL
   (webcheck/ratelimit.py): an e-mail address is locked for LOCK_MINUTES after
   MAX_FAILED failed sign-ins, each client IP may try LOGIN_ATTEMPTS_PER_10_MIN
@@ -29,6 +30,8 @@ import hmac
 import logging
 import re
 import secrets
+import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from functools import wraps
@@ -45,6 +48,7 @@ log = logging.getLogger("webcheck.auth")
 
 MIN_PASSWORD, MAX_PASSWORD = 10, 128
 MAX_FAILED = 10
+SESSION_MAX_AGE = 7 * 24 * 3600          # absolute: a session ends 7 days after sign-in, however much it is used
 LOCK_MINUTES = 15
 LOGIN_ATTEMPTS_PER_10_MIN = 30
 REGISTRATIONS_PER_HOUR = 10
@@ -204,10 +208,20 @@ def login_required(view):
 
 
 def _safe_next(target: str | None) -> str:
-    """Only same-site relative paths (no //host, no scheme) are followed after sign-in."""
-    if target and target.startswith("/") and not target.startswith("//") and "\\" not in target:
-        return target
-    return url_for("overview.page")
+    """Only same-site relative paths are followed after sign-in.
+
+    Refused: anything not starting with a single "/", backslashes, and any
+    whitespace or control character. Browsers strip tabs and newlines from
+    URLs, so "/\t/evil.example" would otherwise become "//evil.example".
+    """
+    from urllib.parse import urlsplit
+    if (not target or not target.startswith("/") or target.startswith("//") or "\\" in target
+            or any(ch.isspace() or unicodedata.category(ch)[0] in "CZ" for ch in target)):
+        return url_for("overview.page")
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc:
+        return url_for("overview.page")
+    return target
 
 
 def _start_session(user: User) -> None:
@@ -215,6 +229,7 @@ def _start_session(user: User) -> None:
     session.clear()                                  # new session: prevents session fixation
     session["uid"] = str(user.id)
     session["auth_v"] = user.session_version
+    session["auth_t"] = int(time.time())
     session["sid"] = uuid.uuid4().hex
     session.permanent = True
     service: AuthService = current_app.extensions["webcheck_auth"]
@@ -233,6 +248,11 @@ def create_blueprint(settings) -> Blueprint:
         g.user = None
         uid = session.get("uid")
         if uid:
+            signed_in_at = session.get("auth_t")
+            if not isinstance(signed_in_at, int) or time.time() - signed_in_at > SESSION_MAX_AGE:
+                log.info("session expired", extra={"event": "session_expired"})
+                session.clear()
+                return
             user = current_app.extensions["webcheck_auth"].load(uid, session.get("auth_v"))
             if user is None:
                 session.clear()                      # deleted, deactivated or signed out everywhere

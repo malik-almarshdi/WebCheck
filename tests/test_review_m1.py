@@ -160,3 +160,101 @@ def test_shared_limiter_stores_no_raw_addresses_and_resets(db):
     with db.session() as s:
         s.execute(text("update rate_limits set window_start = 0"))
     assert purge_old(db) == 1
+
+
+# ---- 3. authentication and data isolation --------------------------------------------------------
+def _scripted(monkeypatch, findings):
+    import jobs
+    from test_history import Script
+    s = Script()
+    monkeypatch.setattr(jobs, "run_scan", s)
+    return s
+
+
+def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site, monkeypatch):
+    """Access matrix built from the URL map: a new route without an ownership check fails here."""
+    from test_history import LINK, new_site, run
+    script = _scripted(monkeypatch, [LINK])
+    ana = app.test_client()
+    register(ana)
+    wid = new_site(ana, site + "/secret-path", )
+    sid = run(ana, db, wid, script, [LINK])
+    ana.patch(f"/api/websites/{wid}", json={"name": "Ana private site"})
+    nid = ana.get("/api/notifications").get_json()["notifications"][0]["id"]
+    bob = app.test_client()
+    register(bob, email="bob@example.com")
+    anon = app.test_client()
+    anon.get("/")
+    values = {"website_id": wid, "scan_id": sid, "nid": str(nid)}
+    checked = 0
+    for rule in app.url_map.iter_rules():
+        if rule.endpoint == "static" or not rule.arguments:
+            continue
+        path = rule.rule
+        for arg in rule.arguments:
+            path = path.replace(f"<{arg}>", values[arg])
+        for method in sorted(rule.methods - {"HEAD", "OPTIONS"}):
+            for who, client in (("bob", bob), ("anonymous", anon)):
+                kwargs = {}
+                if method in ("POST", "PATCH", "PUT", "DELETE"):
+                    from test_auth import token
+                    page = "/websites" if who == "bob" else "/login"          # a page with a CSRF token
+                    kwargs = {"json": {"name": "x"}} if path.startswith("/api/") else \
+                        {"data": {"csrf_token": token(client, page), "name": "x", "url": site}}
+                r = getattr(client, method.lower())(path, **kwargs)
+                body = r.get_data(as_text=True)
+                assert r.status_code in (302, 401, 404, 409), f"{who} {method} {rule.rule}: {r.status_code}"
+                assert "Ana private site" not in body and "secret-path" not in body and sid not in body, \
+                    f"{who} {method} {rule.rule} leaked data"
+                checked += 1
+    assert checked >= 30
+    # and nothing was changed or deleted by those calls
+    w = ana.get(f"/api/websites/{wid}").get_json()["website"]
+    assert w["name"] == "Ana private site" and ana.get(f"/api/scan/{sid}").status_code == 200
+    assert ana.get("/api/notifications").get_json()["notifications"][0]["read"] is False
+
+
+@pytest.mark.parametrize("target", ["/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example",
+                                    "/ /evil.example", "/\x00/evil.example", "javascript:alert(1)",
+                                    "/\u3000/evil.example", "/\u200b/evil.example", "\t//evil.example"])
+def test_no_open_redirect_through_control_characters(app, target):
+    """Regression: "/\t/evil.example" was answered with Location: //evil.example (browsers strip tabs)."""
+    register(app.test_client())
+    r = login(app.test_client(), next=target)
+    assert r.headers["Location"] == "/overview", f"{target!r} -> {r.headers['Location']!r}"
+
+
+def test_percent_encoded_paths_stay_on_this_site(app):
+    from urllib.parse import urlsplit
+    register(app.test_client())
+    loc = login(app.test_client(), next="/%09/evil.example").headers["Location"]
+    assert loc.startswith("/") and not loc.startswith("//") and not urlsplit(loc).netloc
+
+
+def test_sessions_have_an_absolute_lifetime(app, monkeypatch):
+    import webcheck.auth as auth_mod
+    c = app.test_client()
+    register(c)
+    assert "Sign out" in c.get("/websites").get_data(as_text=True)
+    with c.session_transaction() as s:
+        assert "auth_t" in s, "sign-in time not recorded"
+        s["auth_t"] -= auth_mod.SESSION_MAX_AGE + 60                    # signed in 7 days ago, used since
+    r = c.get("/websites")
+    assert r.status_code == 302 and "/login" in r.headers["Location"]
+
+
+def test_cross_site_requests_without_origin_are_blocked(app, site):
+    c = app.test_client()
+    register(c)
+    wid = c.post("/api/websites", json={"url": site}).get_json()["website"]["id"]
+    r = c.delete(f"/api/websites/{wid}", headers={"Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+    assert c.get(f"/api/websites/{wid}").status_code == 200
+    assert c.delete(f"/api/websites/{wid}", headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
+
+
+def test_settings_never_print_secrets():
+    from config import load_settings
+    s = load_settings({"WEBCHECK_SECRET_KEY": "k" * 40 + "TOPSECRET",
+                       "WEBCHECK_DATABASE_URL": "postgresql://u:DBSECRET@h/db"})
+    assert "TOPSECRET" not in repr(s) and "DBSECRET" not in repr(s)

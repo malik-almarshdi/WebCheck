@@ -188,6 +188,10 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         the session cookie is SameSite=Lax as a second layer.
         """
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            if request.headers.get("Sec-Fetch-Site") == "cross-site":
+                # modern browsers say so even when they leave out Origin (privacy settings, old modes)
+                log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": redact_path(request.path)})
+                return api_error("Cross-site request blocked.", 403)
             origin = request.headers.get("Origin")
             if origin and origin != "null":
                 if urlsplit(origin).netloc.lower() != request.host.lower():
