@@ -8,9 +8,9 @@
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%20–%203.14-3776AB?logo=python&logoColor=white">
   <img alt="Flask" src="https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-213%20passing-2ea44f">
-  <img alt="Browser checks" src="https://img.shields.io/badge/browser%20checks-40%2F40-2ea44f">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.0.0-3b82f6">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-258%20passing-2ea44f">
+  <img alt="Browser tests" src="https://img.shields.io/badge/browser%20tests-7%2F7-2ea44f">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-3b82f6">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
 </p>
 
@@ -150,7 +150,17 @@ All front-end assets are included in the project: Bootstrap 5.3, Bootstrap Icons
 python -m pytest -q
 ```
 
-The suite has 213 tests. It starts its own local test website with deliberate problems, so it needs no internet access.
+The suite has 258 tests, plus 7 browser tests that run when Playwright is installed. It starts its own local test website with deliberate problems, so it needs no internet access.
+
+For development, install the extra tools and run the same checks as CI:
+
+```bash
+pip install -r requirements-dev.txt
+python -m playwright install chromium      # once, for the browser tests
+ruff check .                               # lint
+python -m pytest -q                        # all tests, including tests/e2e
+pip-audit -r requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9   # see the comment in .github/workflows/ci.yml
+```
 
 ---
 
@@ -179,31 +189,42 @@ Start the server with `python app.py` and open http://127.0.0.1:5000. Then:
 
 ## Testing and verification
 
-### Automated tests: 213 tests, all passing
+### Automated tests: 258 tests, all passing
 
 ```bash
 python -m pytest -q
 ```
 
-The suite starts its own local test website with deliberate problems, so it needs **no internet access**. The final release was installed from a clean copy (new virtual environment and `pip install -r requirements.txt`) and tested on each Python version:
+The suite starts its own local test website with deliberate problems, so it needs **no internet access**. Version 1.1.0 was installed from a clean copy (new virtual environment and `pip install -r requirements.txt`) and tested on each Python version:
 
 | Python | Result |
 |---|---|
-| 3.10 | 213 passed |
-| 3.11 | 213 passed |
-| 3.12 | 213 passed |
-| 3.13 | 213 passed |
-| 3.14 | 213 passed |
-| 3.15 beta (pre-release) | 211 passed, 2 skipped (the two local-HTTPS tests need `cryptography`, which doesn't run on the 3.15 beta yet) |
+| 3.10 | 258 passed, 1 skipped |
+| 3.11 | 258 passed, 1 skipped |
+| 3.12 | 258 passed, 1 skipped |
+| 3.13 | 258 passed, 1 skipped |
+| 3.14 | 258 passed, 1 skipped |
 
-### Browser checks: 40/40 passed
+The 1 skip is the browser test module, which skips itself as a unit when Playwright isn't installed.
 
-An end-to-end browser test with Playwright and Chromium passed all **40 of 40 checks, three runs in a row**, against the application started from the final release package. It covered:
-- every main workflow: validation errors, blocked URLs, scanning and progress, results, filters, search, issue details with exact locations, PDF download, recent scans, cancel and re-scan
-- the availability diagnoses: a cold start that wakes up, one still asleep, bot protection and a persistent server error
-- desktop (1440 px), tablet (820 px) and mobile (390 px) layouts, with no horizontal overflow and no JavaScript errors
+### Browser tests: 7/7 passed
 
-This browser test script was used during development and isn't part of this repository.
+`tests/e2e/test_ui_smoke.py` drives the real dashboard in headless Chromium. It checks:
+- the page loads with no JavaScript errors
+- input validation, and server-side blocking of a private address
+- a full scan of the demo site, the exact location of a broken link, the PDF download and the recent-scans list
+- stat-card labels aren't cut off at 1440, 1680 and 1920 px (a regression test)
+- the mobile layout (390 px) has no horizontal overflow
+
+They run in CI on every push. To run them locally, install `requirements-dev.txt` and Chromium. (The v1.0 release was also checked with a longer 40-step browser script during development; that script isn't in the repository.)
+
+### Continuous integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs four jobs on every push and pull request:
+- **lint:** ruff
+- **test:** the full suite on Python 3.10 to 3.14
+- **e2e:** the browser tests in Chromium; a missing browser fails the job
+- **audit:** `pip-audit` for known vulnerabilities in the dependencies
 
 ### Not verified
 
@@ -271,7 +292,7 @@ Inner pages get up to 2 retries for 502/503/504 (1 s, then 2 s). Link and image 
 
 ### Request headers
 
-WebCheck identifies itself honestly in the standard format used by well-behaved crawlers: `User-Agent: Mozilla/5.0 (compatible; WebCheck/1.0.0; website quality scanner)`. It also sends normal `Accept`, `Accept-Language` (`en-US, en, ar`) and `Accept-Encoding` headers. It does **not** imitate a browser: there are no fake browser version strings and no `Sec-CH-UA` or `Sec-Fetch-*` headers. It never solves CAPTCHAs or challenges, and never logs in.
+WebCheck identifies itself honestly in the standard format used by well-behaved crawlers: `User-Agent: Mozilla/5.0 (compatible; WebCheck/<version>; website quality scanner)`. It also sends normal `Accept`, `Accept-Language` (`en-US, en, ar`) and `Accept-Encoding` headers. It does **not** imitate a browser: there are no fake browser version strings and no `Sec-CH-UA` or `Sec-Fetch-*` headers. It never solves CAPTCHAs or challenges, and never logs in.
 
 ---
 
@@ -373,16 +394,30 @@ Only `GET` and `HEAD` requests are sent. Forms are never submitted, and nothing 
 
 ## Configuration (environment variables)
 
+All settings are validated when the app starts. An invalid value stops it with a clear message. In production, an unsafe combination also stops it.
+
 | Variable | Default | Purpose |
 |---|---|---|
+| `WEBCHECK_ENV` | `development` | `development`, `testing` or `production`. Production enforces the safety rules marked below. |
 | `WEBCHECK_HOST` / `WEBCHECK_PORT` | `127.0.0.1` / `5000` | Address the development server listens on |
-| `WEBCHECK_SECRET_KEY` | random at each start | Session signing key. Set a fixed value in production; otherwise sessions reset when the app restarts. |
-| `WEBCHECK_SECURE_COOKIES` | off | Set `1` when the app is served over HTTPS |
-| `WEBCHECK_TRUST_PROXY` | off | Set `1` when the app runs behind exactly one reverse proxy. Client IPs are then taken from the proxy using Werkzeug `ProxyFix`. |
+| `WEBCHECK_SECRET_KEY` | random at each start (development) | Session signing key. **Required in production** (32+ characters). Without it, sessions reset when the app restarts. Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. |
+| `WEBCHECK_SECURE_COOKIES` | off; **on in production** | Marks the session cookie Secure (HTTPS only) and sends `Strict-Transport-Security` |
+| `WEBCHECK_TRUST_PROXY` | `0` | How many trusted reverse proxies sit in front of the app (`1` = one proxy, as in v1.0; up to `5`). Client IPs are then taken from `X-Forwarded-For` through Werkzeug `ProxyFix`, ignoring spoofed values. |
 | `WEBCHECK_SCANS_PER_10_MIN` | `20` | Scans each client IP may start per 10 minutes |
 | `WEBCHECK_WAKE_WAIT_SECONDS` | `90` | How long to wait for a sleeping site (a hosting cold start) before reporting it as temporarily unavailable (0–240) |
-| `WEBCHECK_DEV_ALLOW_HOSTS` | empty | **For testing only.** A comma-separated list of hosts, such as `127.0.0.1`, that may bypass the private-address block. **Never set this in production.** |
-| `FLASK_DEBUG` | off | Set `1` for the Flask debugger (development only) |
+| `WEBCHECK_LOG_FORMAT` | `text`; **`json` in production** | `json` writes one JSON object per line, for log collectors |
+| `WEBCHECK_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. Polling and static-file requests are logged at `DEBUG`. |
+| `WEBCHECK_DEV_ALLOW_HOSTS` | empty | **For testing only.** A comma-separated list of hosts, such as `127.0.0.1`, that may bypass the private-address block. **Refused in production.** |
+| `FLASK_DEBUG` | off | Set `1` for the Flask debugger (development only). **Refused in production.** |
+
+### Logging
+
+Logs go to standard error. Each line carries an `event` name and context fields:
+- **requests:** `http_request` with the method, path (never the query string), status, duration and client address
+- **scans:** `scan_queued`, `scan_started`, `scan_finished` (status, availability state, duration, pages, issues), `scan_failed` (with the traceback) and `scan_cancelled`
+- **security:** `scan_rate_limited`, `csrf_blocked`, `config_warning`
+
+Every response has an `X-Request-ID` header, reusing a valid incoming one. The same ID appears in that request's log lines, including the `scan_queued` event, so a request can be traced to the scan it started. Secrets, cookies and query strings are never logged.
 
 ### Production
 
@@ -402,9 +437,18 @@ pip install waitress
 waitress-serve --threads=8 --listen=0.0.0.0:8000 app:app
 ```
 
-Put WebCheck behind HTTPS, set `WEBCHECK_SECRET_KEY`, and for defence in depth also block outbound traffic to private ranges with the host firewall.
+Put WebCheck behind HTTPS and start it in production mode:
 
-`GET /healthz` returns `{"ok": true, "version": "1.0.0"}` for monitoring.
+```bash
+export WEBCHECK_ENV=production
+export WEBCHECK_SECRET_KEY="<64 hex characters from secrets.token_hex(32)>"
+export WEBCHECK_TRUST_PROXY=1          # if a reverse proxy (nginx, a load balancer) is in front
+gunicorn -w 1 --threads 8 -b 0.0.0.0:8000 app:app
+```
+
+For defence in depth, also block outbound traffic to private ranges with the host firewall.
+
+`GET /healthz` returns `{"ok": true, "version": "1.1.0"}` for monitoring.
 
 ---
 
@@ -423,10 +467,16 @@ Put WebCheck behind HTTPS, set `WEBCHECK_SECRET_KEY`, and for defence in depth a
 ## Project structure
 
 ```
-app.py                     Flask routes only (pages, JSON API, PDF download)
-LICENSE                    MIT licence
-jobs.py                    Background scan jobs, per-session ownership, limits
+app.py                     Flask routes only (pages, JSON API, PDF download), security headers, access log
+config.py                  Validated settings (WEBCHECK_ENV, production safety rules)
+logging_config.py          Structured JSON/text logging with request ids
+jobs.py                    Background scan jobs, per-session ownership, limits (thread-safe)
 version.py                 Application version
+pyproject.toml             Project metadata, pytest and ruff settings
+requirements.txt           Runtime + test dependencies
+requirements-dev.txt       Lint, audit and browser-test tools
+.github/workflows/ci.yml   CI: lint, tests (Python 3.10–3.14), browser tests, dependency audit
+LICENSE                    MIT licence
 scanner/
   url_safety.py            URL validation, IP classification (incl. NAT64), SSRF rules
   pinned_connection.py     DNS-pinned HTTP(S) connections (anti DNS-rebinding), OS trust store
@@ -449,6 +499,7 @@ static/vendor/             Bootstrap, Bootstrap Icons, Chart.js, fonts (+ licenc
 reports/                   Saved PDF reports (deleted after 24 h)
 docs/screenshots/          Screenshots used in this README
 tests/                     pytest suite + local fixture website
+  e2e/                     Browser smoke tests (Playwright)
 ```
 
 The scanning logic in `scanner/` doesn't depend on Flask and can be used on its own:
@@ -462,16 +513,17 @@ result = run_scan(prepare_url("example.com"), ScanOptions.from_dict({"max_pages"
 
 ## Verification details
 
-**Automated tests: 213 tests, all passing.** Each was run from a fresh copy of the project, in a new virtual environment, with `pip install -r requirements.txt`:
+**Automated tests: 258 tests, all passing** (version 1.1.0). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
 
 | Python | Result |
 |---|---|
-| 3.10.20 | 213 passed |
-| 3.11.18 | 213 passed |
-| 3.12.3 | 213 passed |
-| 3.13.18 | 213 passed |
-| 3.14.6 | 213 passed |
-| 3.15.0b4 (pre-release) | 211 passed, 2 skipped (the two local-HTTPS tests need `cryptography`, which doesn't run on the 3.15 beta yet) |
+| 3.10.20 | 258 passed, 1 skipped (browser tests: Playwright not installed) |
+| 3.11.18 | 258 passed, 1 skipped |
+| 3.12.3 | 258 passed, 1 skipped |
+| 3.13.18 | 258 passed, 1 skipped |
+| 3.14.6 | 258 passed, 1 skipped |
+
+The 7 browser tests passed locally with Playwright 1.63 and Chromium, and they run in CI on every push. Version 1.0.0 was also tested on the Python 3.15 beta; 1.1.0 wasn't.
 
 The tests use a local fixture website and cover:
 - scanning a valid site, and the page, depth and time limits
@@ -485,6 +537,9 @@ The tests use a local fixture website and cover:
 - NAT64 classification, DNS-rebinding protection, pinned connections and HTTPS certificate checks with pinning
 - the API flow (a scan starts with only a URL, with no ownership or permission step anywhere), session isolation, CSRF Origin check, rate limits and cancellation
 - PDF generation and its text, including Arabic text and partial results, plus the availability diagnosis, request timeline, "why it matters" and locations
+- **concurrency** (v1.1): one active scan per session under 10 simultaneous requests, exact rate limiting under concurrency, queued and running jobs never evicted, bounded rate-limit memory, and HTTP sessions closed after every scan
+- **configuration and logging** (v1.1): production refuses to start without a secret, or with the debugger or the test-only switch on; Secure cookies and HSTS in production; proxy hop counts; request IDs; JSON access logs without query strings; scan lifecycle events
+- **dependency guards** (v1.1): the urllib3 and requests internals that DNS pinning relies on still exist
 - **hosting compatibility**, against local emulations of the platforms' documented behaviour:
   - a Render cold start (503 + `hibernate-pending-wake`) that is waited out, after which the scan continues; the regression test for the reported bug
   - a site that stays asleep, a failed wake-up, a suspended service and a service with no deploy

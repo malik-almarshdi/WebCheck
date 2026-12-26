@@ -1,0 +1,29 @@
+[project]
+name = "webcheck"
+version = "1.1.0"
+description = "Automated website quality scanner: broken links and images, SEO metadata, security headers and availability, with exact locations, impact, fixes and PDF reports."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Malik Ahmed Almarshadi" }]
+# Runtime and test dependencies are pinned in requirements.txt (runtime + tests)
+# and requirements-dev.txt (lint, audit, browser smoke test).
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "e2e: browser end-to-end tests (need Playwright + Chromium; skipped when unavailable)",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["static", "reports"]
+
+[tool.ruff.lint]
+# pycodestyle errors/warnings, pyflakes, flake8-bugbear.
+select = ["E", "F", "W", "B"]
+# Long user-facing strings (impact texts, messages) are kept on one line for
+# readability and grep-ability; reformatting the scanner purely for line length
+# would churn tested code without changing behaviour.
+ignore = ["E501"]

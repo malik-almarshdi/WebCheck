@@ -152,7 +152,7 @@ def test_w12_rate_limit_state_does_not_grow_without_bound(monkeypatch):
 # ---------------------------------------------------------------- W9
 def test_w9_http_sessions_are_closed_after_a_scan(site):
     from scanner import prepare_url, run_scan
-    from scanner.http_client import RateLimiter, SafeHttpClient
+    from scanner.http_client import SafeHttpClient
 
     created = []
     real_session = SafeHttpClient._session

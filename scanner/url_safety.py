@@ -210,7 +210,7 @@ def validate_url(url: str, resolve: bool = True) -> SafeURL:
         except ValueError:
             literal = None
             if "." not in host:
-                raise UnsafeURLError("Please enter a fully qualified domain name (e.g. example.com).")
+                raise UnsafeURLError("Please enter a fully qualified domain name (e.g. example.com).") from None
         if literal is not None and not is_public_ip(str(literal)):
             raise UnsafeURLError("Private, loopback, link-local and reserved IP addresses cannot be scanned.")
 

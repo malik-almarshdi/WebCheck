@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.1.0 – M0 Stabilisation (unreleased, branch `feature/m0-stabilisation`)
+
+No change for users and no API change. This release fixes the bugs found in the Phase 1 audit and adds the engineering foundation (CI, configuration, logging) that later milestones build on.
+
+### Fixed
+- **W1: concurrent scan starts.** Simultaneous requests from one browser session could start several scans, although only one is allowed; 10 at once all succeeded. The session check, rate limit, job creation and insert now happen atomically.
+- **W2: active jobs evicted.** Once more than 200 jobs were stored, the oldest job was removed even while it was still queued or running, and its owner got "Scan not found". Only finished jobs are now removed, oldest first. Retention counts from when a job finishes.
+- **W9: HTTP connections left open.** Each scan left its HTTP sessions open (8 of 8 in a test scan) until garbage collection. The client now tracks every session, `close()` releases them, and every scan closes its client.
+- **W12: rate limiting.**
+  - Per-IP counters are swept every 60 s instead of growing forever.
+  - A rejected start no longer uses up quota.
+  - `WEBCHECK_TRUST_PROXY` accepts a number of proxy hops (`1` keeps the old meaning).
+- **W16: truncated labels.** Stat-card labels such as "Pages scanned" were cut off at desktop widths. They now wrap, and the cards keep equal heights.
+
+### Added
+- **`config.py`.** All settings are validated at start-up. With `WEBCHECK_ENV=production` the app refuses to start without a 32+ character `WEBCHECK_SECRET_KEY`, with `FLASK_DEBUG=1`, or with the test-only `WEBCHECK_DEV_ALLOW_HOSTS`. It also defaults to Secure cookies and JSON logs.
+- **Security headers.** `Strict-Transport-Security` when cookies are Secure, plus `Permissions-Policy` and `Cross-Origin-Opener-Policy`.
+- **Structured logging** (`logging_config.py`), in JSON or text, with `X-Request-ID` correlation:
+  - an access log that never includes query strings
+  - scan lifecycle events
+  - rate-limit and CSRF rejections
+  - configuration warnings
+- **GitHub Actions CI:** ruff lint, tests on Python 3.10–3.14, browser tests in Chromium, and a `pip-audit` dependency scan with one documented, time-limited exception (Pillow advisory GHSA-rr9w-vmjp-9cg9, which WebCheck can't reach).
+- **Browser smoke tests** in the repository (`tests/e2e`, Playwright).
+- **Concurrency regression tests.** 6 of them fail on 1.0.0.
+- **Configuration and logging tests**, and **guard tests** for the library internals that DNS pinning relies on.
+- **`pyproject.toml`** (pytest and ruff settings) and **`requirements-dev.txt`**.
+
+### Changed
+- **`urllib3` pinned to `<3`.** DNS pinning extends urllib3 2.x internals.
+- **Four lint findings fixed.** None changes behaviour.
+
 ## 1.0.0 – 2026-12-07
 
 First complete release.

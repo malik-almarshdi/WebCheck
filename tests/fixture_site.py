@@ -101,8 +101,9 @@ class Handler(BaseHTTPRequestHandler):
         n = int(query.get("n", ["1"])[0])
         hit = self._hit()
         accept = self.headers.get("Accept", "")
-        render = lambda routing, code=503: self._send(code, RENDER_LOADING if code == 503 else b"Service unavailable",
-                                                      headers={"x-render-routing": routing, "rndr-id": "x"})
+        def render(routing, code=503):
+            return self._send(code, RENDER_LOADING if code == 503 else b"Service unavailable",
+                              headers={"x-render-routing": routing, "rndr-id": "x"})
         if path == "/host/render-sleep":        # asleep for the first n requests, then awake
             return render("hibernate-pending-wake") if hit <= n else self._send(200, OK_PAGE)
         if path == "/host/render-hold":         # browsers get the loading page; plain clients are held
