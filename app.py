@@ -16,7 +16,8 @@ from urllib.parse import urlsplit
 from flask import Flask, g, jsonify, render_template, request, send_file, session
 
 from config import ConfigError, Settings, load_settings
-from jobs import JobLimitError, JobManager
+from log_safety import redact_path
+from jobs import JobLimitError, JobManager, ServerBusyError
 from logging_config import configure_logging
 from reporting.pdf_report import generate_pdf
 from scanner import ScanOptions, UnsafeURLError, prepare_url
@@ -108,10 +109,10 @@ def create_app(settings: Settings | None = None) -> Flask:
             origin = request.headers.get("Origin")
             if origin and origin != "null":
                 if urlsplit(origin).netloc.lower() != request.host.lower():
-                    log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": request.path})
+                    log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": redact_path(request.path)})
                     return api_error("Cross-site request blocked.", 403)
             elif origin == "null":
-                log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": request.path})
+                log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": redact_path(request.path)})
                 return api_error("Cross-site request blocked.", 403)
 
     @app.after_request
@@ -140,10 +141,16 @@ def create_app(settings: Settings | None = None) -> Flask:
     def access_log(resp):
         started = g.get("request_started")
         level = logging.DEBUG if QUIET_PATHS.match(request.path) and resp.status_code < 400 else logging.INFO
-        log.log(level, "request", extra={
-            "event": "http_request", "method": request.method, "path": request.path,   # path only: no query string
+        fields = {
+            "event": "http_request", "method": request.method,
+            "path": redact_path(request.path),           # never the query string; secret-looking segments redacted
+            "route": request.url_rule.rule if request.url_rule else None,
             "status": resp.status_code, "client": request.remote_addr,
-            "duration_ms": round((time.perf_counter() - started) * 1000, 1) if started else None})
+            "duration_ms": round((time.perf_counter() - started) * 1000, 1) if started else None}
+        scan_id = (request.view_args or {}).get("scan_id")
+        if scan_id and SCAN_ID_RE.fullmatch(scan_id):    # session-bound id, safe and useful for tracing
+            fields["scan_id"] = scan_id
+        log.log(level, "request", extra=fields)
         return resp
 
     # ---- Pages ------------------------------------------------------------------------
@@ -172,7 +179,11 @@ def create_app(settings: Settings | None = None) -> Flask:
         options = ScanOptions.from_dict(data.get("options") if isinstance(data.get("options"), dict) else None)
         try:
             job = jobs.start(url, owner_id(), options, client_id())
-        except JobLimitError as exc:
+        except ServerBusyError as exc:          # server-wide queue full
+            resp, status = api_error(str(exc), 503)
+            resp.headers["Retry-After"] = str(exc.retry_after)
+            return resp, status
+        except JobLimitError as exc:            # per-session / per-client limits
             return api_error(str(exc), 429)
         return jsonify({"ok": True, "scan": job.public(include_result=False)}), 202
 
@@ -242,7 +253,7 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     @app.errorhandler(500)
     def server_error(e):
-        log.error("unhandled error", extra={"event": "http_500", "path": request.path},
+        log.error("unhandled error", extra={"event": "http_500", "path": redact_path(request.path)},
                   exc_info=getattr(e, "original_exception", None) or True)
         if request.path.startswith("/api/"):
             return api_error("Internal server error.", 500)

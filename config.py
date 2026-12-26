@@ -135,7 +135,12 @@ def load_settings(environ=None) -> Settings:
 
     secure_cookies = _flag(environ, "WEBCHECK_SECURE_COOKIES", default=production)
     if production and not secure_cookies:
-        warnings.append("WEBCHECK_SECURE_COOKIES=0 in production: session cookies can be sent over plain HTTP.")
+        raise ConfigError("WEBCHECK_SECURE_COOKIES=0 is not allowed in production: session cookies would be sent "
+                          "over plain HTTP. Serve WebCheck over HTTPS (for example behind a TLS-terminating proxy "
+                          "with WEBCHECK_TRUST_PROXY=1), or use WEBCHECK_ENV=development for local testing.")
+
+    # validated here so a bad value fails at start-up; jobs.py reads the same variable
+    _int(environ, "WEBCHECK_MAX_QUEUED_SCANS", 10, 1, 100)
 
     log_format = (environ.get("WEBCHECK_LOG_FORMAT") or ("json" if production else "text")).strip().lower()
     if log_format not in LOG_FORMATS:

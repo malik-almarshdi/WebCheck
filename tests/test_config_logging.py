@@ -13,6 +13,7 @@ from logging_config import configure_logging
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOOD_SECRET = "x" * 48
+PROD = {"WEBCHECK_ENV": "production", "WEBCHECK_SECRET_KEY": GOOD_SECRET}
 
 
 # ---------------------------------------------------------------- settings
@@ -47,10 +48,21 @@ def test_production_secure_defaults():
     assert s.warnings == ()
 
 
-def test_production_can_opt_out_of_secure_cookies_with_a_warning():
-    s = load_settings({"WEBCHECK_ENV": "production", "WEBCHECK_SECRET_KEY": GOOD_SECRET,
-                       "WEBCHECK_SECURE_COOKIES": "0"})
-    assert s.secure_cookies is False and any("plain HTTP" in w for w in s.warnings)
+def test_production_refuses_insecure_cookies():
+    for off in ("0", "false", "no", "off"):
+        with pytest.raises(ConfigError, match="WEBCHECK_SECURE_COOKIES=0 is not allowed in production"):
+            load_settings({**PROD, "WEBCHECK_SECURE_COOKIES": off})
+
+
+def test_secure_cookies_can_still_be_switched_off_outside_production():
+    s = load_settings({"WEBCHECK_SECURE_COOKIES": "0"})
+    assert s.secure_cookies is False and not s.is_production
+    s = load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_SECURE_COOKIES": "0"})
+    assert s.secure_cookies is False
+
+
+def test_production_explicit_secure_cookies_on_is_accepted():
+    assert load_settings({**PROD, "WEBCHECK_SECURE_COOKIES": "1"}).secure_cookies is True
 
 
 @pytest.mark.parametrize("raw,hops", [("", 0), ("0", 0), ("1", 1), ("true", 1), ("2", 2), ("5", 5)])
@@ -76,6 +88,22 @@ def test_app_import_fails_fast_with_readable_message_in_unsafe_production():
     assert r.returncode != 0
     assert "WebCheck configuration error: WEBCHECK_SECRET_KEY is required in production" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+def test_app_import_fails_fast_when_production_disables_secure_cookies():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WEBCHECK_", "FLASK_"))}
+    env.update({**PROD, "WEBCHECK_SECURE_COOKIES": "0"})
+    r = subprocess.run([sys.executable, "-c", "import app"], cwd=ROOT, env=env, capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode != 0
+    assert "WebCheck configuration error: WEBCHECK_SECURE_COOKIES=0 is not allowed in production" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("value", ["0", "101", "abc", "-5"])
+def test_invalid_max_queued_scans_is_rejected(value):
+    with pytest.raises(ConfigError, match="WEBCHECK_MAX_QUEUED_SCANS"):
+        load_settings({"WEBCHECK_MAX_QUEUED_SCANS": value})
 
 
 def test_app_import_succeeds_in_valid_production():
@@ -170,7 +198,7 @@ def test_scan_lifecycle_events_are_logged_with_ids(site):
     by_event = {e.get("event"): e for e in events if e.get("scan_id") == scan_id}
     assert {"scan_queued", "scan_started", "scan_finished"} <= set(by_event)
     assert by_event["scan_queued"]["request_id"] == "req-scan-0001"     # request -> scan correlation
-    assert by_event["scan_queued"]["target"].endswith("/") and "private-token" not in buf.getvalue()
+    assert by_event["scan_queued"]["target"] == site + "/?[redacted]" and "private-token" not in buf.getvalue()
     fin = by_event["scan_finished"]
     assert fin["status"] == "completed" and fin["pages"] >= 1 and fin["availability_state"] == "available"
 

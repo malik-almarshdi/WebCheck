@@ -22,11 +22,25 @@ from scanner import ScanOptions
 
 @pytest.fixture()
 def blocked_runs(monkeypatch):
-    """Make every job stay 'queued' until the test releases it."""
+    """Make every job stay 'queued' until the test releases it.
+
+    Managers created during the test are shut down before the patch is undone,
+    so their worker threads can never pick up a leftover job with the real _run.
+    """
     release = threading.Event()
+    managers = []
+    real_init = jobs.JobManager.__init__
+
+    def tracking_init(self, *a, **kw):
+        real_init(self, *a, **kw)
+        managers.append(self)
+
+    monkeypatch.setattr(jobs.JobManager, "__init__", tracking_init)
     monkeypatch.setattr(jobs.JobManager, "_run", lambda self, job: release.wait(10))
     yield release
     release.set()
+    for m in managers:
+        m.shutdown()
 
 
 @pytest.fixture()
@@ -101,7 +115,9 @@ def test_rejected_start_does_not_consume_rate_limit_quota(blocked_runs, monkeypa
 
 # ---------------------------------------------------------------- W2
 def test_w2_active_jobs_are_never_evicted(blocked_runs):
-    m = jobs.JobManager()
+    # A queue larger than the store isolates the eviction rule from the global cap,
+    # which on its own already keeps active jobs (15 by default) far below MAX_STORED_JOBS.
+    m = jobs.JobManager(max_queued=jobs.MAX_STORED_JOBS + 10)
     first = m.start("https://example.com/", "owner-0", ScanOptions(), "x")
     for i in range(1, jobs.MAX_STORED_JOBS + 5):
         m.start("https://example.com/", f"owner-{i}", ScanOptions(), f"ip-{i}")
