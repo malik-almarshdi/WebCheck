@@ -15,9 +15,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import (BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, SmallInteger, String,
-                        Text, func, text)
-from sqlalchemy.dialects.postgresql import JSONB
+import uuid
+
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, MetaData,
+                        SmallInteger, String, Text, func, text)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 SCAN_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
@@ -27,18 +29,44 @@ RESULT_SCHEMA_VERSION = 1
 
 
 class Base(DeclarativeBase):
-    pass
+    # explicit constraint names, so every migration can also be reversed
+    metadata = MetaData(naming_convention={
+        "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+        "uq": "uq_%(table_name)s_%(column_0_name)s",
+    })
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({', '.join(repr(v) for v in values)})"
 
 
+class User(Base):
+    """A person who signs in. E-mail addresses are unique regardless of letter case."""
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    email: Mapped[str] = mapped_column(String(254))
+    password_hash: Mapped[str] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    # bumped to sign out every session of this user (cookies carry the value they were issued with)
+    session_version: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    failed_logins: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("uq_users_email_lower", func.lower(text("email")), unique=True),
+    )
+
+
 class Scan(Base):
     __tablename__ = "scans"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    # who may see it: an anonymous browser session (v1.1 behaviour)...
+    # who may see it: a signed-in user, or (user_id NULL) an anonymous browser session as in v1.1
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     owner_session: Mapped[str | None] = mapped_column(String(64))
     trigger: Mapped[str] = mapped_column(String(16), server_default="manual")
     url: Mapped[str] = mapped_column(Text)
@@ -65,6 +93,7 @@ class Scan(Base):
         CheckConstraint(_in("status", SCAN_STATUSES), name="ck_scans_status"),
         CheckConstraint(_in("trigger", ("manual", "scheduled")), name="ck_scans_trigger"),
         Index("ix_scans_owner_session_created", "owner_session", text("created_at DESC")),
+        Index("ix_scans_user_created", "user_id", text("created_at DESC")),
         Index("ix_scans_active_heartbeat", "heartbeat_at", postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
     )
 

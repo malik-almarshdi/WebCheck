@@ -44,6 +44,8 @@ class Settings:
     log_format: str = "text"
     dev_allow_hosts: tuple = ()
     database_url: str | None = field(default=None, repr=False)   # contains a password: never printed
+    registration_open: bool = True     # WEBCHECK_REGISTRATION=open|closed (needs a database)
+    require_login: bool = False        # WEBCHECK_REQUIRE_LOGIN=1: no anonymous scanning
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -159,6 +161,13 @@ def load_settings(environ=None) -> Settings:
             raise ConfigError("WEBCHECK_DATABASE_URL must be a PostgreSQL URL "
                               "(postgresql://user:password@host:5432/dbname).") from None
 
+    registration = (environ.get("WEBCHECK_REGISTRATION") or "open").strip().lower()
+    if registration not in ("open", "closed"):
+        raise ConfigError(f"WEBCHECK_REGISTRATION must be 'open' or 'closed', not {registration!r}.")
+    require_login = _flag(environ, "WEBCHECK_REQUIRE_LOGIN", default=False)
+    if require_login and not database_url:
+        raise ConfigError("WEBCHECK_REQUIRE_LOGIN=1 needs accounts, which need WEBCHECK_DATABASE_URL.")
+
     return Settings(
         env=env,
         secret_key=secret,
@@ -172,5 +181,7 @@ def load_settings(environ=None) -> Settings:
         log_format=log_format,
         dev_allow_hosts=dev_hosts,
         database_url=database_url,
+        registration_open=registration == "open",
+        require_login=require_login,
         warnings=tuple(warnings),
     )

@@ -116,7 +116,7 @@ class ScanStore:
     def _insert(self, job) -> None:
         with self.db.session() as s:
             s.add(Scan(
-                id=job.id, owner_session=job.meta.get("owner_session", job.owner),
+                id=job.id, user_id=job.meta.get("user_id"), owner_session=job.meta.get("owner_session", job.owner),
                 trigger=job.meta.get("trigger", "manual"), url=job.url, status="queued",
                 options=dict(job.options.__dict__), progress=dict(job.progress), heartbeat_at=_now()))
 
@@ -182,14 +182,28 @@ class ScanStore:
         return rows
 
     # -- queries (always owner-scoped) ------------------------------------------------------
-    def get_for_session(self, scan_id: str, owner_session: str) -> Scan | None:
+    @staticmethod
+    def visible_to(user_id, owner_session: str | None):
+        """WHERE clause: a signed-in user sees their scans; an anonymous session sees its own anonymous scans."""
+        if user_id is not None:
+            return Scan.user_id == user_id
+        return (Scan.user_id.is_(None)) & (Scan.owner_session == owner_session)
+
+    def get_visible(self, scan_id: str, user_id, owner_session: str | None) -> Scan | None:
         with self.db.session() as s:
-            return s.scalar(select(Scan).where(Scan.id == scan_id, Scan.owner_session == owner_session))
+            return s.scalar(select(Scan).where(Scan.id == scan_id, self.visible_to(user_id, owner_session)))
+
+    def list_visible(self, user_id, owner_session: str | None, limit: int = 10) -> list[Scan]:
+        with self.db.session() as s:
+            return list(s.scalars(select(Scan).where(self.visible_to(user_id, owner_session))
+                                  .order_by(Scan.created_at.desc()).limit(limit)))
+
+    # v1.1 names (anonymous sessions)
+    def get_for_session(self, scan_id: str, owner_session: str) -> Scan | None:
+        return self.get_visible(scan_id, None, owner_session)
 
     def list_for_session(self, owner_session: str, limit: int = 10) -> list[Scan]:
-        with self.db.session() as s:
-            return list(s.scalars(select(Scan).where(Scan.owner_session == owner_session)
-                                  .order_by(Scan.created_at.desc()).limit(limit)))
+        return self.list_visible(None, owner_session, limit)
 
     def findings_for(self, scan_id: str) -> list[Finding]:
         with self.db.session() as s:

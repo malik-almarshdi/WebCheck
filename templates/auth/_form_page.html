@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block nav_links %}{% endblock %}
+{% block content %}
+<div class="auth-wrap mx-auto">
+  <section class="card-glass auth-card">
+    <span class="eyebrow"><i class="bi {{ icon }}"></i> {{ eyebrow }}</span>
+    <h1 class="h3 fw-bold mt-3 mb-1">{{ heading }}</h1>
+    <p class="text-secondary mb-4">{{ intro }}</p>
+    {% if error %}<div class="alert alert-app py-2 px-3 mb-3" role="alert"><i class="bi bi-exclamation-triangle me-1"></i> {{ error }}</div>{% endif %}
+    {% block form %}{% endblock %}
+  </section>
+</div>
+{% endblock %}

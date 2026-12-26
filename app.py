@@ -66,6 +66,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=settings.secure_cookies,
         MAX_CONTENT_LENGTH=16 * 1024,
+        PERMANENT_SESSION_LIFETIME=7 * 24 * 3600,     # signed-in sessions; anonymous ones end with the browser
         REPORTS_DIR=REPORTS_DIR,
         WEBCHECK_SETTINGS=settings,
     )
@@ -92,6 +93,9 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         store = ScanStore(db)
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
+        from webcheck.auth import AuthService, create_blueprint
+        app.extensions["webcheck_auth"] = AuthService(db)
+        app.register_blueprint(create_blueprint(settings))
     if store is None:
         log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
                  extra={"event": "persistence_disabled"})
@@ -113,12 +117,39 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
     def client_id() -> str:
         return request.remote_addr or "unknown"
 
+    def user_id():
+        user = g.get("user")
+        return user.id if user is not None else None
+
+    def owner_key() -> str:
+        """Key for the one-active-scan limit: the user when signed in, else the browser session."""
+        uid = user_id()
+        return f"user:{uid}" if uid is not None else owner_id()
+
+    def can_see(job) -> bool:
+        uid = user_id()
+        if uid is not None:
+            return job.meta.get("user_id") == uid
+        return job.meta.get("user_id") is None and job.owner == owner_id()
+
     def api_error(message: str, status: int):
         return jsonify({"ok": False, "error": message}), status
 
     @app.context_processor
     def inject_version():
-        return {"app_version": __version__}
+        ctx = {"app_version": __version__}
+        if store is None:                     # the auth blueprint provides these when the platform is on
+            ctx.update(platform_enabled=False, current_user=None)
+        return ctx
+
+    @app.before_request
+    def require_login_if_configured():
+        if settings.require_login and g.get("user") is None and (
+                request.path == "/" or request.path.startswith("/api/scan")):
+            if request.path.startswith("/api/"):
+                return api_error("Sign in to continue.", 401)
+            from flask import redirect, url_for
+            return redirect(url_for("auth.login", next=request.path))
 
     @app.before_request
     def start_request_context():
@@ -212,7 +243,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             return api_error(str(exc), 400)
         options = ScanOptions.from_dict(data.get("options") if isinstance(data.get("options"), dict) else None)
         try:
-            job = jobs.start(url, owner_id(), options, client_id(), meta={"owner_session": owner_id()})
+            job = jobs.start(url, owner_key(), options, client_id(),
+                             meta={"owner_session": owner_id(), "user_id": user_id()})
         except DatabaseError:
             log.exception("could not save the scan", extra={"event": "scan_store_failed"})
             return api_error("Scan history is temporarily unavailable. Please try again shortly.", 503)
@@ -228,11 +260,11 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         """The caller's scan as a public dict: live job first, then the database. None if not theirs."""
         if not SCAN_ID_RE.fullmatch(scan_id):
             return None
-        job = jobs.get(scan_id, owner_id())
-        if job:
+        job = jobs.peek(scan_id)
+        if job and can_see(job):
             return job.public(include_result=include_result)
         if store is not None:
-            row = store.get_for_session(scan_id, owner_id())
+            row = store.get_visible(scan_id, user_id(), owner_id())
             if row is not None:
                 return scan_public(row, include_result=include_result)
         return None
@@ -246,18 +278,19 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
     @app.post("/api/scan/<scan_id>/cancel")
     def cancel_scan(scan_id):
-        if not SCAN_ID_RE.fullmatch(scan_id) or not jobs.cancel(scan_id, owner_id()):
+        job = jobs.peek(scan_id) if SCAN_ID_RE.fullmatch(scan_id) else None
+        if job is None or not can_see(job) or not jobs.cancel(scan_id, job.owner):
             return api_error("Scan is not running.", 409)
         return jsonify({"ok": True})
 
     @app.get("/api/scans")
     def recent_scans():
-        live = {j.id: j.public(include_result=False) for j in jobs.list_for(owner_id())}
+        live = {j.id: j.public(include_result=False) for j in jobs.list_for(owner_key()) if can_see(j)}
         if store is None:
             items = list(live.values())
         else:   # history from the database; scans still in memory show their live progress
             items = [live.get(r.id) or scan_public(r, include_result=False)
-                     for r in store.list_for_session(owner_id(), limit=10)]
+                     for r in store.list_visible(user_id(), owner_id(), limit=10)]
             known = {i["id"] for i in items}
             items += [v for k, v in live.items() if k not in known]
             items.sort(key=lambda i: i.get("created") or 0, reverse=True)

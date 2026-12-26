@@ -1,0 +1,24 @@
+{% extends "auth/_form_page.html" %}
+{% set icon = "bi-person-plus" %}{% set eyebrow = "Create account" %}
+{% set heading = "Create your account" %}{% set intro = "Add your websites, monitor them and track their quality over time." %}
+{% block title %}Create account – WebCheck{% endblock %}
+{% block form %}
+<form method="post" action="{{ url_for('auth.register') }}" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="mb-3">
+    <label for="email" class="form-label">E-mail address</label>
+    <input id="email" name="email" type="email" class="form-control" value="{{ email }}" autocomplete="username" maxlength="254" required autofocus>
+  </div>
+  <div class="mb-3">
+    <label for="password" class="form-label">Password</label>
+    <input id="password" name="password" type="password" class="form-control" autocomplete="new-password" minlength="{{ min_password }}" maxlength="128" required aria-describedby="pwHelp">
+    <div id="pwHelp" class="form-text text-secondary">At least {{ min_password }} characters. Avoid common passwords.</div>
+  </div>
+  <div class="mb-4">
+    <label for="password_confirm" class="form-label">Repeat password</label>
+    <input id="password_confirm" name="password_confirm" type="password" class="form-control" autocomplete="new-password" maxlength="128" required>
+  </div>
+  <button class="btn btn-primary btn-glow w-100" type="submit">Create account</button>
+</form>
+<p class="text-secondary small mt-3 mb-0">Already have an account? <a href="{{ url_for('auth.login') }}">Sign in</a>.</p>
+{% endblock %}
