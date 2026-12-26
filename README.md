@@ -8,7 +8,7 @@
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%20–%203.14-3776AB?logo=python&logoColor=white">
   <img alt="Flask" src="https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-258%20passing-2ea44f">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-336%20passing-2ea44f">
   <img alt="Browser tests" src="https://img.shields.io/badge/browser%20tests-7%2F7-2ea44f">
   <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-3b82f6">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
@@ -150,7 +150,7 @@ All front-end assets are included in the project: Bootstrap 5.3, Bootstrap Icons
 python -m pytest -q
 ```
 
-The suite has 258 tests, plus 7 browser tests that run when Playwright is installed. It starts its own local test website with deliberate problems, so it needs no internet access.
+The suite has 336 tests, plus 7 browser tests that run when Playwright is installed. It starts its own local test website with deliberate problems, so it needs no internet access.
 
 For development, install the extra tools and run the same checks as CI:
 
@@ -189,7 +189,7 @@ Start the server with `python app.py` and open http://127.0.0.1:5000. Then:
 
 ## Testing and verification
 
-### Automated tests: 258 tests, all passing
+### Automated tests: 336 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -199,11 +199,11 @@ The suite starts its own local test website with deliberate problems, so it need
 
 | Python | Result |
 |---|---|
-| 3.10 | 258 passed, 1 skipped |
-| 3.11 | 258 passed, 1 skipped |
-| 3.12 | 258 passed, 1 skipped |
-| 3.13 | 258 passed, 1 skipped |
-| 3.14 | 258 passed, 1 skipped |
+| 3.10 | 336 passed, 1 skipped |
+| 3.11 | 336 passed, 1 skipped |
+| 3.12 | 336 passed, 1 skipped |
+| 3.13 | 336 passed, 1 skipped |
+| 3.14 | 336 passed, 1 skipped |
 
 The 1 skip is the browser test module, which skips itself as a unit when Playwright isn't installed.
 
@@ -376,8 +376,10 @@ A visited set prevents crawl loops. Only same-site pages are crawled, and `www.`
 
 - At least 0.2 s between requests to the target site, shared across worker threads.
 - If the site answers HTTP 429, the pace slows to between 0.5 s and 2 s per request.
-- One active scan per browser session and at most 3 concurrent scans per server.
-- At most 20 new scans per 10 minutes per client IP. Change this with `WEBCHECK_SCANS_PER_10_MIN`.
+- One active scan per browser session.
+- At most 3 scans run at once per server, on a fixed pool of 3 worker threads. Up to 10 more wait in a queue, in arrival order; change this with `WEBCHECK_MAX_QUEUED_SCANS`. When 13 scans are active, new starts get HTTP 503 with `Retry-After: 30` and "The server is busy" until one finishes. A waiting scan can be cancelled, which frees its place immediately.
+- At most 20 new scans per 10 minutes per client IP. Change this with `WEBCHECK_SCANS_PER_10_MIN`. A start refused because the server is busy doesn't count.
+- Finished scans and their results are kept for **4 hours** after they finish (and the newest 200 at most), then removed. Queued and running scans are never removed.
 
 ### Non-intrusive behaviour
 
@@ -401,9 +403,10 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_ENV` | `development` | `development`, `testing` or `production`. Production enforces the safety rules marked below. |
 | `WEBCHECK_HOST` / `WEBCHECK_PORT` | `127.0.0.1` / `5000` | Address the development server listens on |
 | `WEBCHECK_SECRET_KEY` | random at each start (development) | Session signing key. **Required in production** (32+ characters). Without it, sessions reset when the app restarts. Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. |
-| `WEBCHECK_SECURE_COOKIES` | off; **on in production** | Marks the session cookie Secure (HTTPS only) and sends `Strict-Transport-Security` |
+| `WEBCHECK_SECURE_COOKIES` | off; **always on in production** | Marks the session cookie Secure (HTTPS only) and sends `Strict-Transport-Security`. Setting it to `0` is **refused in production**: serve WebCheck over HTTPS, for example behind a TLS-terminating proxy. |
 | `WEBCHECK_TRUST_PROXY` | `0` | How many trusted reverse proxies sit in front of the app (`1` = one proxy, as in v1.0; up to `5`). Client IPs are then taken from `X-Forwarded-For` through Werkzeug `ProxyFix`, ignoring spoofed values. |
 | `WEBCHECK_SCANS_PER_10_MIN` | `20` | Scans each client IP may start per 10 minutes |
+| `WEBCHECK_MAX_QUEUED_SCANS` | `10` | Scans that may wait for one of the 3 workers, server-wide (1–100). Beyond that, new starts get HTTP 503. |
 | `WEBCHECK_WAKE_WAIT_SECONDS` | `90` | How long to wait for a sleeping site (a hosting cold start) before reporting it as temporarily unavailable (0–240) |
 | `WEBCHECK_LOG_FORMAT` | `text`; **`json` in production** | `json` writes one JSON object per line, for log collectors |
 | `WEBCHECK_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. Polling and static-file requests are logged at `DEBUG`. |
@@ -415,9 +418,19 @@ All settings are validated when the app starts. An invalid value stops it with a
 Logs go to standard error. Each line carries an `event` name and context fields:
 - **requests:** `http_request` with the method, path (never the query string), status, duration and client address
 - **scans:** `scan_queued`, `scan_started`, `scan_finished` (status, availability state, duration, pages, issues), `scan_failed` (with the traceback) and `scan_cancelled`
+- **requests**, more fields: `route` (the matched route, such as `/api/scan/<scan_id>`) and `scan_id`
+- **capacity:** `scan_rejected_busy` and `job_store_over_capacity`
 - **security:** `scan_rate_limited`, `csrf_blocked`, `config_warning`
 
-Every response has an `X-Request-ID` header, reusing a valid incoming one. The same ID appears in that request's log lines, including the `scan_queued` event, so a request can be traced to the scan it started. Secrets, cookies and query strings are never logged.
+Every response has an `X-Request-ID` header, reusing a valid incoming one. The same ID appears in that request's log lines, including the `scan_queued` event, so a request can be traced to the scan it started.
+
+**What is never logged.** Logs often travel further than the data, so `logging_config.py          Structured JSON/text logging with request ids
+log_safety.py              Redaction of credentials, query strings and tokens before logging` sanitises everything before it's written:
+- **removed:** credentials in URLs (`user:pass@`), query strings and fragments
+- **replaced with `[redacted]`:** path segments that look like secrets. These include password-reset, invitation and API-key links, JWTs, UUIDs, long hex or random-looking IDs, e-mail addresses, `;jsessionid=` parameters, and any segment after a keyword such as `token`, `reset` or `invite`. Example: `https://shop.example/invite/[redacted]?[redacted]`.
+- **also scrubbed:** `Bearer …` values and `password=…`, `token=…` or `"api_key": "…"` pairs in messages, extra fields and tracebacks. The development server's own request lines are scrubbed the same way.
+
+Cookies and request bodies are never logged. Under gunicorn, keep its access log off (the default) or leave out the query string, because WebCheck's `http_request` event already records each request safely.
 
 ### Production
 
@@ -456,7 +469,7 @@ For defence in depth, also block outbound traffic to private ranges with the hos
 
 | Method & path | Description |
 |---|---|
-| `POST /api/scan` | Body: `{"url": "...", "options": {"max_pages": 20, "max_depth": 3, "check_external_images": false}}`. Only `url` is required; `options` is optional. Returns `202` with a scan id; `400` for invalid or blocked URLs; `429` when a limit is reached. |
+| `POST /api/scan` | Body: `{"url": "...", "options": {"max_pages": 20, "max_depth": 3, "check_external_images": false}}`. Only `url` is required; `options` is optional. Returns `202` with a scan id; `400` for invalid or blocked URLs; `429` when a per-session or per-IP limit is reached; `503` with `Retry-After` when the server's scan queue is full. |
 | `GET /api/scan/<id>` | Status, progress and, once finished, the full result |
 | `POST /api/scan/<id>/cancel` | Cancel a running scan. A partial result is kept. |
 | `GET /api/scans` | Recent scans for this browser session |
@@ -470,7 +483,7 @@ For defence in depth, also block outbound traffic to private ranges with the hos
 app.py                     Flask routes only (pages, JSON API, PDF download), security headers, access log
 config.py                  Validated settings (WEBCHECK_ENV, production safety rules)
 logging_config.py          Structured JSON/text logging with request ids
-jobs.py                    Background scan jobs, per-session ownership, limits (thread-safe)
+jobs.py                    Scan jobs: fixed worker pool, bounded queue, per-session ownership, limits (thread-safe)
 version.py                 Application version
 pyproject.toml             Project metadata, pytest and ruff settings
 requirements.txt           Runtime + test dependencies
@@ -513,15 +526,15 @@ result = run_scan(prepare_url("example.com"), ScanOptions.from_dict({"max_pages"
 
 ## Verification details
 
-**Automated tests: 258 tests, all passing** (version 1.1.0). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
+**Automated tests: 336 tests, all passing** (version 1.1.0, including the M0 review changes). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
 
 | Python | Result |
 |---|---|
-| 3.10.20 | 258 passed, 1 skipped (browser tests: Playwright not installed) |
-| 3.11.18 | 258 passed, 1 skipped |
-| 3.12.3 | 258 passed, 1 skipped |
-| 3.13.18 | 258 passed, 1 skipped |
-| 3.14.6 | 258 passed, 1 skipped |
+| 3.10.20 | 336 passed, 1 skipped (browser tests: Playwright not installed) |
+| 3.11.18 | 336 passed, 1 skipped |
+| 3.12.3 | 336 passed, 1 skipped |
+| 3.13.18 | 336 passed, 1 skipped |
+| 3.14.6 | 336 passed, 1 skipped |
 
 The 7 browser tests passed locally with Playwright 1.63 and Chromium, and they run in CI on every push. Version 1.0.0 was also tested on the Python 3.15 beta; 1.1.0 wasn't.
 
@@ -537,8 +550,10 @@ The tests use a local fixture website and cover:
 - NAT64 classification, DNS-rebinding protection, pinned connections and HTTPS certificate checks with pinning
 - the API flow (a scan starts with only a URL, with no ownership or permission step anywhere), session isolation, CSRF Origin check, rate limits and cancellation
 - PDF generation and its text, including Arabic text and partial results, plus the availability diagnosis, request timeline, "why it matters" and locations
+- **capacity** (v1.1): a fixed pool of 3 worker threads however many scans wait, an exact server-wide limit under 40 simultaneous starts, HTTP 503 with `Retry-After`, FIFO order, immediate cancellation of waiting scans, workers that survive failing scans, and 4-hour retention counted from when a scan finishes
+- **log sanitisation** (v1.1): credentials, query strings, tokens and secret-looking path segments never reach the logs, whether in access logs, scan events, tracebacks or development-server lines, in both JSON and text format
 - **concurrency** (v1.1): one active scan per session under 10 simultaneous requests, exact rate limiting under concurrency, queued and running jobs never evicted, bounded rate-limit memory, and HTTP sessions closed after every scan
-- **configuration and logging** (v1.1): production refuses to start without a secret, or with the debugger or the test-only switch on; Secure cookies and HSTS in production; proxy hop counts; request IDs; JSON access logs without query strings; scan lifecycle events
+- **configuration and logging** (v1.1): production refuses to start without a secret, with Secure cookies switched off, or with the debugger or the test-only switch on; HSTS in production; proxy hop counts; request IDs; JSON access logs without query strings; scan lifecycle events
 - **dependency guards** (v1.1): the urllib3 and requests internals that DNS pinning relies on still exist
 - **hosting compatibility**, against local emulations of the platforms' documented behaviour:
   - a Render cold start (503 + `hibernate-pending-wake`) that is waited out, after which the scan continues; the regression test for the reported bug

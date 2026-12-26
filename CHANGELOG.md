@@ -2,7 +2,7 @@
 
 ## 1.1.0 – M0 Stabilisation (unreleased, branch `feature/m0-stabilisation`)
 
-No change for users and no API change. This release fixes the bugs found in the Phase 1 audit and adds the engineering foundation (CI, configuration, logging) that later milestones build on.
+No change for users and no breaking API change. (One addition: the API can now answer `503` when the server's scan queue is full.) This release fixes the bugs found in the Phase 1 audit and adds the engineering foundation (CI, configuration, logging) that later milestones build on.
 
 ### Fixed
 - **W1: concurrent scan starts.** Simultaneous requests from one browser session could start several scans, although only one is allowed; 10 at once all succeeded. The session check, rate limit, job creation and insert now happen atomically.
@@ -12,16 +12,32 @@ No change for users and no API change. This release fixes the bugs found in the 
   - Per-IP counters are swept every 60 s instead of growing forever.
   - A rejected start no longer uses up quota.
   - `WEBCHECK_TRUST_PROXY` accepts a number of proxy hops (`1` keeps the old meaning).
+- **Threads for waiting scans.** Each accepted scan used to get its own thread, which waited for one of 3 slots, so the number of waiting threads had no limit. Scans now run on a fixed pool of 3 worker threads. At most 10 more wait in a queue (`WEBCHECK_MAX_QUEUED_SCANS`, 1–100), in arrival order.
+  - When the server is full, `POST /api/scan` returns **503** with `Retry-After: 30`; the busy error subclasses the existing limit error, and per-session and per-IP limits still return 429.
+  - A busy rejection doesn't use up rate-limit quota.
+  - Cancelling a waiting scan frees its place immediately.
 - **W16: truncated labels.** Stat-card labels such as "Pages scanned" were cut off at desktop widths. They now wrap, and the cards keep equal heights.
 
 ### Added
-- **`config.py`.** All settings are validated at start-up. With `WEBCHECK_ENV=production` the app refuses to start without a 32+ character `WEBCHECK_SECRET_KEY`, with `FLASK_DEBUG=1`, or with the test-only `WEBCHECK_DEV_ALLOW_HOSTS`. It also defaults to Secure cookies and JSON logs.
+- **`config.py`.** All settings are validated at start-up. With `WEBCHECK_ENV=production` the app refuses to start:
+  - without a 32+ character `WEBCHECK_SECRET_KEY`
+  - with `WEBCHECK_SECURE_COOKIES=0`; cookies are always Secure in production
+  - with `FLASK_DEBUG=1`
+  - with the test-only `WEBCHECK_DEV_ALLOW_HOSTS`
+
+  Production also defaults to JSON logs.
 - **Security headers.** `Strict-Transport-Security` when cookies are Secure, plus `Permissions-Policy` and `Cross-Origin-Opener-Policy`.
 - **Structured logging** (`logging_config.py`), in JSON or text, with `X-Request-ID` correlation:
   - an access log that never includes query strings
   - scan lifecycle events
   - rate-limit and CSRF rejections
   - configuration warnings
+- **Log sanitisation** (`log_safety.py`). Nothing sensitive in URLs is written to the logs:
+  - credentials, query strings and fragments are dropped
+  - secret-looking path segments are replaced with `[redacted]`: reset and invitation links, API keys, JWTs, UUIDs, long hex or random IDs, e-mail addresses, session parameters, and segments after `token`, `reset` or `invite`
+  - `Bearer` values and `password=…`-style pairs are scrubbed from messages, fields and tracebacks
+  - the development server's request lines are scrubbed too
+  - access-log entries now carry the matched `route` and the `scan_id`
 - **GitHub Actions CI:** ruff lint, tests on Python 3.10–3.14, browser tests in Chromium, and a `pip-audit` dependency scan with one documented, time-limited exception (Pillow advisory GHSA-rr9w-vmjp-9cg9, which WebCheck can't reach).
 - **Browser smoke tests** in the repository (`tests/e2e`, Playwright).
 - **Concurrency regression tests.** 6 of them fail on 1.0.0.
@@ -31,6 +47,7 @@ No change for users and no API change. This release fixes the bugs found in the 
 ### Changed
 - **`urllib3` pinned to `<3`.** DNS pinning extends urllib3 2.x internals.
 - **Four lint findings fixed.** None changes behaviour.
+- **Job retention.** It stays **4 hours**, as in 1.0.0; it now counts from when a scan finishes instead of when it started, and is documented and covered by a test.
 
 ## 1.0.0 – 2026-12-07
 
