@@ -1,15 +1,22 @@
 """Background maintenance thread (one per process): heartbeats and stale-scan recovery.
 
 Each tick:
-1. refresh the heartbeat of every scan this process is holding (waiting or running)
-2. mark scans whose heartbeat stopped (another process crashed, or this one restarted) as failed
-3. run any extra tasks registered later (the M1.5 scheduler)
+1. refresh the heartbeat of every scan this process is holding (waiting, running, or
+   finished but not yet saved)
+2. retry saving finished scans whose save failed (e.g. the database was briefly down)
+3. mark scans whose heartbeat stopped (another process crashed, or this one restarted) as failed
+4. run any extra tasks registered later (scheduler, rate-limit clean-up)
+
+``ensure_running()`` starts the thread in the current process if it is not
+running there: threads do not survive fork(), so a worker created by
+``gunicorn --preload`` starts its own on its first request.
 
 Every step is independent and best-effort: an error is logged and the next tick tries again.
 """
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Callable
 
@@ -26,12 +33,15 @@ class Maintenance:
         self.tasks: list[tuple[str, Callable[[], object]]] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._pid: int | None = None
+        self._start_lock = threading.Lock()
 
     def add_task(self, name: str, fn: Callable[[], object]) -> None:
         self.tasks.append((name, fn))
 
     def tick(self) -> None:
-        steps = [("heartbeat", lambda: self.store.touch(self.jobs.active_ids())),
+        steps = [("heartbeat", lambda: self.store.touch(self.jobs.active_ids() + self.store.unsaved_ids())),
+                 ("retry_saves", self.store.retry_unsaved),
                  ("recover_stale", self.store.recover_stale), *self.tasks]
         for name, fn in steps:
             try:
@@ -40,11 +50,19 @@ class Maintenance:
                 log.exception("maintenance step failed", extra={"event": "maintenance_error", "step": name})
 
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="webcheck-maintenance")
-        self._thread.start()
+        with self._start_lock:
+            if self._thread and self._thread.is_alive() and self._pid == os.getpid():
+                return
+            self._stop = threading.Event()             # fresh state, also after a fork
+            self._pid = os.getpid()
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="webcheck-maintenance")
+            self._thread.start()
+
+    def ensure_running(self) -> None:
+        """Cheap check, called per request: (re)start the thread in this process when needed."""
+        t = self._thread
+        if t is None or self._pid != os.getpid() or not t.is_alive():
+            self.start()
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()

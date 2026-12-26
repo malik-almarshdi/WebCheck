@@ -258,3 +258,148 @@ def test_settings_never_print_secrets():
     s = load_settings({"WEBCHECK_SECRET_KEY": "k" * 40 + "TOPSECRET",
                        "WEBCHECK_DATABASE_URL": "postgresql://u:DBSECRET@h/db"})
     assert "TOPSECRET" not in repr(s) and "DBSECRET" not in repr(s)
+
+
+# ---- 4. scheduler, lifecycle and process model -------------------------------------------------
+FORK_SCRIPT = r'''
+import os, sys, json, time
+sys.path.insert(0, os.getcwd())
+from config import load_settings
+from app import create_app
+app = create_app(load_settings({"WEBCHECK_DATABASE_URL": os.environ["URL"], "WEBCHECK_LOG_LEVEL": "ERROR"}))
+app.extensions["webcheck_db"].ping()               # the parent holds a pooled connection, like gunicorn --preload
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(r)
+    out = {}
+    try:
+        db = app.extensions["webcheck_db"]
+        out["inherited_pool_connections"] = db.engine.pool.checkedin()
+        c = app.test_client()
+        out["health"] = c.get("/healthz").status_code
+        mt = app.extensions["webcheck_maintenance"]
+        out["maintenance_running"] = bool(mt._thread and mt._thread.is_alive())
+    except Exception as exc:
+        out["error"] = repr(exc)
+    os.write(w, json.dumps(out).encode())
+    os._exit(0)
+os.close(w)
+os.waitpid(pid, 0)
+print(os.read(r, 10000).decode())
+'''
+
+
+def test_forked_worker_processes_get_their_own_connections_and_maintenance(database_url, tmp_path):
+    """gunicorn --preload creates the app once and forks it: threads do not survive, pooled sockets must not be shared."""
+    import json
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WEBCHECK_")}
+    env["URL"] = database_url
+    r = subprocess.run([sys.executable, "-W", "ignore", "-c", FORK_SCRIPT], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=60)
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert "error" not in out, out
+    assert out["inherited_pool_connections"] == 0, "the child reuses the parent's database socket"
+    assert out["health"] == 200
+    assert out["maintenance_running"], "no maintenance thread (heartbeats, recovery, scheduler) in the worker"
+
+
+def test_a_result_that_could_not_be_saved_is_retried_not_lost(app, db, site, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from test_history import LINK, new_site, run
+    from webcheck.models import Scan
+    script = _scripted(monkeypatch, [LINK])
+    c = app.test_client()
+    register(c)
+    wid = new_site(c, site)
+    store = app.extensions["webcheck_store"]
+    real_rows = store._finding_rows
+    calls = {"n": 0}
+
+    def failing_once(scan_id, findings):              # the final save's transaction fails once
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OperationalError("INSERT", {}, Exception("server closed the connection"))
+        return real_rows(scan_id, findings)
+
+    monkeypatch.setattr(store, "_finding_rows", failing_once)
+    sid = run(c, db, wid, script, [LINK])
+    with db.session() as s:
+        assert s.get(Scan, sid).status in ("queued", "running")      # the save failed
+        s.execute(text("update scans set heartbeat_at = now() - interval '1 hour' where id = :i"), {"i": sid})
+    app.extensions["webcheck_maintenance"].tick()
+    with db.session() as s:
+        row = s.get(Scan, sid)
+    assert row.status == "completed" and row.result is not None, f"result lost: {row.status}"
+    assert calls["n"] == 2                                            # saved on the retry
+
+
+def test_a_scan_of_a_deleted_website_finishes_quietly(app, db, site, monkeypatch, caplog):
+    import threading as th
+
+    import jobs
+    from test_history import Script
+    release = th.Event()
+    s = Script()
+
+    def slow(url, options, progress=None, cancel_event=None):
+        release.wait(10)
+        return s(url, options)
+
+    from test_history import LINK
+    s.queue.append(([LINK], "available"))                            # findings must be inserted
+    monkeypatch.setattr(jobs, "run_scan", slow)
+    c = app.test_client()
+    register(c)
+    wid = c.post("/api/websites", json={"url": site}).get_json()["website"]["id"]
+    sid = c.post(f"/api/websites/{wid}/scan").get_json()["scan"]["id"]
+    assert c.delete(f"/api/websites/{wid}").status_code == 200       # deleted while scanning
+    caplog.clear()
+    release.set()
+    m = app.extensions["webcheck_jobs"]
+    end = __import__("time").time() + 10
+    while __import__("time").time() < end and m.peek(sid).status in ("queued", "running"):
+        __import__("time").sleep(0.02)
+    assert m.peek(sid).status == "completed"
+    errors = [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
+    assert errors == [], [r.getMessage() for r in errors]
+
+
+def test_database_sessions_have_a_statement_timeout(db):
+    with db.engine.connect() as conn:
+        assert conn.execute(text("show statement_timeout")).scalar() not in ("0", "0ms")
+        assert conn.execute(text("show lock_timeout")).scalar() == "10s"
+
+
+def test_a_crashed_scan_does_not_block_monitoring_after_recovery(app, db, site, monkeypatch):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from test_history import new_site
+    from webcheck.models import Scan
+    from webcheck.models import Website as W
+    _scripted(monkeypatch, [])
+    import jobs
+    monkeypatch.setattr(jobs, "run_scan", lambda *a, **k: __import__("threading").Event().wait(5) and None)
+    c = app.test_client()
+    register(c)
+    wid = new_site(c, site)
+    c.patch(f"/api/websites/{wid}", json={"monitoring": {"enabled": True}})
+    with db.session() as s:
+        w = s.get(W, __import__("uuid").UUID(wid))
+        s.add(Scan(id="d" * 32, url=w.url, status="running", user_id=w.user_id, website_id=w.id,
+                   heartbeat_at=func.now() - timedelta(minutes=30)))          # its process died
+        s.execute(update(W).values(next_scan_at=func.now() - timedelta(minutes=1)))
+    assert app.extensions["webcheck_scheduler"].tick()["already_running"] == 1   # blocked by the dead row
+    with db.session() as s:
+        s.execute(update(W).values(next_scan_at=func.now() - timedelta(minutes=1)))
+    app.extensions["webcheck_maintenance"].tick()                              # recover first, then schedule
+    with db.session() as s:
+        statuses = dict(s.execute(select(Scan.id, Scan.status)).all())
+    assert statuses.pop("d" * 32) == "failed"
+    assert list(statuses.values()) == ["queued"] or list(statuses.values()) == ["running"]

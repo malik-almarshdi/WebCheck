@@ -110,10 +110,14 @@ def scan_public(row: Scan, include_result: bool = True) -> dict:
 class ScanStore:
     """JobManager listener + queries. Thread-safe: every call opens its own session."""
 
+    MAX_UNSAVED = 500
+
     def __init__(self, db: Database):
         self.db = db
         self._beats: dict[str, float] = {}
         self._beats_lock = threading.Lock()
+        self._unsaved: "dict[str, object]" = {}      # finished jobs whose save failed; retried by maintenance
+        self._unsaved_lock = threading.Lock()
 
     # -- listener hooks (called by jobs.JobManager) ----------------------------------------
     def job_queued(self, job) -> None:
@@ -157,8 +161,45 @@ class ScanStore:
                 heartbeat_at=_now(), progress=progress))
 
     def job_finished(self, job) -> None:
+        """Save the finished job. If that fails, keep it and let the maintenance thread retry."""
         with self._beats_lock:
             self._beats.pop(job.id, None)
+        try:
+            self._save(job)
+        except Exception:
+            with self._unsaved_lock:
+                if len(self._unsaved) >= self.MAX_UNSAVED:
+                    dropped = next(iter(self._unsaved))
+                    self._unsaved.pop(dropped)
+                    log.error("unsaved scan dropped", extra={"event": "scan_save_dropped", "scan_id": dropped})
+                self._unsaved[job.id] = job
+            log.exception("could not save the scan; will retry", extra={"event": "scan_save_failed",
+                                                                        "scan_id": job.id})
+            return
+        with self._unsaved_lock:
+            self._unsaved.pop(job.id, None)
+
+    def unsaved_ids(self) -> list[str]:
+        with self._unsaved_lock:
+            return list(self._unsaved)
+
+    def retry_unsaved(self) -> int:
+        with self._unsaved_lock:
+            pending = list(self._unsaved.values())
+        saved = 0
+        for job in pending:
+            try:
+                self._save(job)
+            except Exception:
+                log.warning("scan save retry failed", extra={"event": "scan_save_retry_failed", "scan_id": job.id})
+                continue
+            with self._unsaved_lock:
+                self._unsaved.pop(job.id, None)
+            saved += 1
+            log.info("scan saved on retry", extra={"event": "scan_save_retried", "scan_id": job.id})
+        return saved
+
+    def _save(self, job) -> None:
         with job.lock:
             status = job.final_status or job.status
             result, error, progress = job.result, job.error, dict(job.progress)
@@ -179,7 +220,11 @@ class ScanStore:
                 pages_scanned=summary.get("pages_scanned"), total_issues=summary.get("total_issues"),
                 severity_counts=summary.get("severity_counts"))
         with self.db.session() as s:
-            s.execute(update(Scan).where(Scan.id == job.id).values(**values))
+            res = s.execute(update(Scan).where(Scan.id == job.id).values(**values))
+            if not res.rowcount:                         # its website (and so the scan) was deleted meanwhile
+                log.info("scan no longer exists; not saved", extra={"event": "scan_save_skipped",
+                                                                    "scan_id": job.id})
+                return
             if result is not None:
                 s.execute(delete(Finding).where(Finding.scan_id == job.id))   # idempotent re-save
                 s.add_all(self._finding_rows(job.id, result.get("findings") or []))

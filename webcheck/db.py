@@ -11,6 +11,8 @@ requests each use their own.
 from __future__ import annotations
 
 import logging
+import os
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -22,6 +24,19 @@ from sqlalchemy.orm import Session, sessionmaker
 log = logging.getLogger("webcheck.db")
 ROOT = Path(__file__).resolve().parents[1]
 LOCK_TIMEOUT_MS = 10_000
+STATEMENT_TIMEOUT_MS = 60_000      # no single application query may run longer (migrations use their own engine)
+
+_databases: "weakref.WeakSet[Database]" = weakref.WeakSet()
+
+
+def _after_fork_in_child() -> None:
+    """A forked worker (e.g. gunicorn --preload) must never reuse its parent's database sockets."""
+    for database in list(_databases):
+        database.engine.dispose(close=False)     # forget inherited connections without closing the parent's
+
+
+if hasattr(os, "register_at_fork"):              # not on Windows (no fork there)
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 class DatabaseError(RuntimeError):
@@ -55,10 +70,12 @@ class Database:
         self.url = normalise_url(url)
         self.engine: Engine = create_engine(
             self.url, pool_size=pool_size, max_overflow=5, pool_pre_ping=True, pool_recycle=1800, echo=echo,
-            # lock_timeout: a lock conflict raises after 10 s instead of hanging a worker or request forever
+            # lock_timeout / statement_timeout: a lock conflict or a runaway query raises instead of
+            # hanging a worker or request forever
             connect_args={"connect_timeout": 10, "application_name": "webcheck",
-                          "options": f"-c lock_timeout={LOCK_TIMEOUT_MS}"})
+                          "options": f"-c lock_timeout={LOCK_TIMEOUT_MS} -c statement_timeout={STATEMENT_TIMEOUT_MS}"})
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
+        _databases.add(self)
 
     @contextmanager
     def session(self) -> Iterator[Session]:

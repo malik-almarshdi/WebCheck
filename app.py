@@ -127,6 +127,10 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         app.extensions["webcheck_maintenance"] = maintenance
         if start_background:
             maintenance.start()
+
+            @app.before_request
+            def keep_maintenance_running():          # threads do not survive fork (gunicorn --preload)
+                maintenance.ensure_running()
         log.info("persistence enabled", extra={"event": "persistence_enabled"})
 
     def owner_id() -> str:
