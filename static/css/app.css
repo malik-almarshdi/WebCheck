@@ -165,8 +165,11 @@ a { color: var(--wc-blue-2); }
 .stat-icon.amber { color: #fbbf24; background: rgba(245,158,11,.13); }
 .stat-icon.orange { color: #fb923c; background: rgba(249,115,22,.13); }
 .stat-value { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; color: #fff; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.stat-label { font-size: .76rem; color: var(--wc-muted); font-weight: 500; margin-top: .15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stat-card { min-width: 0; }
+/* Labels may wrap to two lines instead of being cut off ("Pages scann…", W16);
+   the reserved height keeps every card in a row the same size. */
+.stat-label { font-size: .76rem; color: var(--wc-muted); font-weight: 500; margin-top: .15rem; line-height: 1.25;
+              min-height: 2.5em; overflow-wrap: anywhere; hyphens: auto; }
+.stat-card { min-width: 0; display: flex; flex-direction: column; }
 
 /* ---------- Availability strip ---------- */
 .avail-strip { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 0; padding: 0; }

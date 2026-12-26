@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read            # least privilege: CI only reads the code
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "ruff>=0.6"
+      - run: ruff check .
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt
+      # The browser tests (tests/e2e) skip themselves here; the e2e job runs them.
+      - run: python -m pytest -q -p no:cacheprovider
+
+  e2e:
+    name: Browser smoke test (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q -p no:cacheprovider -m e2e tests/e2e
+        env:
+          WEBCHECK_E2E_REQUIRED: "1"     # a missing browser fails the job instead of skipping
+
+  audit:
+    name: Dependency audit (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "pip-audit>=2.7"
+      # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): Pillow ImageMath divide/modulo crash on a
+      # crafted TIFF. Pillow is only a transitive dependency of ReportLab; WebCheck never
+      # imports Pillow, never decodes images and puts no images in its PDFs, so the
+      # vulnerable code is unreachable. No fixed Pillow release existed on 2026-12-26.
+      # This exception expires: after the review date below the job fails until someone
+      # re-checks the advisory and removes or renews the ignore.
+      - name: Check that the documented audit exception is still under review
+        run: |
+          if [ "$(date -u +%Y%m%d)" -gt 20270331 ]; then
+            echo "::error::Review the pip-audit exception for GHSA-rr9w-vmjp-9cg9 (expired 2027-03-31)."
+            exit 1
+          fi
+      - run: pip-audit -r requirements.txt --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9

@@ -304,7 +304,7 @@ def generate_pdf(result: dict, output_path):
              _p("Details", s["cell_bold"])]]
     style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EFF6FF")),
              ("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP")]
-    for i, c in enumerate(result["checks"], start=1):
+    for c in result["checks"]:
         color = STATUS_COLORS.get(c["status"], MUTED)
         rows.append([_p(c["name"], s["small"]), _p(c["category"], s["small"]),
                      Paragraph(f'<font color="{color.hexval()}"><b>{escape(c["status"].title())}</b></font>', s["small"]),

@@ -1,0 +1,165 @@
+"""Validated application settings.
+
+All configuration comes from environment variables and is checked once, at
+start-up. In production an unsafe or incomplete configuration stops the app
+with a clear message instead of starting in an insecure state.
+
+``WEBCHECK_ENV`` selects the profile:
+
+* ``development`` (default) – same behaviour as v1.0: a random secret key is
+  generated if none is set (with a warning), cookies are not marked Secure.
+* ``testing`` – like development; used by the test-suite.
+* ``production`` – requires ``WEBCHECK_SECRET_KEY`` (32+ characters), refuses
+  ``FLASK_DEBUG=1`` and the test-only ``WEBCHECK_DEV_ALLOW_HOSTS``, marks
+  cookies Secure, sends HSTS and logs as JSON by default.
+"""
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+
+ENVIRONMENTS = ("development", "testing", "production")
+LOG_FORMATS = ("text", "json")
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+MIN_SECRET_LENGTH = 32
+MAX_PROXY_HOPS = 5
+
+
+class ConfigError(ValueError):
+    """Raised when the environment does not form a valid configuration."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    env: str = "development"
+    secret_key: str = ""
+    secret_key_generated: bool = False
+    secure_cookies: bool = False
+    trust_proxy_hops: int = 0
+    debug: bool = False
+    host: str = "127.0.0.1"
+    port: int = 5000
+    log_level: str = "INFO"
+    log_format: str = "text"
+    dev_allow_hosts: tuple = ()
+    warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
+
+    @property
+    def is_production(self) -> bool:
+        return self.env == "production"
+
+
+def _flag(environ, name: str, default: bool = False) -> bool:
+    raw = environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be 1/0 or true/false, not {raw!r}.")
+
+
+def _int(environ, name: str, default: int, lo: int, hi: int) -> int:
+    raw = environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number, not {raw!r}.") from None
+    if not lo <= value <= hi:
+        raise ConfigError(f"{name} must be between {lo} and {hi}, not {value}.")
+    return value
+
+
+def _proxy_hops(environ) -> int:
+    """WEBCHECK_TRUST_PROXY: number of trusted reverse proxies in front of the app.
+
+    ``1``/``true`` keeps the v1.0 meaning (exactly one proxy); ``0``/unset means
+    none; ``2``–``5`` for chains such as load balancer + nginx.
+    """
+    raw = (environ.get("WEBCHECK_TRUST_PROXY") or "").strip().lower()
+    if raw in ("", "0", "false", "no", "off"):
+        return 0
+    if raw in ("true", "yes", "on"):
+        return 1
+    try:
+        hops = int(raw)
+    except ValueError:
+        raise ConfigError(f"WEBCHECK_TRUST_PROXY must be 0–{MAX_PROXY_HOPS} or true/false, not {raw!r}.") from None
+    if not 0 <= hops <= MAX_PROXY_HOPS:
+        raise ConfigError(f"WEBCHECK_TRUST_PROXY must be between 0 and {MAX_PROXY_HOPS}, not {hops}.")
+    return hops
+
+
+def load_settings(environ=None) -> Settings:
+    """Build and validate Settings from ``environ`` (default: os.environ)."""
+    environ = os.environ if environ is None else environ
+    warnings: list[str] = []
+
+    env = (environ.get("WEBCHECK_ENV") or "development").strip().lower()
+    if env not in ENVIRONMENTS:
+        raise ConfigError(f"WEBCHECK_ENV must be one of {', '.join(ENVIRONMENTS)}, not {env!r}.")
+    production = env == "production"
+
+    secret = environ.get("WEBCHECK_SECRET_KEY") or ""
+    generated = False
+    if secret:
+        if len(secret) < MIN_SECRET_LENGTH:
+            msg = f"WEBCHECK_SECRET_KEY is shorter than {MIN_SECRET_LENGTH} characters."
+            if production:
+                raise ConfigError(msg + " Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\"")
+            warnings.append(msg)
+    else:
+        if production:
+            raise ConfigError("WEBCHECK_SECRET_KEY is required in production (32+ random characters). "
+                              "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\"")
+        secret = secrets.token_hex(32)
+        generated = True
+        warnings.append("WEBCHECK_SECRET_KEY is not set: using a random key, so sessions end when the app restarts.")
+
+    debug = _flag(environ, "FLASK_DEBUG")
+    if debug and production:
+        raise ConfigError("FLASK_DEBUG=1 is not allowed in production (it enables the interactive debugger).")
+
+    dev_hosts = tuple(h.strip().lower() for h in (environ.get("WEBCHECK_DEV_ALLOW_HOSTS") or "").split(",") if h.strip())
+    if dev_hosts and production:
+        raise ConfigError("WEBCHECK_DEV_ALLOW_HOSTS is a testing switch that bypasses SSRF protection and is not "
+                          "allowed in production.")
+    if dev_hosts:
+        warnings.append(f"WEBCHECK_DEV_ALLOW_HOSTS is set ({', '.join(dev_hosts)}): SSRF protection is bypassed "
+                        "for these hosts. Use only for local testing.")
+
+    secure_cookies = _flag(environ, "WEBCHECK_SECURE_COOKIES", default=production)
+    if production and not secure_cookies:
+        raise ConfigError("WEBCHECK_SECURE_COOKIES=0 is not allowed in production: session cookies would be sent "
+                          "over plain HTTP. Serve WebCheck over HTTPS (for example behind a TLS-terminating proxy "
+                          "with WEBCHECK_TRUST_PROXY=1), or use WEBCHECK_ENV=development for local testing.")
+
+    # validated here so a bad value fails at start-up; jobs.py reads the same variable
+    _int(environ, "WEBCHECK_MAX_QUEUED_SCANS", 10, 1, 100)
+
+    log_format = (environ.get("WEBCHECK_LOG_FORMAT") or ("json" if production else "text")).strip().lower()
+    if log_format not in LOG_FORMATS:
+        raise ConfigError(f"WEBCHECK_LOG_FORMAT must be one of {', '.join(LOG_FORMATS)}, not {log_format!r}.")
+    log_level = (environ.get("WEBCHECK_LOG_LEVEL") or "INFO").strip().upper()
+    if log_level not in LOG_LEVELS:
+        raise ConfigError(f"WEBCHECK_LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}, not {log_level!r}.")
+
+    return Settings(
+        env=env,
+        secret_key=secret,
+        secret_key_generated=generated,
+        secure_cookies=secure_cookies,
+        trust_proxy_hops=_proxy_hops(environ),
+        debug=debug,
+        host=(environ.get("WEBCHECK_HOST") or "127.0.0.1").strip(),
+        port=_int(environ, "WEBCHECK_PORT", 5000, 1, 65535),
+        log_level=log_level,
+        log_format=log_format,
+        dev_allow_hosts=dev_hosts,
+        warnings=tuple(warnings),
+    )

@@ -1,6 +1,7 @@
 # --- runtime ---------------------------------------------------------------
 Flask>=3.0,<4
 requests>=2.32,<3            # 2.32+: needed for the OS trust-store hook
+urllib3>=2.2,<3              # pinned: scanner/pinned_connection.py extends urllib3 2.x connection internals
 beautifulsoup4>=4.12,<5
 reportlab>=4.0,<6
 arabic-reshaper>=3.0,<4      # PDF: join Arabic letters correctly
