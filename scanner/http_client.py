@@ -151,10 +151,16 @@ class SafeHttpClient:
         self.request_count = 0
         self.retry_count = 0
         self._count_lock = threading.Lock()
+        # Every session created by any thread is tracked so close() can release
+        # all pooled connections deterministically (audit finding W9). The
+        # generation number makes threads open a fresh session after close().
+        self._sessions: list[requests.Session] = []
+        self._sessions_lock = threading.Lock()
+        self._generation = 0
 
     def _session(self) -> requests.Session:
         sess = getattr(self._local, "session", None)
-        if sess is None:
+        if sess is None or getattr(self._local, "generation", None) != self._generation:
             sess = requests.Session()
             # Connect directly: ignore HTTP(S)_PROXY, .netrc etc. A proxy would
             # resolve DNS itself and bypass destination-IP pinning.
@@ -164,8 +170,32 @@ class SafeHttpClient:
             sess.mount("http://", adapter)
             sess.mount("https://", adapter)
             sess.headers.update(DEFAULT_HEADERS)
-            self._local.session = sess
+            with self._sessions_lock:
+                self._sessions.append(sess)
+                self._local.session = sess
+                self._local.generation = self._generation
         return sess
+
+    def close(self) -> None:
+        """Close every HTTP session (and its pooled sockets) this client opened.
+
+        Safe to call more than once; the client can still be used afterwards
+        and will simply open new sessions.
+        """
+        with self._sessions_lock:
+            sessions, self._sessions = self._sessions, []
+            self._generation += 1
+        for sess in sessions:
+            try:
+                sess.close()
+            except Exception:  # closing must never break a scan's result
+                pass
+
+    def __enter__(self) -> "SafeHttpClient":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     # ------------------------------------------------------------------ single attempt
     def _fetch_once(self, url: str, method: str, read_body: bool, timeout, extra_headers: dict | None) -> FetchResult:

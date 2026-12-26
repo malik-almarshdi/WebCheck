@@ -90,7 +90,17 @@ def run_scan(url: str, options: ScanOptions | None = None, progress=None, cancel
              client: SafeHttpClient | None = None) -> dict:
     """Run a full scan of ``url`` (already validated by :func:`prepare_url`)."""
     options = options or ScanOptions()
-    client = client or SafeHttpClient(rate_limiter=RateLimiter(options.request_interval))
+    own_client = client is None
+    if own_client:
+        client = SafeHttpClient(rate_limiter=RateLimiter(options.request_interval))
+    try:
+        return _run_scan(url, options, progress, cancel_event, client)
+    finally:
+        if own_client:
+            client.close()   # release pooled connections (W9); a caller-supplied client stays theirs
+
+
+def _run_scan(url: str, options: ScanOptions, progress, cancel_event, client: SafeHttpClient) -> dict:
     stop = StopSignal(cancel_event, options.max_duration)
     started_at = datetime.now(timezone.utc)
     t0 = time.perf_counter()
