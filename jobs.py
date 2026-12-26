@@ -87,6 +87,7 @@ class ScanJob:
         self.owner = owner
         self.options = options
         self.meta: dict = dict(meta or {})       # platform context (user, website, trigger); not used for limits
+        self.final_status: str | None = None     # set just before the finished hook runs
         self.status = "queued"   # queued | running | completed | failed | cancelled
         self.progress = {"stage": "queued", "percent": 0, "message": "Waiting to start",
                          "pages_scanned": 0, "links_checked": 0, "images_checked": 0}
@@ -371,7 +372,8 @@ class JobManager:
                               cancel_event=job.cancel_event)
             with job.lock:
                 job.result = result
-            job.set_status("cancelled" if result.get("cancelled") else "completed")
+            final = "cancelled" if result.get("cancelled") else "completed"
+            self._finish(job, final)
             s = result["summary"]
             log.info("scan finished", extra={
                 "event": "scan_finished", "scan_id": job.id, "status": job.status,
@@ -383,8 +385,13 @@ class JobManager:
             log.exception("scan failed", extra={"event": "scan_failed", "scan_id": job.id})
             with job.lock:
                 job.error = f"The scan failed unexpectedly ({exc.__class__.__name__})."
-            job.set_status("failed")
+            self._finish(job, "failed")
+
+    def _finish(self, job: ScanJob, status: str) -> None:
+        """Save first, then publish: once a job shows as finished, its result is already stored."""
+        job.final_status = status
         self._notify("job_finished", job)
+        job.set_status(status)
 
     def get(self, job_id: str, owner: str) -> ScanJob | None:
         with self._lock:

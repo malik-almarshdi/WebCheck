@@ -157,7 +157,8 @@ class ScanStore:
         with self._beats_lock:
             self._beats.pop(job.id, None)
         with job.lock:
-            status, result, error, progress = job.status, job.result, job.error, dict(job.progress)
+            status = job.final_status or job.status
+            result, error, progress = job.result, job.error, dict(job.progress)
             finished = _ts(job.finished) or _now()
         values = {"status": status, "error": error, "progress": progress, "finished_at": finished,
                   "heartbeat_at": None}

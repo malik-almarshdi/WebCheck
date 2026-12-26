@@ -312,3 +312,26 @@ def test_normalise_url():
     assert normalise_url("HTTPS://Example.COM:443/Path/?q=1#frag") == "https://example.com/Path?q=1"
     assert normalise_url("http://example.com:8080") == "http://example.com:8080/"
     assert normalise_url("") == ""
+
+
+def test_a_finished_scan_is_already_stored_when_it_shows_as_finished(apps, db, site, monkeypatch):
+    """Regression (CI, Python 3.12): memory said "completed" a moment before the result was saved."""
+    app = apps()
+    store = app.extensions["webcheck_store"]
+    real = store.job_finished
+
+    def slow_save(job):
+        time.sleep(0.5)                                       # make the old race window wide
+        real(job)
+
+    monkeypatch.setattr(store, "job_finished", slow_save)
+    c = app.test_client()
+    sid = c.post("/api/scan", json={"url": site + "/", "options": OPTS}).get_json()["scan"]["id"]
+    m = app.extensions["webcheck_jobs"]
+    end = time.time() + 60
+    while time.time() < end:
+        if m.peek(sid).status not in ("queued", "running"):
+            break
+        time.sleep(0.01)
+    row = _row(db, sid)
+    assert row.status == "completed" and row.result is not None, "status was published before the save"
