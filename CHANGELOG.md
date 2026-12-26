@@ -32,6 +32,26 @@ A Website Quality Intelligence Platform built on the unchanged scanner. It's **o
 - **Dashboard:** average health, availability, open, new and resolved issues, monitoring, trend, recent scans and alerts.
 - **CI:** PostgreSQL 16 service for the test and browser jobs. Database tests are required in CI and skipped locally without `WEBCHECK_TEST_DATABASE_URL`.
 
+### Production-readiness review
+These issues were each confirmed by a failing test first; every fix is a separate commit.
+- **Website limit:** the 50-website limit could be exceeded by concurrent requests (30 parallel adds stored 10 for a limit of 5). The count and insert now run in one transaction, serialised per user.
+- **Sign-in limits:** they were per process. They're now shared through PostgreSQL (`rate_limits`, migration `0007`), with no new infrastructure.
+- **Lockout enumeration:** the lockout revealed which addresses have accounts. It now counts failures per address, whether or not an account exists.
+- **Registration limit:** registration is now rate limited (10 per IP per hour).
+- **Open redirect:** an open redirect after sign-in (`next=/\t/evil.example` became `//evil.example`) is fixed.
+- **Session lifetime:** sessions now end 7 days after sign-in instead of sliding forever.
+- **Secret key:** `repr(Settings)` no longer prints the secret key.
+- **Cross-site requests:** state-changing requests marked `Sec-Fetch-Site: cross-site` are refused, in addition to the Origin check.
+- **Forked workers:** they reused the parent's database connection and had no maintenance thread; both are fixed.
+- **Failed saves:** a finished scan whose save failed was lost; the save is now retried.
+- **Deleted websites:** a scan finishing after its website was deleted no longer logs errors.
+- **Statement timeout:** database sessions now have one (60 s).
+- **Production defaults:**
+  - registration closed, with `python -m webcheck create-user` to create accounts
+  - an `__Host-session` cookie
+  - warnings for open registration, anonymous scanning, a remote database without TLS, and forwarded headers without a trusted proxy
+- **Access matrix:** a new test covers every route with an id, called by another user and by an anonymous session.
+
 ### Changed
 - **Finished scans are saved first.** The job manager stores a finished scan before showing it as finished, so "completed" always means "stored". Without persistence nothing changes.
 - **Lock timeout.** Database sessions use `lock_timeout = 10s`, so a lock conflict raises instead of hanging.

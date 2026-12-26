@@ -8,7 +8,7 @@
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%20–%203.14-3776AB?logo=python&logoColor=white">
   <img alt="Flask" src="https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-536%20passing-2ea44f">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-568%20passing-2ea44f">
   <img alt="Browser tests" src="https://img.shields.io/badge/browser%20tests-7%2F7-2ea44f">
   <img alt="Version" src="https://img.shields.io/badge/version-2.0.0a1-3b82f6">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
@@ -150,9 +150,9 @@ All front-end assets are included in the project: Bootstrap 5.3, Bootstrap Icons
 python -m pytest -q
 ```
 
-The suite has 536 tests. It starts its own local test website with deliberate problems, so it needs no internet access.
+The suite has 568 tests. It starts its own local test website with deliberate problems, so it needs no internet access.
 - The 9 browser tests run only when Playwright is installed.
-- The 138 database tests run only when a PostgreSQL test database is given. Without one they're skipped, and the rest of the suite still runs (398 tests).
+- The 169 database tests (including the 2 platform browser tests) run only when a PostgreSQL test database is given. Without one they're skipped, and the rest of the suite still runs (399 tests).
 
 To run the database tests, point them at an empty database whose name ends in `_test`. The suite rebuilds that database's schema and empties its tables, and refuses any database with another name:
 
@@ -216,11 +216,33 @@ python app.py
 
 The app refuses to start if the database is unreachable, or if its schema isn't at the latest migration, and says how to fix it. `python -m webcheck current` shows the schema version.
 
+Registration is **closed by default in production**. Create accounts from the server instead. The password is read from `WEBCHECK_NEW_USER_PASSWORD` or asked for without echo, and is never passed on the command line:
+
+```bash
+python -m webcheck create-user maryam@saha.example
+```
+
+### Deploying to production
+
+- **HTTPS:** serve WebCheck over HTTPS. In production the session cookie is `__Host-session`: Secure, HttpOnly, SameSite=Lax, valid only for this host. A session ends 7 days after sign-in, however much it's used.
+- **Reverse proxy:** behind one, set `WEBCHECK_TRUST_PROXY` to the number of proxies, and make sure WebCheck can't be reached directly. Otherwise every user shares the proxy's address for rate limits; WebCheck logs a warning when it sees forwarded headers without a trusted proxy.
+- **Internal deployments:** set `WEBCHECK_REQUIRE_LOGIN=1` so the scanner isn't available to visitors who aren't signed in.
+- **Remote database:** use `?sslmode=require` (or `verify-full`) in `WEBCHECK_DATABASE_URL`. Production start-up warns about this, about open registration and about anonymous scanning.
+- **Several processes:** gunicorn with several workers, `--preload` included, is supported:
+  - sign-in limits, monitoring and alerts are coordinated through the database
+  - each worker opens its own database connections and starts its own maintenance thread
+  - each process runs up to 3 scans at a time
+
+  Example: `gunicorn -w 2 --threads 8 -b 0.0.0.0:8000 app:app`.
+
 ### What it adds
 
 - **Accounts.** Register, sign in and sign out.
   - Passwords are stored only as Werkzeug scrypt hashes and need at least 10 characters; common passwords are refused.
-  - An account locks for 15 minutes after 10 wrong passwords, and sign-in attempts per IP address are limited.
+  - Rate limits are stored in PostgreSQL, so they hold across every process:
+    - each e-mail address is locked for 15 minutes after 10 failed sign-ins
+    - each IP address may try 30 sign-ins per 10 minutes and 10 sign-ups per hour
+  - The lockout counts failures per address whether or not an account exists, so it doesn't reveal which addresses have accounts. Counters store HMAC keys, never raw IP or e-mail addresses.
   - Every form carries a CSRF token.
   - "Sign out everywhere" ends all of a user's sessions.
   - Anonymous scans made in a browser just before signing in move into the account.
@@ -257,19 +279,23 @@ The app refuses to start if the database is unreachable, or if its schema isn't 
 | `notifications` | In-app alerts; `dedupe_key` is unique per user |
 | `alerted_issues` | When each issue of a website was last alerted (no repeats within 7 days) |
 
-The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0006`. Each can be downgraded, and a test checks that the models and migrations match.
+| `rate_limits` | Shared rate-limit counters (sliding window); keys are HMACs |
+
+The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0007`. Each can be downgraded, and a test checks that the models and migrations match.
 
 ### Reliability
 
 - **Saved before shown as finished.** A finished scan is saved before it's shown as finished, so a scan that reads "completed" is already stored. A database error when a scan starts refuses the start with HTTP 503 and leaves nothing behind. An error while saving, scoring or alerting is logged and never breaks the scan itself.
 - **Crashes and restarts.** The process running a scan keeps a heartbeat. Scans whose heartbeat stops, after a crash or restart, are marked failed after 5 minutes, which also works safely with several processes.
-- **Lock timeout.** Database sessions use `lock_timeout = 10s`, so a lock conflict raises an error instead of hanging.
+- **Timeouts.** Database sessions use `lock_timeout = 10s` and `statement_timeout = 60s`, so a lock conflict or a runaway query raises an error instead of hanging.
+- **Failed saves are retried.** If the database is briefly unreachable when a scan finishes, the result is kept in memory and the save is retried every minute. Meanwhile the scan isn't mistaken for a crashed one.
+- **Forked workers.** Workers created by fork (`gunicorn --preload`) never reuse their parent's database connections.
 
 ---
 
 ## Testing and verification
 
-### Automated tests: 536 tests, all passing
+### Automated tests: 568 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -281,13 +307,13 @@ Version 2.0.0a1 was installed from a clean copy (new virtual environment and `pi
 
 | Python | Result |
 |---|---|
-| 3.10 | 527 passed, 2 skipped |
-| 3.11 | 527 passed, 2 skipped |
-| 3.12 | 527 passed, 2 skipped |
-| 3.13 | 527 passed, 2 skipped |
-| 3.14 | 527 passed, 2 skipped |
+| 3.10 | 559 passed, 2 skipped |
+| 3.11 | 559 passed, 2 skipped |
+| 3.12 | 559 passed, 2 skipped |
+| 3.13 | 559 passed, 2 skipped |
+| 3.14 | 559 passed, 2 skipped |
 
-The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **536 passed**.
+The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **568 passed**.
 
 ### Browser tests: 9/9 passed
 
@@ -502,7 +528,7 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_DEV_ALLOW_HOSTS` | empty | **For testing only.** A comma-separated list of hosts, such as `127.0.0.1`, that may bypass the private-address block. **Refused in production.** |
 | `FLASK_DEBUG` | off | Set `1` for the Flask debugger (development only). **Refused in production.** |
 | `WEBCHECK_DATABASE_URL` | empty | PostgreSQL URL (`postgresql://user:password@host:5432/db`). Turns on the quality platform: accounts, websites, history, monitoring and alerts. It's never printed or logged. |
-| `WEBCHECK_REGISTRATION` | `open` | `closed` hides the sign-up page; accounts must then already exist. |
+| `WEBCHECK_REGISTRATION` | `open`; **`closed` in production** | `closed` hides the sign-up page; create accounts with `python -m webcheck create-user`. |
 | `WEBCHECK_REQUIRE_LOGIN` | off | `1` requires signing in for the scanner and its API too: no anonymous scanning. Needs `WEBCHECK_DATABASE_URL`. |
 
 ### Logging
@@ -600,7 +626,8 @@ alembic.ini, migrations/   Database migrations (Alembic): 0001 scans … 0006 no
 webcheck/                  Quality platform (active only with WEBCHECK_DATABASE_URL)
   db.py, models.py         SQLAlchemy engine/sessions and the schema
   store.py                 Persists scans and findings (JobManager listener), fingerprints, recovery
-  maintenance.py           Per-process thread: heartbeats, stale-scan recovery, scheduler
+  maintenance.py           Per-process thread: heartbeats, save retries, stale-scan recovery, scheduler
+  ratelimit.py             Rate limits shared by all processes (PostgreSQL, sliding window)
   auth.py                  Accounts, sign-in, sessions, CSRF tokens, login_required
   websites.py              Website management; web_websites.py: pages and API
   scheduler.py             Daily/weekly monitoring
@@ -646,15 +673,15 @@ result = run_scan(prepare_url("example.com"), ScanOptions.from_dict({"max_pages"
 
 ## Verification details
 
-**Automated tests: 536 tests, all passing** (version 2.0.0a1). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
+**Automated tests: 568 tests, all passing** (version 2.0.0a1, after the production-readiness review). Each run used a fresh copy of the project, a new virtual environment and `pip install -r requirements.txt`:
 
 | Python | Result |
 |---|---|
-| 3.10.20 | 527 passed, 2 skipped (browser tests: Playwright not installed) |
-| 3.11.18 | 527 passed, 2 skipped |
-| 3.12.3 | 527 passed, 2 skipped |
-| 3.13.18 | 527 passed, 2 skipped |
-| 3.14.6 | 527 passed, 2 skipped |
+| 3.10.20 | 559 passed, 2 skipped (browser tests: Playwright not installed) |
+| 3.11.18 | 559 passed, 2 skipped |
+| 3.12.3 | 559 passed, 2 skipped |
+| 3.13.18 | 559 passed, 2 skipped |
+| 3.14.6 | 559 passed, 2 skipped |
 
 These runs used PostgreSQL 16 with the database tests required. The 9 browser tests passed locally with Playwright 1.63 and Chromium, and they run in CI on every push. Version 1.0.0 was also tested on the Python 3.15 beta; 2.0.0a1 wasn't.
 
@@ -707,6 +734,10 @@ The tests use a local fixture website and cover:
 - `srcset` / `<picture>` sources, CSS background images and `<link>` assets aren't checked.
 - Security headers are checked on the start page only.
 - Without `WEBCHECK_DATABASE_URL`, scans live in memory: they're lost on restart and need a single process. With the database they're stored. Scans still **run** inside the web process's worker pool, so a scan that was running when that process stopped is marked failed (after 5 minutes) rather than resumed.
+- With several processes, scan **starts** are still limited per process: 20 per IP per 10 minutes and 3 running scans each. Sign-in and sign-up limits are shared.
+- Signing out ends the session in that browser. A copy of the cookie taken earlier stays valid until it expires, at most 7 days after sign-in; "sign out everywhere" ends every copy at once.
+- On a shared computer, anonymous scans made in the browser just before someone signs in move into that person's account.
+- Registration says when an e-mail address is already taken. It's rate limited, and closed by default in production.
 - Cancelling a scan works from the process that is running it. With several web processes behind a load balancer, a cancel request that reaches another process answers "not running".
 - Alerts are in-app only. E-mail or chat delivery needs an SMTP server or webhook to be chosen first.
 - Scanned data is kept until the website or account is deleted; there's no automatic retention clean-up yet.
