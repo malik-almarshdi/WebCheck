@@ -16,6 +16,7 @@ No change for users and no breaking API change. (One addition: the API can now a
   - When the server is full, `POST /api/scan` returns **503** with `Retry-After: 30`; the busy error subclasses the existing limit error, and per-session and per-IP limits still return 429.
   - A busy rejection doesn't use up rate-limit quota.
   - Cancelling a waiting scan removes it from the pending queue at once. The queue is a FIFO list guarded by the manager lock instead of `queue.Queue`, so cancelled scans can't pile up in it: before, 200 cancel cycles left 200 objects in a 2-place queue. Order is kept, and cancelling while a worker picks the job up is safe.
+  - The worker pool never exceeds its size. Before, a scan started while the pool was shutting down created a second pool next to the old one: 2 scans ran at once with a pool of 1, and 11 worker threads were seen for a pool of 2. Workers now leave the pool only when they decide to exit, under the manager lock. A replacement waits until the exiting thread has ended, and a start during shutdown cancels the shutdown.
 - **W16: truncated labels.** Stat-card labels such as "Pages scanned" were cut off at desktop widths. They now wrap, and the cards keep equal heights.
 
 ### Added

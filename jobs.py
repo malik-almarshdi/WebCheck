@@ -133,7 +133,9 @@ class JobManager:
         self._pending: "deque[ScanJob]" = deque()      # waiting jobs, FIFO; guarded by self._lock
         self._work = threading.Condition(self._lock)     # signalled when a job is added or on shutdown
         self._stopping = False
-        self._workers: list[threading.Thread] = []
+        self._workers: list[threading.Thread] = []      # workers that may still take a job; guarded by self._lock
+        self._exiting: list[threading.Thread] = []      # left the pool, may still be unwinding; guarded by self._lock
+        self._next_worker = 1
 
     # -- rate limiting -----------------------------------------------------------
     def _check_rate_limit_locked(self, client_id: str, now: float) -> None:
@@ -195,22 +197,42 @@ class JobManager:
             return sum(1 for t in self._workers if t.is_alive())
 
     def _ensure_workers_locked(self) -> None:
-        """Start the fixed worker pool on first use (and replace any worker that died)."""
-        self._workers = [t for t in self._workers if t.is_alive()]
-        self._stopping = False                   # cancels an earlier shutdown(); surviving workers carry on
+        """Start the fixed worker pool on first use, and top it up to max_workers.
+
+        ``self._workers`` holds every worker that may still take a job: a worker is
+        removed only by itself, under this lock, in the same step as deciding to
+        exit (see _worker_loop). Workers still finishing a scan during shutdown()
+        stay listed, so they are counted here and the pool can never exceed
+        max_workers. A start() during shutdown() cancels the shutdown: the
+        existing workers carry on and only missing ones are started.
+        """
+        self._workers = [t for t in self._workers if t.is_alive()]   # only drops a thread killed abnormally
+        self._stopping = False
+        if len(self._workers) < self.max_workers:
+            # A worker that has left the pool no longer needs this lock, so it can be joined here
+            # (it only has to return). This keeps live worker threads <= max_workers at all times.
+            for t in self._exiting:
+                t.join()
+            self._exiting.clear()
         while len(self._workers) < self.max_workers:
-            t = threading.Thread(target=self._worker_loop, daemon=True,
-                                 name=f"scan-worker-{len(self._workers) + 1}")
-            t.start()
+            t = threading.Thread(target=self._worker_loop, daemon=True, name=f"scan-worker-{self._next_worker}")
+            self._next_worker += 1
             self._workers.append(t)
+            t.start()
 
     def _worker_loop(self) -> None:
+        me = threading.current_thread()
         while True:
             with self._work:
                 while not self._pending and not self._stopping:
                     self._work.wait()
                 if not self._pending:            # stopping and nothing left to run
-                    return
+                    try:
+                        self._workers.remove(me)  # leave the pool in the same locked step as deciding to exit
+                    except ValueError:
+                        pass
+                    self._exiting.append(me)
+                    return                        # nothing below needs the lock again
                 job = self._pending.popleft()    # taken under the lock: cancel() can no longer find it here
             try:
                 self._run(job)
@@ -218,16 +240,20 @@ class JobManager:
                 log.exception("scan worker error", extra={"event": "worker_error", "scan_id": job.id})
 
     def shutdown(self, timeout: float = 5.0) -> None:
-        """Stop the worker threads after the jobs already waiting have run (used by tests)."""
+        """Ask the workers to stop once no job is waiting, and wait up to ``timeout`` for them.
+
+        Used by tests. The workers stay in the pool until they exit; a worker
+        still busy after the timeout simply finishes later. A start() while
+        this waits cancels the shutdown (the pool carries on, never larger
+        than max_workers).
+        """
         with self._work:
-            workers, self._workers = self._workers, []
             self._stopping = True
+            workers = list(self._workers)
             self._work.notify_all()
+        deadline = time.monotonic() + max(0.0, timeout)
         for t in workers:
-            t.join(timeout)
-        with self._lock:
-            # a worker still busy after the timeout stays in the pool, so the pool never exceeds max_workers
-            self._workers = [t for t in workers if t.is_alive()] + self._workers
+            t.join(max(0.0, deadline - time.monotonic()))
 
     # -- lifecycle ------------------------------------------------------------------
     def _prune_locked(self, reserve: int = 0) -> None:
