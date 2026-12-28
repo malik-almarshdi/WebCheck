@@ -7,6 +7,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, jsonify, request
 
 from webcheck.audit import audit_public
+from webcheck.egress import TargetError, target_public
 from webcheck.auth import current_user, login_required
 from webcheck.policy import Forbidden, allows, platform_allows
 from webcheck.projects import ProjectError, project_public
@@ -152,3 +153,77 @@ def api_admin_audit():
     limit, before = _page_args()
     events = _audit().list(limit=limit, before_id=before)
     return jsonify({"ok": True, "events": [audit_public(e) for e in events]})
+
+
+# ---- internal targets (F-05) ------------------------------------------------------------------
+def _targets():
+    return current_app.extensions["webcheck_targets"]
+
+
+@bp.get("/api/projects/<project_id>/targets")
+@login_required
+def api_targets(project_id):
+    try:
+        rows = _targets().for_project(current_user().id, project_id)
+    except LookupError:
+        return _err("Project not found.", 404)
+    return jsonify({"ok": True, "targets": [target_public(t) for t in rows]})
+
+
+@bp.post("/api/projects/<project_id>/targets")
+@login_required
+def api_request_target(project_id):
+    data = _json()
+    if data is None:
+        return _err("Send a JSON body with 'hostname', 'networks', 'ports', 'reason' and 'days'.", 400)
+    try:
+        t = _targets().request(current_user().id, project_id, data.get("hostname"), data.get("networks"),
+                               data.get("ports"), data.get("reason"), data.get("days"))
+    except LookupError:
+        return _err("Project not found.", 404)
+    except TargetError as exc:
+        return _err(str(exc), 400)
+    return jsonify({"ok": True, "target": target_public(t)}), 201
+
+
+@bp.get("/api/admin/targets")
+@login_required
+def api_admin_targets():
+    status = request.args.get("status") or None
+    rows = _targets().list_all(current_user(), status)
+    return jsonify({"ok": True, "targets": [target_public(t) for t in rows]})
+
+
+def _decide(target_id, approve: bool):
+    data = request.get_json(silent=True) or {}
+    try:
+        t = _targets().decide(current_user(), target_id, approve, data.get("note", "") if isinstance(data, dict) else "")
+    except LookupError:
+        return _err("Target not found.", 404)
+    except TargetError as exc:
+        return _err(str(exc), 409)
+    return jsonify({"ok": True, "target": target_public(t)})
+
+
+@bp.post("/api/admin/targets/<target_id>/approve")
+@login_required
+def api_approve_target(target_id):
+    return _decide(target_id, True)
+
+
+@bp.post("/api/admin/targets/<target_id>/reject")
+@login_required
+def api_reject_target(target_id):
+    return _decide(target_id, False)
+
+
+@bp.post("/api/targets/<target_id>/revoke")
+@login_required
+def api_revoke_target(target_id):
+    try:
+        t = _targets().revoke(current_user(), target_id)
+    except LookupError:
+        return _err("Target not found.", 404)
+    except TargetError as exc:
+        return _err(str(exc), 409)
+    return jsonify({"ok": True, "target": target_public(t)})

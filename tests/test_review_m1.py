@@ -188,8 +188,11 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     project = ana.get("/api/projects").get_json()["projects"][0]
     with db.session() as s:
         ana_id = str(s.scalar(text("select id from users where email = 'ana@example.com'")))
+    tid = ana.post(f"/api/projects/{project['id']}/targets", json={
+        "hostname": "staging.secret-path.example", "networks": ["10.20.30.0/26"], "ports": [443],
+        "reason": "Ana private site staging tests", "days": 7}).get_json()["target"]["id"]
     values = {"website_id": wid, "scan_id": sid, "nid": str(nid), "project_id": project["id"],
-              "member_id": ana_id}
+              "member_id": ana_id, "target_id": tid}
     checked = 0
     for rule in app.url_map.iter_rules():
         if rule.endpoint == "static" or not rule.arguments:
@@ -207,7 +210,10 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
                         {"data": {"csrf_token": token(client, page), "name": "x", "url": site}}
                 r = getattr(client, method.lower())(path, **kwargs)
                 body = r.get_data(as_text=True)
-                assert r.status_code in (302, 401, 404, 409), f"{who} {method} {rule.rule}: {r.status_code}"
+                allowed = (302, 401, 404, 409)
+                if rule.rule.startswith("/api/admin/"):        # platform-admin routes: 403 to everyone else
+                    allowed += (403,)
+                assert r.status_code in allowed, f"{who} {method} {rule.rule}: {r.status_code}"
                 assert "Ana private site" not in body and "secret-path" not in body and sid not in body, \
                     f"{who} {method} {rule.rule} leaked data"
                 checked += 1

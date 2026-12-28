@@ -100,6 +100,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         from webcheck.projects import ProjectService
         audit = app.extensions["webcheck_audit"] = AuditLog(db)
         projects = app.extensions["webcheck_projects"] = ProjectService(db, audit)
+        from webcheck.egress import TargetService
+        app.extensions["webcheck_targets"] = TargetService(db, audit)
         from webcheck.auth import AuthService, create_blueprint
         app.extensions["webcheck_auth"] = AuthService(db, settings.secret_key, audit=audit)
         app.register_blueprint(create_blueprint(settings))

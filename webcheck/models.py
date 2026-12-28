@@ -286,3 +286,38 @@ class AuditEvent(Base):
         Index("ix_audit_events_project_at", "project_id", text("at DESC")),
         Index("ix_audit_events_actor_at", "actor_id", text("at DESC")),
     )
+
+
+TARGET_STATUSES = ("pending", "approved", "rejected", "revoked")
+
+
+class InternalTarget(Base):
+    """An internal (non-public) host a project may test, once a platform administrator approves it.
+
+    P0, finding F-05; enforced by webcheck/egress.py. Nothing is approved by default. An approval
+    names the exact host name, the networks its addresses must fall in, the ports, and an expiry.
+    """
+    __tablename__ = "internal_targets"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    hostname: Mapped[str] = mapped_column(String(253))
+    networks: Mapped[list] = mapped_column(JSONB)            # CIDR strings, e.g. ["10.20.30.0/24"]
+    ports: Mapped[list] = mapped_column(JSONB)               # e.g. [443]
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_days: Mapped[int] = mapped_column(SmallInteger)
+
+    __table_args__ = (
+        CheckConstraint(_in("status", TARGET_STATUSES), name="ck_internal_targets_status"),
+        CheckConstraint("status <> 'approved' OR (expires_at IS NOT NULL AND decided_by IS NOT NULL)",
+                        name="ck_internal_targets_approval"),
+        Index("ix_internal_targets_project_host", "project_id", "hostname"),
+        Index("ix_internal_targets_status", "status"),
+    )
