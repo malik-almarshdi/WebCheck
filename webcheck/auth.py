@@ -2,8 +2,11 @@
 
 Security decisions:
 
-* Passwords: Werkzeug's scrypt hash (salted, memory-hard); never logged or
-  stored in clear. Policy: 10–128 characters, not the e-mail address, not one
+* Passwords: Werkzeug's scrypt hash (salted, memory-hard), never logged or
+  stored in clear. Parameters N=2^15, r=8, p=3 (P0, F-07): one of the OWASP
+  Password Storage Cheat Sheet's equivalent scrypt settings, with the same
+  32 MiB per hash as before and three times the work. Older hashes are
+  upgraded at the next successful sign-in. Policy: 10–128 characters, not the e-mail address, not one
   of the most common passwords.
 * Sessions (P0, F-06): kept on the server (webcheck/sessions.py). The signed,
   HttpOnly, SameSite=Lax cookie (Secure and ``__Host-`` prefixed in
@@ -58,7 +61,16 @@ COMMON_PASSWORDS = frozenset({
     "qwerty1234", "1q2w3e4r5t", "iloveyou12", "letmein123", "welcome123", "admin12345", "abc1234567",
     "passw0rd12", "changeme12", "0987654321", "1111111111", "aaaaaaaaaa", "password!1",
 })
-_DUMMY_HASH = generate_password_hash("not-a-real-password-" + secrets.token_hex(8))
+PASSWORD_METHOD = "scrypt:32768:8:3"        # OWASP-equivalent to N=2^17,r=8,p=1 at a quarter of the memory
+_DUMMY_HASH = generate_password_hash("not-a-real-password-" + secrets.token_hex(8), method=PASSWORD_METHOD)
+
+
+def hash_password(password: str) -> str:
+    return generate_password_hash(password, method=PASSWORD_METHOD)
+
+
+def needs_rehash(stored: str) -> bool:
+    return not (stored or "").startswith(PASSWORD_METHOD + "$")
 GENERIC_LOGIN_ERROR = "Incorrect e-mail address or password."
 
 
@@ -113,7 +125,7 @@ class AuthService:
             raise AuthError("Too many sign-up attempts. Please try again later.", 429)
         email = validate_email(email)
         validate_password(password, email)
-        user = User(email=email, password_hash=generate_password_hash(password))
+        user = User(email=email, password_hash=hash_password(password))
         from webcheck.projects import ProjectService
         try:
             with self.db.session() as s:
@@ -162,9 +174,12 @@ class AuthService:
                             details={"reason": "password" if not password_ok else "inactive"}, client=client)
             raise AuthError(GENERIC_LOGIN_ERROR, 401)
         self.failures.reset(email)
+        values = {"failed_logins": 0, "locked_until": None, "last_login_at": _now()}
+        if needs_rehash(user.password_hash):                 # upgrade older, cheaper hashes (F-07)
+            values["password_hash"] = hash_password(password)
+            log.info("password hash upgraded", extra={"event": "password_rehashed", "user_id": str(user.id)})
         with self.db.session() as s:
-            s.execute(update(User).where(User.id == user.id).values(
-                failed_logins=0, locked_until=None, last_login_at=_now()))
+            s.execute(update(User).where(User.id == user.id).values(**values))
         log.info("signed in", extra={"event": "login", "user_id": str(user.id), "client": client})
         self._audit_now(actor_id=user.id, actor_email=user.email, action="auth.login", client=client)
         return user

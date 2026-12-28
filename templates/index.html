@@ -91,7 +91,7 @@
         <li data-stage="analysis"><span class="dot"></span>Analysis</li>
       </ol>
       <div class="progress app-progress my-3" role="progressbar" aria-label="Scan progress" aria-valuemin="0" aria-valuemax="100">
-        <div id="progressBar" class="progress-bar" style="width:0%"></div>
+        <div id="progressBar" class="progress-bar w-start"></div>
       </div>
       <div class="d-flex flex-column flex-md-row justify-content-between gap-2 small">
         <span id="progressMsg" class="text-secondary progress-msg">Starting…</span>
@@ -219,7 +219,7 @@
         <div class="table-responsive findings-table-wrap">
           <table class="table app-table align-middle mb-0">
             <thead>
-              <tr><th style="width:120px">Severity</th><th>Issue</th><th>Affected URL</th><th class="d-none d-md-table-cell" style="width:130px">Category</th><th style="width:36px"></th></tr>
+              <tr><th class="col-w-120">Severity</th><th>Issue</th><th>Affected URL</th><th class="d-none d-md-table-cell col-w-130">Category</th><th class="col-w-36"></th></tr>
             </thead>
             <tbody id="findingsBody"></tbody>
           </table>
@@ -232,7 +232,7 @@
         <div class="section-label">Pages scanned</div>
         <div class="table-responsive">
           <table class="table app-table align-middle mb-0">
-            <thead><tr><th>URL</th><th style="width:90px">Status</th><th style="width:110px">Time</th><th class="d-none d-lg-table-cell">Title</th><th class="d-none d-md-table-cell text-end" style="width:90px">Links</th><th class="d-none d-md-table-cell text-end" style="width:90px">Images</th></tr></thead>
+            <thead><tr><th>URL</th><th class="col-w-90">Status</th><th class="col-w-110">Time</th><th class="d-none d-lg-table-cell">Title</th><th class="d-none d-md-table-cell text-end col-w-90">Links</th><th class="d-none d-md-table-cell text-end col-w-90">Images</th></tr></thead>
             <tbody id="pagesBody"></tbody>
           </table>
           <div id="pagesEmpty" class="table-empty d-none"><i class="bi bi-file-earmark-x"></i> No pages could be analysed.</div>

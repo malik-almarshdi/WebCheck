@@ -45,7 +45,7 @@ class Settings:
     dev_allow_hosts: tuple = ()
     database_url: str | None = field(default=None, repr=False)   # contains a password: never printed
     registration_open: bool = True     # WEBCHECK_REGISTRATION=open|closed; closed by default in production
-    require_login: bool = False        # WEBCHECK_REQUIRE_LOGIN=1: no anonymous scanning
+    require_login: bool = False        # WEBCHECK_REQUIRE_LOGIN; on by default in production with a database
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -145,7 +145,7 @@ def load_settings(environ=None) -> Settings:
                           "allowed in production.")
     if dev_hosts:
         warnings.append(f"WEBCHECK_DEV_ALLOW_HOSTS is set ({', '.join(dev_hosts)}): SSRF protection is bypassed "
-                        "for these hosts. Use only for local testing.")
+                        "for these hosts (loopback addresses only). Use only for local testing.")
 
     secure_cookies = _flag(environ, "WEBCHECK_SECURE_COOKIES", default=production)
     if production and not secure_cookies:
@@ -175,7 +175,8 @@ def load_settings(environ=None) -> Settings:
     registration = (environ.get("WEBCHECK_REGISTRATION") or ("closed" if production else "open")).strip().lower()
     if registration not in ("open", "closed"):
         raise ConfigError(f"WEBCHECK_REGISTRATION must be 'open' or 'closed', not {registration!r}.")
-    require_login = _flag(environ, "WEBCHECK_REQUIRE_LOGIN", default=False)
+    # P0 (F-12): an internal platform needs sign-in for everything; production with accounts requires it
+    require_login = _flag(environ, "WEBCHECK_REQUIRE_LOGIN", default=bool(production and database_url))
     if require_login and not database_url:
         raise ConfigError("WEBCHECK_REQUIRE_LOGIN=1 needs accounts, which need WEBCHECK_DATABASE_URL.")
     if production and database_url:                   # valid but worth a second look in production
@@ -183,8 +184,8 @@ def load_settings(environ=None) -> Settings:
             warnings.append("WEBCHECK_REGISTRATION=open in production: anyone who can reach WebCheck can "
                             "create an account. Create accounts with 'python -m webcheck create-user' instead.")
         if not require_login:
-            warnings.append("WEBCHECK_REQUIRE_LOGIN is off: visitors who are not signed in can still use the "
-                            "scanner. Set WEBCHECK_REQUIRE_LOGIN=1 for an internal-only deployment.")
+            warnings.append("WEBCHECK_REQUIRE_LOGIN=0: visitors who are not signed in can use the scanner. "
+                            "Remove it (sign-in is required by default in production) for an internal deployment.")
         if _db_needs_tls(database_url):
             warnings.append("The database is not on this machine and WEBCHECK_DATABASE_URL has no sslmode: "
                             "add ?sslmode=require (or verify-full) so the connection is encrypted.")

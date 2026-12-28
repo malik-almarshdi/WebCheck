@@ -55,10 +55,25 @@ def _dev_allowed_hosts() -> set[str]:
     """Hosts explicitly allowed for local development/testing only.
 
     Set ``WEBCHECK_DEV_ALLOW_HOSTS=127.0.0.1`` to let the test-suite scan a local
-    fixture site. Never set this in production.
+    fixture site. Never set this in production: config.py refuses it there, and it
+    is ignored here whenever ``WEBCHECK_ENV=production`` (defence in depth). Even
+    when set, a listed host may only reach **loopback** addresses (P0, F-16): the
+    switch can never open private networks or cloud metadata.
     """
+    if os.environ.get("WEBCHECK_ENV", "").strip().lower() == "production":
+        return set()
     raw = os.environ.get("WEBCHECK_DEV_ALLOW_HOSTS", "")
     return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
+def _is_loopback(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
 
 
 # RFC 6052 well-known NAT64 prefix: the IPv4 destination is the last 32 bits.
@@ -124,7 +139,9 @@ class BlockedDestinationError(UnsafeURLError):
 
 def destination_allowed(host: str, ip_str: str) -> bool:
     host = (host or "").lower().rstrip(".").strip("[]")
-    return host in _dev_allowed_hosts() or is_public_ip(ip_str)
+    if is_public_ip(ip_str):
+        return True
+    return host in _dev_allowed_hosts() and _is_loopback(ip_str)       # bypass: loopback only (F-16)
 
 
 def resolve_public_addresses(host: str, port: int) -> list[str]:
@@ -222,6 +239,9 @@ def validate_url(url: str, resolve: bool = True) -> SafeURL:
             except (socket.gaierror, UnicodeError) as exc:
                 raise UnsafeURLError(f"Could not resolve host '{host}'.") from exc
             addresses = tuple(dict.fromkeys(i[4][0] for i in infos))
+            if not all(destination_allowed(host, a) for a in addresses):
+                raise UnsafeURLError("The development bypass only reaches loopback addresses; "
+                                     "this host resolves to a private or internal network address.")
         else:
             try:
                 addresses = tuple(resolve_public_addresses(host, port))
