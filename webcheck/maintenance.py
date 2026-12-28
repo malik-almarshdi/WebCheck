@@ -1,8 +1,8 @@
 """Background maintenance thread (one per process): heartbeats and stale-scan recovery.
 
 Each tick:
-1. refresh the heartbeat of every scan this process is holding (waiting, running, or
-   finished but not yet saved)
+1. refresh the heartbeat (lease) of every scan this process is holding (waiting, running,
+   or finished but not yet saved); cancel those another process recovered or asked to cancel
 2. retry saving finished scans whose save failed (e.g. the database was briefly down)
 3. mark scans whose heartbeat stopped (another process crashed, or this one restarted) as failed
 4. run any extra tasks registered later (scheduler, rate-limit clean-up)
@@ -40,7 +40,7 @@ class Maintenance:
         self.tasks.append((name, fn))
 
     def tick(self) -> None:
-        steps = [("heartbeat", lambda: self.store.touch(self.jobs.active_ids() + self.store.unsaved_ids())),
+        steps = [("heartbeat", self._heartbeat),
                  ("retry_saves", self.store.retry_unsaved),
                  ("recover_stale", self.store.recover_stale), *self.tasks]
         for name, fn in steps:
@@ -48,6 +48,19 @@ class Maintenance:
                 fn()
             except Exception:
                 log.exception("maintenance step failed", extra={"event": "maintenance_error", "step": name})
+
+    def _heartbeat(self) -> None:
+        """Refresh our leases; stop scans that another process recovered or that someone asked to cancel."""
+        result = self.store.touch(self.jobs.active_ids() + self.store.unsaved_ids()) or {}
+        for scan_id in result.get("lost", []):
+            job = self.jobs.peek(scan_id)
+            if job is not None:
+                self.store._lease_lost(job)
+                self.jobs.cancel(scan_id, job.owner)
+        for scan_id in result.get("cancel", []):
+            job = self.jobs.peek(scan_id)
+            if job is not None:
+                self.jobs.cancel(scan_id, job.owner)
 
     def start(self) -> None:
         with self._start_lock:

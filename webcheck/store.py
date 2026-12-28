@@ -14,13 +14,28 @@ minute, and progress updates touch running scans at most every HEARTBEAT_SECONDS
 heartbeat is older than STALE_AFTER_SECONDS as failed, so a restart or a
 killed process never leaves scans "running" forever. Because it goes by the
 heartbeat, it is safe with several processes.
+
+Leases (P0, F-19): every row names the process holding it (``lease_owner``).
+Start, heartbeat and save only touch the row while it still names this
+process. If a process stalls past STALE_AFTER_SECONDS, recovery fails its
+scans and clears the lease; when the stalled process wakes, its next
+heartbeat finds the lease gone, cancels the scan locally and never
+overwrites the recovered row. A second scan of the website may run in the
+meantime, but the first stops at its next heartbeat (at most
+HEARTBEAT_SECONDS of scanning after it wakes).
+
+Cancel from any process (P0, F-09 groundwork): ``request_cancel`` sets
+``cancel_requested_at``; the holding process sees it on its next heartbeat.
 """
 from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import socket
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, urlunsplit
 
@@ -114,10 +129,23 @@ class ScanStore:
 
     def __init__(self, db: Database):
         self.db = db
+        self._worker = (None, None)                  # (pid, id): a new id after fork
         self._beats: dict[str, float] = {}
         self._beats_lock = threading.Lock()
         self._unsaved: "dict[str, object]" = {}      # finished jobs whose save failed; retried by maintenance
         self._unsaved_lock = threading.Lock()
+
+    @property
+    def worker_id(self) -> str:
+        """Identity of this process for scan leases; changes after fork()."""
+        pid, wid = self._worker
+        if pid != os.getpid():
+            wid = f"{socket.gethostname()[:30]}:{os.getpid()}:{uuid.uuid4().hex[:12]}"
+            self._worker = (os.getpid(), wid)
+        return wid
+
+    def _held(self):
+        return Scan.lease_owner == self.worker_id
 
     # -- listener hooks (called by jobs.JobManager) ----------------------------------------
     def job_queued(self, job) -> None:
@@ -136,14 +164,15 @@ class ScanStore:
                 id=job.id, user_id=job.meta.get("user_id"), website_id=job.meta.get("website_id"),
                 owner_session=job.meta.get("owner_session", job.owner),
                 trigger=job.meta.get("trigger", "manual"), url=job.url, status="queued",
-                options=dict(job.options.__dict__), progress=dict(job.progress), heartbeat_at=_now()))
+                options=dict(job.options.__dict__), progress=dict(job.progress), heartbeat_at=_now(),
+                lease_owner=self.worker_id))
 
     def job_started(self, job) -> None:
         now = _now()
         with self._beats_lock:
             self._beats[job.id] = time.monotonic()
         with self.db.session() as s:
-            s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "queued").values(
+            s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "queued", self._held()).values(
                 status="running", started_at=_ts(job.started) or now, heartbeat_at=now,
                 progress=dict(job.progress)))
 
@@ -157,8 +186,22 @@ class ScanStore:
         with job.lock:
             progress = dict(job.progress)
         with self.db.session() as s:
-            s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "running").values(
-                heartbeat_at=_now(), progress=progress))
+            row = s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "running", self._held())
+                            .values(heartbeat_at=_now(), progress=progress)
+                            .returning(Scan.cancel_requested_at)).first()
+        if row is None:
+            self._lease_lost(job)
+        elif row[0] is not None and not job.cancel_event.is_set():
+            log.info("scan cancel requested from another process",
+                     extra={"event": "scan_cancel_requested", "scan_id": job.id})
+            job.cancel_event.set()
+
+    def _lease_lost(self, job) -> None:
+        """Another process recovered this scan (we stalled): stop it, and never save over its row."""
+        if not job.cancel_event.is_set():
+            log.warning("scan lease lost; stopping the scan", extra={"event": "scan_lease_lost", "scan_id": job.id})
+        job.meta["lease_lost"] = True
+        job.cancel_event.set()
 
     def job_finished(self, job) -> None:
         """Save the finished job. If that fails, keep it and let the maintenance thread retry."""
@@ -205,7 +248,7 @@ class ScanStore:
             result, error, progress = job.result, job.error, dict(job.progress)
             finished = _ts(job.finished) or _now()
         values = {"status": status, "error": error, "progress": progress, "finished_at": finished,
-                  "heartbeat_at": None}
+                  "heartbeat_at": None, "lease_owner": None}
         if result is not None:
             summary = result.get("summary") or {}
             score = self._score(job.id, result) if status == "completed" else None
@@ -220,10 +263,10 @@ class ScanStore:
                 pages_scanned=summary.get("pages_scanned"), total_issues=summary.get("total_issues"),
                 severity_counts=summary.get("severity_counts"))
         with self.db.session() as s:
-            res = s.execute(update(Scan).where(Scan.id == job.id).values(**values))
-            if not res.rowcount:                         # its website (and so the scan) was deleted meanwhile
-                log.info("scan no longer exists; not saved", extra={"event": "scan_save_skipped",
-                                                                    "scan_id": job.id})
+            res = s.execute(update(Scan).where(Scan.id == job.id, self._held()).values(**values))
+            if not res.rowcount:      # deleted with its website, or recovered by another process (lease lost)
+                log.info("scan no longer held here; not saved", extra={"event": "scan_save_skipped",
+                                                                       "scan_id": job.id})
                 return
             if result is not None:
                 s.execute(delete(Finding).where(Finding.scan_id == job.id))   # idempotent re-save
@@ -290,13 +333,32 @@ class ScanStore:
             return list(s.scalars(select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.position)))
 
     # -- maintenance --------------------------------------------------------------------------
-    def touch(self, scan_ids: list[str]) -> None:
-        """Refresh the heartbeat of scans this process still holds (waiting or running)."""
+    def touch(self, scan_ids: list[str]) -> dict:
+        """Refresh the heartbeat of scans this process still holds (waiting or running).
+
+        Returns {"lost": ids no longer held here, "cancel": ids someone asked to cancel}.
+        """
+        out = {"lost": [], "cancel": []}
         if not scan_ids:
-            return
+            return out
         with self.db.session() as s:
-            s.execute(update(Scan).where(Scan.id.in_(scan_ids), Scan.status.in_(ACTIVE_SCAN_STATUSES))
-                      .values(heartbeat_at=_now()))
+            rows = s.execute(update(Scan).where(Scan.id.in_(scan_ids), Scan.status.in_(ACTIVE_SCAN_STATUSES),
+                                                self._held())
+                             .values(heartbeat_at=_now()).returning(Scan.id, Scan.cancel_requested_at)).all()
+            held = {r[0] for r in rows}
+            out["cancel"] = [r[0] for r in rows if r[1] is not None]
+            missing = [i for i in scan_ids if i not in held]
+            if missing:              # finished rows are fine; only an active row held by someone else is "lost"
+                out["lost"] = list(s.scalars(select(Scan.id).where(
+                    Scan.id.in_(missing), Scan.status.in_(("failed",)), Scan.error == INTERRUPTED_ERROR)))
+        return out
+
+    def request_cancel(self, scan_id: str) -> bool:
+        """Ask whichever process holds this queued/running scan to cancel it (seen at its next heartbeat)."""
+        with self.db.session() as s:
+            res = s.execute(update(Scan).where(Scan.id == scan_id, Scan.status.in_(ACTIVE_SCAN_STATUSES))
+                            .values(cancel_requested_at=_now()))
+            return bool(res.rowcount)
 
     def recover_stale(self, older_than: float = STALE_AFTER_SECONDS) -> int:
         """Fail queued/running scans whose heartbeat stopped (crash or restart). Returns the count."""
@@ -307,6 +369,7 @@ class ScanStore:
                 .where(Scan.status.in_(ACTIVE_SCAN_STATUSES),
                        (Scan.heartbeat_at < cutoff) | (Scan.heartbeat_at.is_(None)))
                 .values(status="failed", error=INTERRUPTED_ERROR, finished_at=_now(), heartbeat_at=None,
+                        lease_owner=None,
                         progress={"stage": "failed", "percent": 0, "message": "Interrupted"})
                 .returning(Scan.id)))
         if ids:

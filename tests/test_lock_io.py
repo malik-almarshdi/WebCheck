@@ -149,4 +149,5 @@ def test_other_users_scan_list_is_not_blocked_by_a_slow_insert(db, tmp_path, sit
     t.join(20)
     app.extensions["webcheck_jobs"].shutdown(timeout=30)
     app.extensions["webcheck_db"].dispose()
+    print(f"\nGET /api/scans during a 3 s insert: {waited:.3f} s")
     assert waited < 1.0, f"GET /api/scans waited {waited:.2f} s behind another user's insert"

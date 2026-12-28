@@ -159,6 +159,11 @@ class Scan(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # P0 (F-19, F-09): the process holding the scan. Heartbeats, start and save only touch the row while
+    # it still names this process, so a scan recovered by another process is never resumed or overwritten.
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    # set by a cancel request handled in any process; the holding process sees it on its next heartbeat
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     findings: Mapped[list["Finding"]] = relationship(back_populates="scan", cascade="all, delete-orphan",
                                                      passive_deletes=True, order_by="Finding.position")

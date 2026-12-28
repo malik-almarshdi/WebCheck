@@ -355,6 +355,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         if job is not None and can_see(job) and not may_cancel(job):
             from webcheck.policy import Forbidden
             raise Forbidden()
+        if job is None and store is not None and SCAN_ID_RE.fullmatch(scan_id):
+            return cancel_elsewhere(scan_id)
         if job is None or not can_see(job) or not jobs.cancel(scan_id, job.owner):
             return api_error("Scan is not running.", 409)
         if store is not None and user_id() is not None:
@@ -364,6 +366,26 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                 actor_id=user_id(), action="scan.cancel", project_id=site.project_id if site else None,
                 target_type="scan", target_id=scan_id)
         return jsonify({"ok": True})
+
+    def cancel_elsewhere(scan_id: str):
+        """The scan runs in another process: record the request; that process stops it on its next heartbeat."""
+        row = store.get_visible(scan_id, user_id(), owner_id())
+        if row is None or row.status not in ("queued", "running"):
+            return api_error("Scan is not running.", 409)
+        project_id = None
+        if row.website_id is not None:
+            from webcheck.policy import Forbidden, allows
+            found = app.extensions["webcheck_websites"].get_with_role(user_id(), row.website_id)
+            if found is None or not allows(found[1], "scan.cancel"):
+                raise Forbidden()
+            project_id = found[0].project_id
+        if not store.request_cancel(scan_id):
+            return api_error("Scan is not running.", 409)
+        if user_id() is not None:
+            app.extensions["webcheck_audit"].record_now(actor_id=user_id(), action="scan.cancel",
+                                                        project_id=project_id, target_type="scan",
+                                                        target_id=scan_id, details={"cross_process": True})
+        return jsonify({"ok": True, "pending": True}), 202
 
     @app.get("/api/scans")
     def recent_scans():
