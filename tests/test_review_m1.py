@@ -463,10 +463,11 @@ def test_production_cookie_is_host_prefixed_and_locked_down(database_url, tmp_pa
 def test_production_warnings_for_risky_but_valid_settings(database_url):
     from config import load_settings
     remote = "postgresql://u:p@db.internal.example:5432/webcheck_test"
-    w = " ".join(load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote, "WEBCHECK_REGISTRATION": "open"}).warnings)
-    assert "sslmode" in w and "WEBCHECK_REGISTRATION=open" in w and "WEBCHECK_REQUIRE_LOGIN" in w
-    ok = load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote + "?sslmode=require", "WEBCHECK_REQUIRE_LOGIN": "1"})
-    assert ok.warnings == ()
+    w = " ".join(load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote, "WEBCHECK_REGISTRATION": "open",
+                                "WEBCHECK_REQUIRE_LOGIN": "0"}).warnings)
+    assert "sslmode" in w and "WEBCHECK_REGISTRATION=open" in w and "WEBCHECK_REQUIRE_LOGIN=0" in w
+    ok = load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote + "?sslmode=require"})   # P0: sign-in by default
+    assert ok.warnings == () and ok.require_login is True
     assert load_settings(PROD).warnings == ()                                     # v1.1 production unchanged
 
 

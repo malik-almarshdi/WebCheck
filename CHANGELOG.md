@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.0.0a2 – Saha QA Platform, P0 hardening (unreleased, branch `feature/saha-p0-hardening`)
+
+Foundations for an internal QA platform, from the implementation-readiness review. No authenticated browser automation yet. Migrations `0008`–`0012`. Upgrading signs everyone out once (sessions move to the server).
+
+### Security (High findings first)
+- **F-01 Projects and roles.** Websites and scans belong to projects; members are viewers, testers, admins or owners; one deny-by-default permission table (`webcheck/policy.py`). Each account gets a personal project, and existing websites move into it. Platform administrators are granted from the command line only. Alerts go to every member of the project.
+- **F-03 Audit trail.** Append-only `audit_events` (a trigger refuses updates and deletes) for sign-ins, sessions, accounts, projects, members, websites, scans, targets and refused actions; written in the same transaction as the change; secrets scrubbed.
+- **F-05 Internal targets** with a two-person approval (requester ≠ approver), exact host names, narrow private networks, ports and an expiry of at most 90 days. Nothing approved by default.
+- **F-04 Egress policy** (`webcheck/egress.py`): default deny; public addresses under the existing SSRF rules, or approved internal targets only; cloud metadata and loopback/link-local never reachable. The isolated network and egress proxy are not built (decision D-2).
+- **F-06 Server-side sessions.** Sign-out, "sign out everywhere" and deactivation end sessions at once, also for copied cookies; 24-hour idle timeout; session list and revoke API.
+- **F-07** scrypt N=2^15, r=8, p=3 (OWASP-equivalent), upgraded at sign-in.
+- **F-12** sign-in required by default in production with a database.
+- **F-14** CSP without `'unsafe-inline'`; `object-src 'none'`.
+- **F-16** `WEBCHECK_DEV_ALLOW_HOSTS` reaches loopback addresses only, and is ignored when `WEBCHECK_ENV=production`.
+- **F-15** GitHub Actions pinned to commit SHAs; `requirements-lock.txt` with hashes, installed in CI with `--require-hashes`; CycloneDX SBOM.
+
+### Reliability
+- **F-08** the scan INSERT no longer runs under the job manager lock (another user's scan list: 3.02 s → 0.009 s during a 3 s insert).
+- **F-19** scans are leased to their process: a stalled process cannot resume or overwrite a recovered scan.
+- **F-09 groundwork** cancel through any process; design for the separate worker service in `docs/WORKER_ARCHITECTURE.md`.
+- **F-18** migrations take an advisory lock, so concurrent runs take turns.
+
+### Added
+- CLI: `grant-admin`, `revoke-admin`, `deactivate-user`, `activate-user`.
+- JSON API for projects, members, project audit, internal targets, admin review and account sessions.
+- `docs/SECURITY.md` (security model, browser isolation requirements, pending decisions D-1 to D-8).
+
+### Changed
+- `websites` are unique per project (was per user); `MAX_WEBSITES_PER_USER` became `MAX_WEBSITES_PER_PROJECT` (still 50). The duplicate-site message now reads "This website is already in the project."
+- Cookie sessions from before this version are no longer accepted.
+
 ## 2.0.0a1 – M1 Quality Intelligence Platform (unreleased, branch `feature/m1-quality-platform`)
 
 A Website Quality Intelligence Platform built on the unchanged scanner. It's **optional**: without `WEBCHECK_DATABASE_URL`, WebCheck behaves exactly as 1.1.0. The scanning engine, the anonymous scanner page, the existing JSON API responses and the PDF report are unchanged.
