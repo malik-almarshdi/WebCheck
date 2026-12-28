@@ -192,7 +192,8 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
         "hostname": "staging.secret-path.example", "networks": ["10.20.30.0/26"], "ports": [443],
         "reason": "Ana private site staging tests", "days": 7}).get_json()["target"]["id"]
     values = {"website_id": wid, "scan_id": sid, "nid": str(nid), "project_id": project["id"],
-              "member_id": ana_id, "target_id": tid}
+              "member_id": ana_id, "target_id": tid,
+              "session_id": ana.get("/api/account/sessions").get_json()["sessions"][0]["id"]}
     checked = 0
     for rule in app.url_map.iter_rules():
         if rule.endpoint == "static" or not rule.arguments:
@@ -222,6 +223,7 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     w = ana.get(f"/api/websites/{wid}").get_json()["website"]
     assert w["name"] == "Ana private site" and ana.get(f"/api/scan/{sid}").status_code == 200
     assert ana.get("/api/notifications").get_json()["notifications"][0]["read"] is False
+    assert len(ana.get("/api/account/sessions").get_json()["sessions"]) == 1          # nobody ended Ana's session
 
 
 @pytest.mark.parametrize("target", ["/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example",
@@ -241,14 +243,13 @@ def test_percent_encoded_paths_stay_on_this_site(app):
     assert loc.startswith("/") and not loc.startswith("//") and not urlsplit(loc).netloc
 
 
-def test_sessions_have_an_absolute_lifetime(app, monkeypatch):
-    import webcheck.auth as auth_mod
+def test_sessions_have_an_absolute_lifetime(app, db, monkeypatch):
     c = app.test_client()
     register(c)
     assert "Sign out" in c.get("/websites").get_data(as_text=True)
-    with c.session_transaction() as s:
-        assert "auth_t" in s, "sign-in time not recorded"
-        s["auth_t"] -= auth_mod.SESSION_MAX_AGE + 60                    # signed in 7 days ago, used since
+    with db.session() as s:                                            # signed in 7 days ago, used since
+        s.execute(text("update user_sessions set created_at = now() - interval '7 days 1 minute', "
+                       "expires_at = now() - interval '1 minute'"))
     r = c.get("/websites")
     assert r.status_code == 302 and "/login" in r.headers["Location"]
 

@@ -9,6 +9,8 @@ Commands:
     grant-admin EMAIL    make an account a platform administrator (approves internal
                          targets, sees the full audit log). Audited.
     revoke-admin EMAIL   remove platform administrator rights. Audited.
+    deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
+    activate-user EMAIL    allow a deactivated account to sign in again. Audited.
 
 The database URL comes from WEBCHECK_DATABASE_URL and is never printed.
 """
@@ -38,6 +40,8 @@ def main(argv: list[str]) -> int:
         return _create_user(url, argv[1:])
     if cmd in ("grant-admin", "revoke-admin"):
         return _set_admin(url, argv[1:], cmd == "grant-admin")
+    if cmd in ("deactivate-user", "activate-user"):
+        return _set_active(url, argv[1:], cmd == "activate-user")
     print(__doc__, file=sys.stderr)
     return 2
 
@@ -93,6 +97,31 @@ def _set_admin(url: str, args: list[str], value: bool) -> int:
     finally:
         db.dispose()
     print(f"{args[0].strip()} is {'now' if value else 'no longer'} a platform administrator.")
+    return 0
+
+
+def _set_active(url: str, args: list[str], value: bool) -> int:
+    from sqlalchemy import func, select
+
+    from webcheck.audit import AuditLog
+    from webcheck.auth import AuthService
+    from webcheck.db import Database
+    from webcheck.models import User
+    if len(args) != 1:
+        print("Usage: python -m webcheck deactivate-user|activate-user EMAIL", file=sys.stderr)
+        return 2
+    db = Database(url, pool_size=1)
+    try:
+        with db.session() as s:
+            uid = s.scalar(select(User.id).where(func.lower(User.email) == args[0].strip().lower()))
+        if uid is None:
+            print("No account with this e-mail address.", file=sys.stderr)
+            return 2
+        revoked = AuthService(db, audit=AuditLog(db)).set_active(uid, value, client="cli")
+    finally:
+        db.dispose()
+    print(f"{args[0].strip()} is {'active' if value else 'deactivated'}"
+          + ("" if value else f"; {revoked} session(s) ended") + ".")
     return 0
 
 

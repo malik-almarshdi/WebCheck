@@ -321,3 +321,31 @@ class InternalTarget(Base):
         Index("ix_internal_targets_project_host", "project_id", "hostname"),
         Index("ix_internal_targets_status", "status"),
     )
+
+
+class UserSession(Base):
+    """A signed-in browser session, kept on the server (P0, finding F-06; webcheck/sessions.py).
+
+    The cookie holds a random token; only its SHA-256 is stored, so a database leak does not
+    hand out live sessions. Sign-out, "sign out everywhere", deactivation and expiry end a
+    session here, so a copied cookie stops working at once.
+    """
+    __tablename__ = "user_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    token_hash: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str | None] = mapped_column(String(32))
+    client: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(200))
+
+    __table_args__ = (
+        Index("uq_user_sessions_token_hash", "token_hash", unique=True),
+        Index("ix_user_sessions_user_active", "user_id", postgresql_where=text("revoked_at IS NULL")),
+        Index("ix_user_sessions_expires", "expires_at"),
+    )

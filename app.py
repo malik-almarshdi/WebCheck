@@ -134,6 +134,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         maintenance.add_task("scheduler", scheduler.tick)
         from webcheck.ratelimit import purge_old
         maintenance.add_task("purge_rate_limits", lambda: purge_old(store.db))
+        maintenance.add_task("purge_sessions", app.extensions["webcheck_auth"].sessions.purge)
         app.extensions["webcheck_scheduler"] = scheduler
         app.extensions["webcheck_maintenance"] = maintenance
         if start_background:

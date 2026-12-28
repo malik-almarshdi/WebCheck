@@ -210,7 +210,7 @@ def test_sign_in_starts_a_fresh_session(app):
     with c.session_transaction() as s:
         after = dict(s)
     assert after["sid"] != before["sid"] and "csrf" not in after          # old token no longer valid
-    assert after["uid"] and after["auth_v"] == 1
+    assert after["uid"] and len(after["st"]) >= 40                      # server-side session token
 
 
 @pytest.mark.parametrize("target, expected", [
