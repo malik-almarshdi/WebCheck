@@ -308,7 +308,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 686 tests, all passing
+### Automated tests: 688 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -320,18 +320,18 @@ Version 2.0.0a2 was tested on each Python version in a new virtual environment (
 
 | Python | Result |
 |---|---|
-| 3.10 | 677 passed, 2 skipped |
-| 3.11 | 677 passed, 2 skipped |
-| 3.12 | 677 passed, 2 skipped |
-| 3.13 | 686 passed (browser tests included) |
-| 3.14 | 677 passed, 2 skipped |
+| 3.10 | 679 passed, 2 skipped |
+| 3.11 | 679 passed, 2 skipped |
+| 3.12 | 679 passed, 2 skipped |
+| 3.13 | 688 passed (browser tests included) |
+| 3.14 | 679 passed, 2 skipped |
 
-The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **686 passed**.
+The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **688 passed**.
 
 P0 regression tests (each reproduces a confirmed issue or pins a new control):
 `test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),
 `test_sessions_revocation.py` (copied-cookie revocation), `test_lock_io.py` (database I/O under the job lock),
-`test_worker_leases.py` (leases, cross-process cancel), `test_p0_hardening.py` (hashing, defaults, CSP,
+`test_worker_leases.py` (leases, cross-process cancel), `test_route_coverage.py` (audit and role checks generated from the URL map), `test_p0_hardening.py` (hashing, defaults, CSP,
 development bypass, concurrent migrations).
 
 ### Browser tests: 9/9 passed
