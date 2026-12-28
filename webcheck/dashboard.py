@@ -23,6 +23,7 @@ from sqlalchemy import cast, func, select
 from sqlalchemy.types import Date
 
 from webcheck.models import Scan, Website
+from webcheck.policy import scan_visible_to, website_ids_where
 from webcheck.store import scan_public
 
 TREND_DAYS = 30
@@ -37,27 +38,27 @@ class DashboardService:
     def _latest_completed(self, s, user_id) -> dict:
         ranked = (select(Scan.id, func.row_number().over(partition_by=Scan.website_id,
                                                          order_by=Scan.created_at.desc()).label("rn"))
-                  .where(Scan.user_id == user_id, Scan.website_id.is_not(None), Scan.status == "completed")
+                  .where(scan_visible_to(user_id), Scan.website_id.is_not(None), Scan.status == "completed")
                   .subquery())
         rows = s.scalars(select(Scan).join(ranked, Scan.id == ranked.c.id).where(ranked.c.rn == 1))
         return {r.website_id: r for r in rows}
 
     def build(self, user_id) -> dict:
         with self.db.session() as s:
-            sites = list(s.scalars(select(Website).where(Website.user_id == user_id)
+            sites = list(s.scalars(select(Website).where(Website.id.in_(website_ids_where(user_id, "website.view")))
                                    .order_by(func.lower(Website.name))))
             latest = self._latest_completed(s, user_id)
             active = {w for (w,) in s.execute(select(Scan.website_id).where(
-                Scan.user_id == user_id, Scan.status.in_(("queued", "running")), Scan.website_id.is_not(None)))}
+                scan_visible_to(user_id), Scan.status.in_(("queued", "running")), Scan.website_id.is_not(None)))}
             since = datetime.now(timezone.utc) - timedelta(days=TREND_DAYS)
             day = cast(func.timezone("UTC", Scan.created_at), Date)
             trend_rows = s.execute(
                 select(day.label("day"), func.round(func.avg(Scan.health_score)).label("score"),
                        func.count().label("scans"))
-                .where(Scan.user_id == user_id, Scan.website_id.is_not(None), Scan.status == "completed",
+                .where(scan_visible_to(user_id), Scan.website_id.is_not(None), Scan.status == "completed",
                        Scan.health_score.is_not(None), Scan.created_at >= since)
                 .group_by(day).order_by(day)).all()
-            recent = list(s.scalars(select(Scan).where(Scan.user_id == user_id)
+            recent = list(s.scalars(select(Scan).where(scan_visible_to(user_id))
                                     .order_by(Scan.created_at.desc()).limit(10)))
         names = {w.id: w.name for w in sites}
 

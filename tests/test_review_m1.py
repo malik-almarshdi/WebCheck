@@ -36,7 +36,7 @@ def _parallel(n, fn):
 # ---- 1. website limit under concurrency ---------------------------------------------------------
 def test_website_limit_holds_under_concurrent_requests(app, db, site, monkeypatch):
     import webcheck.websites as w
-    monkeypatch.setattr(w, "MAX_WEBSITES_PER_USER", 5)
+    monkeypatch.setattr(w, "MAX_WEBSITES_PER_PROJECT", 5)
     c = app.test_client()
     register(c)
     svc = app.extensions["webcheck_websites"]
@@ -60,7 +60,7 @@ def test_website_limit_holds_under_concurrent_requests(app, db, site, monkeypatc
 
 def test_website_limit_is_per_user_under_concurrency(app, db, site, monkeypatch):
     import webcheck.websites as w
-    monkeypatch.setattr(w, "MAX_WEBSITES_PER_USER", 3)
+    monkeypatch.setattr(w, "MAX_WEBSITES_PER_PROJECT", 3)
     for email in ("a@example.com", "b@example.com"):
         register(app.test_client(), email=email)
     with db.session() as s:
@@ -185,7 +185,11 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     register(bob, email="bob@example.com")
     anon = app.test_client()
     anon.get("/")
-    values = {"website_id": wid, "scan_id": sid, "nid": str(nid)}
+    project = ana.get("/api/projects").get_json()["projects"][0]
+    with db.session() as s:
+        ana_id = str(s.scalar(text("select id from users where email = 'ana@example.com'")))
+    values = {"website_id": wid, "scan_id": sid, "nid": str(nid), "project_id": project["id"],
+              "member_id": ana_id}
     checked = 0
     for rule in app.url_map.iter_rules():
         if rule.endpoint == "static" or not rule.arguments:

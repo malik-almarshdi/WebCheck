@@ -95,9 +95,10 @@ def validate_password(password: str, email: str = "") -> None:
 
 
 class AuthService:
-    def __init__(self, db, secret: str = ""):
+    def __init__(self, db, secret: str = "", audit=None):
         from webcheck.ratelimit import SharedRateLimiter
         self.db = db
+        self.audit = audit                                  # webcheck.audit.AuditLog (optional)
         self.limiter = SharedRateLimiter(db, secret, "login-ip", LOGIN_ATTEMPTS_PER_10_MIN, 600)
         self.failures = SharedRateLimiter(db, secret, "login-fail", MAX_FAILED, LOCK_MINUTES * 60)
         self.registrations = SharedRateLimiter(db, secret, "register-ip", REGISTRATIONS_PER_HOUR, 3600)
@@ -105,25 +106,40 @@ class AuthService:
     def register(self, email: str, password: str, client: str = "unknown") -> User:
         if not self.registrations.hit(client):              # every attempt counts: bounds e-mail probing too
             log.warning("registration rate limited", extra={"event": "register_rate_limited", "client": client})
+            self._audit_now(action="account.register", outcome="denied", details={"reason": "rate_limited"},
+                            client=client)
             raise AuthError("Too many sign-up attempts. Please try again later.", 429)
         email = validate_email(email)
         validate_password(password, email)
         user = User(email=email, password_hash=generate_password_hash(password))
+        from webcheck.projects import ProjectService
         try:
             with self.db.session() as s:
                 s.add(user)
+                s.flush()
+                ProjectService(self.db).ensure_personal(s, user.id)     # every account has a personal project
+                if self.audit is not None:
+                    self.audit.record(s, actor_id=user.id, actor_email=user.email, action="account.register",
+                                      target_type="user", target_id=user.id, client=client,
+                                      details={"via": "cli" if client == "cli" else "web"})
         except IntegrityError:
             raise AuthError("An account with this e-mail address already exists.") from None
         log.info("account created", extra={"event": "user_registered", "user_id": str(user.id)})
         return user
 
+    def _audit_now(self, **kw) -> None:
+        if self.audit is not None:
+            self.audit.record_now(**kw)
+
     def authenticate(self, email: str, password: str, client: str) -> User:
         if not self.limiter.hit(client):
             log.warning("sign-in rate limited", extra={"event": "login_rate_limited", "client": client})
+            self._audit_now(action="auth.login", outcome="denied", details={"reason": "rate_limited"}, client=client)
             raise AuthError("Too many sign-in attempts. Please wait a few minutes and try again.", 429)
         email = normalise_email(email)
         if self.failures.exceeded(email):                   # same answer whether or not the account exists
             log.warning("sign-in to locked address", extra={"event": "login_locked", "client": client})
+            self._audit_now(action="auth.login", outcome="denied", details={"reason": "locked"}, client=client)
             raise AuthError(f"Too many failed sign-ins for this e-mail address. "
                             f"Try again in {LOCK_MINUTES} minutes.", 429)
         with self.db.session() as s:
@@ -132,16 +148,23 @@ class AuthService:
             check_password_hash(_DUMMY_HASH, password or "")           # same cost as a real check
             self.failures.hit(email)
             log.info("sign-in failed", extra={"event": "login_failed", "reason": "unknown", "client": client})
+            # the attempted e-mail is not stored: it may be a mistyped password or a stranger's address
+            self._audit_now(action="auth.login", outcome="failure", details={"reason": "unknown_account"},
+                            client=client)
             raise AuthError(GENERIC_LOGIN_ERROR, 401)
-        if not check_password_hash(user.password_hash, password or "") or not user.is_active:
+        password_ok = check_password_hash(user.password_hash, password or "")
+        if not password_ok or not user.is_active:
             self.failures.hit(email)
             self._record_failure(user.id, client)
+            self._audit_now(actor_id=user.id, actor_email=user.email, action="auth.login", outcome="failure",
+                            details={"reason": "password" if not password_ok else "inactive"}, client=client)
             raise AuthError(GENERIC_LOGIN_ERROR, 401)
         self.failures.reset(email)
         with self.db.session() as s:
             s.execute(update(User).where(User.id == user.id).values(
                 failed_logins=0, locked_until=None, last_login_at=_now()))
         log.info("signed in", extra={"event": "login", "user_id": str(user.id), "client": client})
+        self._audit_now(actor_id=user.id, actor_email=user.email, action="auth.login", client=client)
         return user
 
     def _record_failure(self, user_id, client: str) -> None:

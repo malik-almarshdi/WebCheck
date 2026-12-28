@@ -17,6 +17,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 
 from webcheck.models import Finding, Scan
+from webcheck.policy import scan_visible_to
 
 ISSUE_SEVERITIES = ("critical", "high", "medium", "low")
 LIST_LIMIT = 200
@@ -48,14 +49,14 @@ class HistoryService:
 
     def latest_completed(self, user_id, website_id) -> Scan | None:
         with self.db.session() as s:
-            return s.scalar(select(Scan).where(Scan.website_id == website_id, Scan.user_id == user_id,
+            return s.scalar(select(Scan).where(Scan.website_id == website_id, scan_visible_to(user_id),
                                                Scan.status == "completed")
                             .order_by(Scan.created_at.desc()).limit(1))
 
     def changes(self, user_id, scan_id: str, website_id=None) -> dict | None:
-        """Changes for one of the user's website scans compared with the previous completed one."""
+        """Changes for a website scan the user may see, compared with the previous completed one."""
         with self.db.session() as s:
-            q = select(Scan).where(Scan.id == scan_id, Scan.user_id == user_id)
+            q = select(Scan).where(Scan.id == scan_id, scan_visible_to(user_id))
             if website_id is not None:
                 q = q.where(Scan.website_id == website_id)
             scan = s.scalar(q)
@@ -98,7 +99,7 @@ class HistoryService:
     def trend(self, user_id, website_id, limit: int = 30) -> list[dict]:
         """Completed scans, oldest first: score, issue counts, availability and category scores."""
         with self.db.session() as s:
-            rows = list(s.scalars(select(Scan).where(Scan.website_id == website_id, Scan.user_id == user_id,
+            rows = list(s.scalars(select(Scan).where(Scan.website_id == website_id, scan_visible_to(user_id),
                                                      Scan.status == "completed")
                                   .order_by(Scan.created_at.desc()).limit(limit)))
         out = []

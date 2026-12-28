@@ -1,4 +1,5 @@
-"""Website pages and JSON API (M1.4). Every route requires sign-in and is scoped to the user."""
+"""Website pages and JSON API (M1.4). Every route requires sign-in; access goes by project role
+(webcheck/policy.py). ``Forbidden`` from the services becomes HTTP 403 (app-wide handler)."""
 from __future__ import annotations
 
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
@@ -21,11 +22,15 @@ def _jobs():
     return current_app.extensions["webcheck_jobs"]
 
 
-def _site_or_404(website_id):
-    site = _svc().get(current_user().id, website_id)
-    if site is None:
+def _site_or_404(website_id, action: str = "website.view"):
+    try:
+        return _svc().authorize(current_user().id, website_id, action)
+    except LookupError:
         abort(404)
-    return site
+
+
+def _audit():
+    return current_app.extensions.get("webcheck_audit")
 
 
 def _api_error(message: str, status: int):
@@ -33,9 +38,14 @@ def _api_error(message: str, status: int):
 
 
 def _start(site):
-    """Start a manual scan; returns (job, None) or (None, (message, status, retry_after))."""
+    """Start a manual scan (caller checked scan.start); returns (job, None) or (None, (message, status, retry))."""
     try:
-        return start_website_scan(_jobs(), site, trigger="manual", client=request.remote_addr or "unknown"), None
+        job = start_website_scan(_jobs(), site, trigger="manual", client=request.remote_addr or "unknown",
+                                 actor_id=current_user().id)
+        if _audit() is not None:
+            _audit().record_now(actor_id=current_user().id, action="scan.start", project_id=site.project_id,
+                                target_type="scan", target_id=job.id, details={"website_id": site.id})
+        return job, None
     except ServerBusyError as exc:
         return None, (str(exc), 503, exc.retry_after)
     except JobLimitError as exc:
@@ -64,10 +74,13 @@ def list_page():
 def create_page():
     check_csrf()
     try:
-        site = _svc().create(current_user().id, request.form.get("name"), request.form.get("url"))
+        site = _svc().create(current_user().id, request.form.get("name"), request.form.get("url"),
+                             project_id=request.form.get("project_id") or None)
     except WebsiteError as exc:
         flash(str(exc), "error")
         return redirect(url_for("websites.list_page"))
+    except LookupError:
+        abort(404)
     flash(f"Added {site.name}.", "success")
     return redirect(url_for("websites.detail_page", website_id=site.id))
 
@@ -85,7 +98,7 @@ def detail_page(website_id):
 @login_required
 def edit_page(website_id):
     check_csrf()
-    site = _site_or_404(website_id)
+    site = _site_or_404(website_id, "website.update")
     try:
         _svc().update(current_user().id, site.id, name=request.form.get("name"), url=request.form.get("url"))
         flash("Saved.", "success")
@@ -98,7 +111,7 @@ def edit_page(website_id):
 @login_required
 def monitoring_page(website_id):
     check_csrf()
-    site = _site_or_404(website_id)
+    site = _site_or_404(website_id, "website.monitoring")
     try:
         _svc().set_monitoring(current_user().id, site.id, request.form.get("enabled") == "1",
                               request.form.get("frequency") or None)
@@ -112,7 +125,7 @@ def monitoring_page(website_id):
 @login_required
 def delete_page(website_id):
     check_csrf()
-    site = _site_or_404(website_id)
+    site = _site_or_404(website_id, "website.delete")
     _svc().delete(current_user().id, site.id)
     flash(f"Deleted {site.name} and its scan history.", "success")
     return redirect(url_for("websites.list_page"))
@@ -122,7 +135,7 @@ def delete_page(website_id):
 @login_required
 def scan_page(website_id):
     check_csrf()
-    site = _site_or_404(website_id)
+    site = _site_or_404(website_id, "scan.start")
     job, err = _start(site)
     if err:
         flash(err[0], "error")
@@ -136,7 +149,8 @@ def scan_page(website_id):
 def api_list():
     user = current_user()
     latest = _svc().latest_scans(user.id)
-    return jsonify({"ok": True, "websites": [website_public(s, latest.get(s.id)) for s in _svc().list_for(user.id)]})
+    sites = _svc().list_for(user.id, project_id=request.args.get("project_id") or None)
+    return jsonify({"ok": True, "websites": [website_public(s, latest.get(s.id)) for s in sites]})
 
 
 @bp.post("/api/websites")
@@ -145,10 +159,15 @@ def api_create():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _api_error("Send a JSON body with 'url' and optionally 'name'.", 400)
+    project_id = data.get("project_id")
+    if project_id is not None and not isinstance(project_id, str):
+        return _api_error("'project_id' must be a string.", 400)
     try:
-        site = _svc().create(current_user().id, data.get("name"), data.get("url"))
+        site = _svc().create(current_user().id, data.get("name"), data.get("url"), project_id=project_id)
     except WebsiteError as exc:
         return _api_error(str(exc), 400)
+    except LookupError:
+        return _api_error("Project not found.", 404)
     return jsonify({"ok": True, "website": website_public(site)}), 201
 
 
@@ -172,9 +191,7 @@ def api_update(website_id):
     if monitoring is not None and not isinstance(monitoring, dict):
         return _api_error("'monitoring' must be an object with 'enabled' and optionally 'frequency'.", 400)
     try:
-        site = _svc().get(current_user().id, website_id)
-        if site is None:
-            raise LookupError
+        site = _svc().authorize(current_user().id, website_id, "website.view")
         if "name" in data or "url" in data:
             site = _svc().update(current_user().id, website_id, name=data.get("name"), url=data.get("url"))
         if monitoring is not None:
@@ -190,6 +207,7 @@ def api_update(website_id):
 @bp.delete("/api/websites/<website_id>")
 @login_required
 def api_delete(website_id):
+    _site_or_404(website_id, "website.delete")              # 404 if not visible, 403 if the role is too low
     if not _svc().delete(current_user().id, website_id):
         return _api_error("Website not found.", 404)
     return jsonify({"ok": True})
@@ -198,8 +216,9 @@ def api_delete(website_id):
 @bp.post("/api/websites/<website_id>/scan")
 @login_required
 def api_scan(website_id):
-    site = _svc().get(current_user().id, website_id)
-    if site is None:
+    try:
+        site = _svc().authorize(current_user().id, website_id, "scan.start")
+    except LookupError:
         return _api_error("Website not found.", 404)
     job, err = _start(site)
     if err:

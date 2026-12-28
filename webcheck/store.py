@@ -262,9 +262,11 @@ class ScanStore:
     # -- queries (always owner-scoped) ------------------------------------------------------
     @staticmethod
     def visible_to(user_id, owner_session: str | None):
-        """WHERE clause: a signed-in user sees their scans; an anonymous session sees its own anonymous scans."""
+        """WHERE clause: a signed-in user sees the scans their projects allow (webcheck/policy.py);
+        an anonymous session sees its own anonymous scans."""
         if user_id is not None:
-            return Scan.user_id == user_id
+            from webcheck.policy import scan_visible_to
+            return scan_visible_to(user_id)
         return (Scan.user_id.is_(None)) & (Scan.owner_session == owner_session)
 
     def get_visible(self, scan_id: str, user_id, owner_session: str | None) -> Scan | None:

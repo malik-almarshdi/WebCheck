@@ -80,6 +80,7 @@ def db(database_url):
     database = Database(database_url)
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     with database.engine.begin() as c:
+        c.execute(text("SET LOCAL webcheck.audit_purge = 'on'"))     # audit_events is append-only otherwise
         c.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     yield database
     database.dispose()

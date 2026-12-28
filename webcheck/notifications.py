@@ -14,6 +14,8 @@ scans of a website are considered.
                        returns a month later is alerted again). One alert per
                        scan lists them all.
 
+Every active member of the website's project gets each alert (P0, F-01).
+
 Duplicates are impossible at the database level: each alert's ``dedupe_key``
 (``down:<scan>``, ``up:<scan>``, ``issues:<scan>``) is unique per user, and the
 insert is ``ON CONFLICT DO NOTHING``.
@@ -26,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from webcheck.models import AlertedIssue, Finding, Notification, Scan, Website
+from webcheck.models import AlertedIssue, Finding, Notification, ProjectMember, Scan, User, Website
 
 log = logging.getLogger("webcheck.notifications")
 
@@ -62,7 +64,7 @@ class NotificationService:
     def _evaluate(self, s, scan_id: str) -> int:
         s.flush()
         scan = s.get(Scan, scan_id)
-        if scan is None or scan.website_id is None or scan.user_id is None or scan.status != "completed":
+        if scan is None or scan.website_id is None or scan.status != "completed":
             return 0
         site = s.get(Website, scan.website_id)
         prev = s.scalar(select(Scan).where(Scan.website_id == scan.website_id, Scan.status == "completed",
@@ -122,9 +124,14 @@ class NotificationService:
         return made
 
     def _add(self, s, scan, site, kind, severity, key, title, body, details) -> int:
-        res = s.execute(insert(Notification).values(
-            user_id=scan.user_id, website_id=site.id, scan_id=scan.id, kind=kind, severity=severity,
-            title=title, body=body, details=details, dedupe_key=key)
+        """One notification per active member of the website's project (P0: projects replace owners)."""
+        recipients = list(s.scalars(select(ProjectMember.user_id).join(User, User.id == ProjectMember.user_id)
+                                    .where(ProjectMember.project_id == site.project_id, User.is_active.is_(True))))
+        if not recipients:
+            return 0
+        res = s.execute(insert(Notification).values([dict(
+            user_id=uid, website_id=site.id, scan_id=scan.id, kind=kind, severity=severity,
+            title=title, body=body, details=details, dedupe_key=key) for uid in recipients])
             .on_conflict_do_nothing(index_elements=["user_id", "dedupe_key"]))
         if res.rowcount:
             log.info("notification created", extra={"event": "notification_created", "kind": kind,

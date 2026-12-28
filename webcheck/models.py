@@ -56,19 +56,61 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # P0 (F-01): may approve internal targets and manage accounts; granted only from the command line
+    is_platform_admin: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
     __table_args__ = (
         Index("uq_users_email_lower", func.lower(text("email")), unique=True),
     )
 
 
+PROJECT_ROLES = ("viewer", "tester", "admin", "owner")     # increasing rights; see webcheck/policy.py
+
+
+class Project(Base):
+    """A team's workspace: websites, scans and (later) test targets belong to a project.
+
+    Every user gets one personal project (``personal_owner_id``) so that single-user use works as in M1.
+    """
+    __tablename__ = "projects"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    name: Mapped[str] = mapped_column(String(100))
+    personal_owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("uq_projects_personal_owner", "personal_owner_id", unique=True,
+              postgresql_where=text("personal_owner_id IS NOT NULL")),
+    )
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(_in("role", PROJECT_ROLES), name="ck_project_members_role"),
+        Index("ix_project_members_user", "user_id"),
+    )
+
+
 class Website(Base):
-    """A site a user manages. ``normalized_url`` makes "Example.com/" and "example.com" the same site."""
+    """A site a project manages. ``normalized_url`` makes "Example.com/" and "example.com" the same site.
+
+    ``user_id`` is who added it (kept when they leave: SET NULL); access goes by ``project_id``.
+    """
     __tablename__ = "websites"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
                                           server_default=text("gen_random_uuid()"))
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     name: Mapped[str] = mapped_column(String(100))
     url: Mapped[str] = mapped_column(Text)
     normalized_url: Mapped[str] = mapped_column(Text)
@@ -83,8 +125,8 @@ class Website(Base):
     __table_args__ = (
         CheckConstraint(_in("monitoring_frequency", MONITORING_FREQUENCIES), name="ck_websites_frequency"),
         Index("ix_websites_due", "next_scan_at", postgresql_where=text("monitoring_enabled")),
-        Index("uq_websites_user_url", "user_id", "normalized_url", unique=True),
-        Index("ix_websites_user_name", "user_id", "name"),
+        Index("uq_websites_project_url", "project_id", "normalized_url", unique=True),
+        Index("ix_websites_project_name", "project_id", "name"),
     )
 
 
@@ -210,4 +252,37 @@ class Finding(Base):
         CheckConstraint(_in("severity", SEVERITIES), name="ck_findings_severity"),
         Index("ix_findings_scan", "scan_id", "position"),
         Index("ix_findings_fingerprint", "fingerprint"),
+    )
+
+
+AUDIT_OUTCOMES = ("success", "denied", "failure")
+
+
+class AuditEvent(Base):
+    """Append-only security audit trail (P0, finding F-03; webcheck/audit.py).
+
+    No foreign keys on purpose: an event must outlive the user, project or website it is about.
+    A trigger (migration 0009) always refuses UPDATE, and refuses DELETE and TRUNCATE unless the
+    session sets ``webcheck.audit_purge = 'on'`` (retention purges and the test fixtures only).
+    """
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    actor_email: Mapped[str | None] = mapped_column(String(254))
+    action: Mapped[str] = mapped_column(String(64))
+    outcome: Mapped[str] = mapped_column(String(16), server_default="success")
+    project_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(100))
+    client: Mapped[str | None] = mapped_column(String(64))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+
+    __table_args__ = (
+        CheckConstraint(_in("outcome", AUDIT_OUTCOMES), name="ck_audit_events_outcome"),
+        Index("ix_audit_events_at", text("at DESC")),
+        Index("ix_audit_events_project_at", "project_id", text("at DESC")),
+        Index("ix_audit_events_actor_at", "actor_id", text("at DESC")),
     )

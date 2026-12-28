@@ -96,12 +96,18 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         store = ScanStore(db)
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
+        from webcheck.audit import AuditLog
+        from webcheck.projects import ProjectService
+        audit = app.extensions["webcheck_audit"] = AuditLog(db)
+        projects = app.extensions["webcheck_projects"] = ProjectService(db, audit)
         from webcheck.auth import AuthService, create_blueprint
-        app.extensions["webcheck_auth"] = AuthService(db, settings.secret_key)
+        app.extensions["webcheck_auth"] = AuthService(db, settings.secret_key, audit=audit)
         app.register_blueprint(create_blueprint(settings))
+        from webcheck.web_projects import bp as projects_bp
+        app.register_blueprint(projects_bp)
         from webcheck.web_websites import bp as websites_bp
         from webcheck.websites import WebsiteService
-        app.extensions["webcheck_websites"] = WebsiteService(db)
+        app.extensions["webcheck_websites"] = WebsiteService(db, projects, audit)
         from webcheck.history import HistoryService
         app.extensions["webcheck_history"] = HistoryService(db)
         from webcheck.notifications import NotificationService
@@ -154,11 +160,32 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         uid = user_id()
         return f"user:{uid}" if uid is not None else owner_id()
 
+    def visible_websites() -> set:
+        """Website ids the signed-in user may see (once per request)."""
+        if "visible_websites" not in g:
+            g.visible_websites = (app.extensions["webcheck_websites"].visible_ids(user_id())
+                                  if store is not None and user_id() is not None else set())
+        return g.visible_websites
+
     def can_see(job) -> bool:
+        """Same rule as the database (webcheck/policy.py): website scans through the project,
+        typed-in scans only by whoever ran them."""
         uid = user_id()
         if uid is not None:
+            if job.meta.get("website_id") is not None:
+                return job.meta["website_id"] in visible_websites()
             return job.meta.get("user_id") == uid
-        return job.meta.get("user_id") is None and job.owner == owner_id()
+        return job.meta.get("user_id") is None and job.meta.get("website_id") is None and job.owner == owner_id()
+
+    def may_cancel(job) -> bool:
+        if not can_see(job):
+            return False
+        wid = job.meta.get("website_id")
+        if wid is None:
+            return True
+        from webcheck.policy import allows
+        found = app.extensions["webcheck_websites"].get_with_role(user_id(), wid)
+        return found is not None and allows(found[1], "scan.cancel")
 
     def api_error(message: str, status: int):
         return jsonify({"ok": False, "error": message}), status
@@ -322,8 +349,17 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
     @app.post("/api/scan/<scan_id>/cancel")
     def cancel_scan(scan_id):
         job = jobs.peek(scan_id) if SCAN_ID_RE.fullmatch(scan_id) else None
+        if job is not None and can_see(job) and not may_cancel(job):
+            from webcheck.policy import Forbidden
+            raise Forbidden()
         if job is None or not can_see(job) or not jobs.cancel(scan_id, job.owner):
             return api_error("Scan is not running.", 409)
+        if store is not None and user_id() is not None:
+            wid = job.meta.get("website_id")
+            site = app.extensions["webcheck_websites"].get(user_id(), wid) if wid else None
+            app.extensions["webcheck_audit"].record_now(
+                actor_id=user_id(), action="scan.cancel", project_id=site.project_id if site else None,
+                target_type="scan", target_id=scan_id)
         return jsonify({"ok": True})
 
     @app.get("/api/scans")
@@ -370,6 +406,22 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                          download_name=filename, max_age=0)
 
     # ---- Errors -----------------------------------------------------------------------
+    from webcheck.policy import Forbidden
+
+    @app.errorhandler(Forbidden)
+    def forbidden(e):
+        """A member whose role is too low (or a non-administrator on an admin route): 403, audited."""
+        user = g.get("user")
+        if store is not None:
+            app.extensions["webcheck_audit"].record_now(
+                actor_id=user.id if user else None, action="authz.denied", outcome="denied",
+                details={"method": request.method, "path": redact_path(request.path),
+                         "endpoint": request.endpoint})
+        log.warning("action refused by role", extra={"event": "authz_denied", "path": redact_path(request.path)})
+        if request.path.startswith("/api/"):
+            return api_error(str(e), 403)
+        return render_template("403.html", message=str(e)), 403
+
     @app.errorhandler(404)
     def not_found(e):
         if request.path.startswith("/api/"):
