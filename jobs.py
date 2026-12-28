@@ -26,10 +26,16 @@ Concurrency rules (see tests/test_concurrency.py):
   busy, len(pending) <= max_queued.
 * Finished jobs are kept for JOB_TTL_SECONDS (4 hours) after they finish.
 * An optional ``listener`` (M1: webcheck.store.ScanStore) is told about every
-  lifecycle step so scans can be persisted. ``job_queued`` runs inside the
-  start() critical section and may refuse the start by raising JobLimitError;
-  every other hook is best-effort: an error there is logged and never stops
-  or fails the scan itself. Without a listener nothing changes.
+  lifecycle step so scans can be persisted. ``job_queued`` (the database
+  INSERT) may refuse the start by raising JobLimitError; every other hook is
+  best-effort: an error there is logged and never stops or fails the scan
+  itself. Without a listener nothing changes.
+* No I/O under the manager lock (P0, finding F-08): start() checks the limits
+  and *reserves* a slot under the lock, calls ``job_queued`` with the lock
+  released, then publishes the job (or releases the reservation and the rate
+  quota if the insert fails). Reserved jobs count towards the per-owner and
+  server-wide limits but are not visible until saved, so reads, cancels and
+  other starts never wait for the database.
 """
 from __future__ import annotations
 
@@ -142,6 +148,7 @@ class JobManager:
         self.max_queued = max(0, max_queued if max_queued is not None else MAX_QUEUED_SCANS)
         self.listener = listener
         self._pending: "deque[ScanJob]" = deque()      # waiting jobs, FIFO; guarded by self._lock
+        self._reserved: "dict[str, ScanJob]" = {}       # being saved by job_queued; count for limits; guarded
         self._work = threading.Condition(self._lock)     # signalled when a job is added or on shutdown
         self._stopping = False
         self._workers: list[threading.Thread] = []      # workers that may still take a job; guarded by self._lock
@@ -187,7 +194,7 @@ class JobManager:
         return self.max_workers + self.max_queued
 
     def _active_total_locked(self) -> int:
-        return sum(1 for j in self._jobs.values() if j.status in ACTIVE_STATES)
+        return sum(1 for j in self._jobs.values() if j.status in ACTIVE_STATES) + len(self._reserved)
 
     def active_count(self) -> int:
         with self._lock:
@@ -308,8 +315,9 @@ class JobManager:
         """Queue a scan. ``rate_limited=False`` is for the scheduler, which has its own pacing;
         the per-owner and server-wide limits always apply."""
         with self._lock:
-            # one critical section: session limit -> rate limit -> create -> store (W1)
-            active = sum(1 for j in self._jobs.values() if j.owner == owner and j.status in ACTIVE_STATES)
+            # one critical section: session limit -> rate limit -> reserve (W1). Reservations count.
+            active = sum(1 for j in self._jobs.values() if j.owner == owner and j.status in ACTIVE_STATES) + \
+                sum(1 for j in self._reserved.values() if j.owner == owner)
             if active >= MAX_ACTIVE_PER_OWNER:
                 raise JobLimitError("A scan is already running in this session. Wait for it to finish or cancel it.")
             active_total = self._active_total_locked()
@@ -319,21 +327,32 @@ class JobManager:
                                    "active": active_total, "max_active": self.max_active})
                 raise ServerBusyError("The server is busy with other scans right now. "
                                       f"Please try again in about {BUSY_RETRY_AFTER_SECONDS} seconds.")
+            started_at = time.time()
             if rate_limited:
                 try:
-                    self._check_rate_limit_locked(client_id, time.time())
+                    self._check_rate_limit_locked(client_id, started_at)
                 except JobLimitError:
                     log.warning("scan rejected by rate limit",
                                 extra={"event": "scan_rate_limited", "client": client_id})
                     raise
             job = ScanJob(url, owner, options, meta)
-            if self.listener is not None:
-                try:
-                    self.listener.job_queued(job)        # e.g. insert the row; may refuse (JobLimitError)
-                except BaseException:
-                    if rate_limited and self._starts.get(client_id):
-                        self._starts[client_id].pop()    # the refused start costs no quota
-                    raise
+            self._reserved[job.id] = job
+        if self.listener is not None:
+            try:
+                self.listener.job_queued(job)            # e.g. insert the row (no lock held); may refuse
+            except BaseException:
+                with self._lock:
+                    self._reserved.pop(job.id, None)
+                    q = self._starts.get(client_id)
+                    if rate_limited and q:
+                        try:
+                            q.remove(started_at)         # the refused start costs no quota
+                        except ValueError:
+                            pass                         # already swept out of the window
+                raise
+        with self._lock:
+            self._reserved.pop(job.id, None)
+            active_total = self._active_total_locked()
             self._prune_locked(reserve=1)
             self._jobs[job.id] = job
             self._ensure_workers_locked()
