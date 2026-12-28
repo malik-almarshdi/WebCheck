@@ -328,6 +328,9 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             return resp, status
         except JobLimitError as exc:            # per-session / per-client limits
             return api_error(str(exc), 429)
+        if store is not None:                   # F-03: who scanned what (URL stored with secrets redacted)
+            app.extensions["webcheck_audit"].record_now(actor_id=user_id(), action="scan.start", target_type="scan",
+                                                        target_id=job.id, details={"url": url})
         return jsonify({"ok": True, "scan": job.public(include_result=False)}), 202
 
     def find_scan(scan_id: str, include_result: bool):
