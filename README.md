@@ -308,7 +308,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 568 tests, all passing
+### Automated tests: 686 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -316,17 +316,23 @@ python -m pytest -q
 
 The suite starts its own local test website with deliberate problems, so it needs **no internet access**.
 
-Version 2.0.0a1 was installed from a clean copy (new virtual environment and `pip install -r requirements.txt`) and tested on each Python version against PostgreSQL 16, with the database tests required:
+Version 2.0.0a2 was tested on each Python version in a new virtual environment (`pip install -r requirements.txt`) against PostgreSQL 16, with the database tests required:
 
 | Python | Result |
 |---|---|
-| 3.10 | 559 passed, 2 skipped |
-| 3.11 | 559 passed, 2 skipped |
-| 3.12 | 559 passed, 2 skipped |
-| 3.13 | 559 passed, 2 skipped |
-| 3.14 | 559 passed, 2 skipped |
+| 3.10 | 677 passed, 2 skipped |
+| 3.11 | 677 passed, 2 skipped |
+| 3.12 | 677 passed, 2 skipped |
+| 3.13 | 686 passed (browser tests included) |
+| 3.14 | 677 passed, 2 skipped |
 
-The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **568 passed**.
+The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **686 passed**.
+
+P0 regression tests (each reproduces a confirmed issue or pins a new control):
+`test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),
+`test_sessions_revocation.py` (copied-cookie revocation), `test_lock_io.py` (database I/O under the job lock),
+`test_worker_leases.py` (leases, cross-process cancel), `test_p0_hardening.py` (hashing, defaults, CSP,
+development bypass, concurrent migrations).
 
 ### Browser tests: 9/9 passed
 
