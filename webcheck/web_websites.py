@@ -52,6 +52,8 @@ def _start(site):
         return None, (msg, 429, None)
     except UnsafeURLError as exc:
         return None, (str(exc), 400, None)
+    except LookupError:                                       # the website was deleted meanwhile
+        return None, ("Website not found.", 404, None)
     except DatabaseError:
         return None, ("Scan history is temporarily unavailable. Please try again shortly.", 503, None)
 

@@ -2,7 +2,7 @@
 
 ## 2.0.0a3 – Saha QA Platform, P1 platform foundations (unreleased, branch `feature/p1-platform-foundations`)
 
-Durable scan queue with separate workers, PostgreSQL row-level security, and the remaining Low and Informational findings from the P0 review ([issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3)). Migrations `0014`–`0018`. Still no browser automation; no internal target may be approved or connected.
+Durable scan queue with separate workers, PostgreSQL row-level security, and the remaining Low and Informational findings from the P0 review ([issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3)). Migrations `0014`–`0019`. Still no browser automation; no internal target may be approved or connected.
 
 ### Upgrading
 - Run `python -m webcheck migrate` with the owner role. `0014` refuses to run its downgrade while scans are queued or running.
@@ -32,6 +32,7 @@ Durable scan queue with separate workers, PostgreSQL row-level security, and the
 - **P1-R05** website create takes the project lock first (no deadlock with rename and add-member).
 - **P1-R06** only a project's creator may join it while it has no members (`projects.created_by`, `0018`).
 - **P1-R04/R07/R08** a deadlock test that can fail, a stricter `verify-db`, corrected docs.
+- Re-review: **V5** `created_by` is set by a trigger, never by a client (`0019`); **V6** documented; **V7** a scan of a website deleted meanwhile answers 404.
 
 ### Operations
 - `docs/OPERATIONS.md`: backups (`pg_dump`, point-in-time recovery), restore procedure, what restoring an older copy brings back, routine procedures.

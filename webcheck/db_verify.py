@@ -18,13 +18,14 @@ RLS_TABLES = ("projects", "project_members", "websites", "scans", "findings", "n
 TRIGGERS = {
     "audit_events": ("audit_events_no_update_delete", "audit_events_no_truncate", "audit_events_server_fields"),
     "project_members": ("project_members_history",),
+    "projects": ("projects_created_by",),
     "project_membership_events": ("project_membership_events_no_update_delete",
                                   "project_membership_events_no_truncate"),
 }
 PINNED_FUNCTIONS = ("audit_events_append_only", "audit_events_server_fields", "project_membership_events_append_only",
                     "project_membership_record", "webcheck_uid", "webcheck_is_system", "webcheck_is_platform_admin",
                     "webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
-                    "webcheck_project_claimable")
+                    "webcheck_project_claimable", "projects_created_by")
 SAFE_PATH = "search_path=pg_catalog, public, pg_temp"
 DEFINER_FUNCTIONS = ("webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
                      "webcheck_project_claimable",

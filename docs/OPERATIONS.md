@@ -25,6 +25,11 @@ and retention once D-2 and D-4 are decided.
 | Application role (`WEBCHECK_APP_DB_ROLE`) | The web app (`WEBCHECK_DATABASE_URL`) | The grants `grant-app-role` gives: only INSERT and SELECT on `audit_events`; subject to row-level security. Production refuses to start if it is a superuser, has BYPASSRLS, is (a member of) the owner, or is registered as a system role. |
 | Worker role (`WEBCHECK_WORKER_DB_ROLE`) | `python -m webcheck worker`, and embedded workers when `WEBCHECK_WORKER_DATABASE_URL` is set | The app grants plus registration as a *system* role, which row-level security lets see every project's rows (workers run any project's scans). The worker refuses to start in production if it is not a system role or could alter the audit trail. |
 
+**Temporary tables.** `grant-app-role` revokes TEMPORARY on the WebCheck database from PUBLIC
+(review P1-R01), which affects **every** role on that database, not only WebCheck's: a reporting or
+monitoring role that needs temporary tables there must be granted TEMPORARY explicitly. The app,
+the workers, migrations and `pg_dump` need none.
+
 Services: the web app (any number of instances) and the scan workers (`python -m webcheck worker
 --threads N`, one or more processes; production default `WEBCHECK_EMBEDDED_WORKERS=0`). Both only
 talk to PostgreSQL, which holds the queue; see docs/WORKER_ARCHITECTURE.md.

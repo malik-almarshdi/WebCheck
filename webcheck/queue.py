@@ -153,6 +153,8 @@ class ScanQueue:
         except IntegrityError as exc:
             if "uq_scans_website_active" in str(exc.orig):
                 raise ScanAlreadyActive("A scan of this website is already running.") from None
+            if "fk_scans_website_id_websites" in str(exc.orig):      # deleted meanwhile (re-review V7)
+                raise LookupError("website not found") from None
             if "uq_scans_owner_active" in str(exc.orig):
                 raise JobLimitError("A scan is already running in this session. "
                                     "Wait for it to finish or cancel it.") from None

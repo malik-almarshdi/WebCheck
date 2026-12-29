@@ -305,7 +305,7 @@ All of these are recorded in the audit trail. Security model, browser isolation 
 | `project_membership_events` | Append-only history of membership changes (the two-person approval rule reads it) |
 | `webcheck_system_roles` | Database roles row-level security treats as system roles (the scan workers) |
 
-The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0018`. Each can be downgraded; a downgrade that would lose data refuses before changing anything, and a test checks that the models and migrations match. Row-level security on every project table (migration `0015`) makes PostgreSQL enforce project isolation too ([docs/SECURITY.md](docs/SECURITY.md)).
+The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0019`. Each can be downgraded; a downgrade that would lose data refuses before changing anything, and a test checks that the models and migrations match. Row-level security on every project table (migration `0015`) makes PostgreSQL enforce project isolation too ([docs/SECURITY.md](docs/SECURITY.md)).
 
 ### Reliability
 
@@ -322,7 +322,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 808 tests, all passing
+### Automated tests: 810 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -334,13 +334,13 @@ Version 2.0.0a3 was tested on each Python version in its own virtual environment
 
 | Python | Result |
 |---|---|
-| 3.10 | 799 passed, 2 skipped |
-| 3.11 | 799 passed, 2 skipped |
-| 3.12 | 799 passed, 2 skipped |
-| 3.13 | 808 passed (browser tests included) |
-| 3.14 | 799 passed, 2 skipped |
+| 3.10 | 801 passed, 2 skipped |
+| 3.11 | 801 passed, 2 skipped |
+| 3.12 | 801 passed, 2 skipped |
+| 3.13 | 810 passed (browser tests included) |
+| 3.14 | 801 passed, 2 skipped |
 
-The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **808 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
+The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **810 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
 
 P0 regression tests (each reproduces a confirmed issue or pins a new control):
 `test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),

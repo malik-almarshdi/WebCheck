@@ -239,3 +239,59 @@ def test_an_orphaned_project_cannot_be_claimed_by_a_stranger(rls_app, db, app_ro
                           {"p": pid, "e": eve})
     finally:
         eng.dispose()
+
+
+# ==== re-review V5: created_by is the database's, not the client's ======================================
+def test_created_by_cannot_be_chosen_or_changed_by_the_app_role(db, app_role_url):
+    eve, ana = uuid.uuid4(), None
+    with db.engine.begin() as c:
+        ana = c.scalar(text("insert into users (email, password_hash) values ('ana@example.com', 'x') returning id"))
+        c.execute(text("insert into users (id, email, password_hash) values (:i, 'eve@example.com', 'x')"), {"i": eve})
+    eng = _engine(app_role_url)
+    try:
+        with eng.begin() as c:
+            c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(eve)})
+            c.execute(text("insert into projects (name, created_by) values ('Bait', :a)"), {"a": ana})
+        with eng.begin() as c:
+            c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(ana)})
+            assert c.scalar(text("select count(*) from projects where name = 'Bait'")) == 0   # not shown to Ana
+    finally:
+        eng.dispose()
+    with db.engine.begin() as c:
+        pid, by = c.execute(text("select id, created_by from projects where name = 'Bait'")).one()
+        assert by == eve                                    # the database recorded who really created it
+        c.execute(text("insert into project_members (project_id, user_id, role) values (:p, :e, 'owner')"),
+                  {"p": pid, "e": eve})
+    eng = _engine(app_role_url)
+    try:
+        with eng.begin() as c:                               # a member cannot rewrite it either
+            c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(eve)})
+            c.execute(text("update projects set created_by = :a, name = 'Renamed' where id = :p"), {"a": ana, "p": pid})
+    finally:
+        eng.dispose()
+    with db.engine.connect() as c:
+        assert c.execute(text("select name, created_by from projects where id = :p"), {"p": pid}).one() == ("Renamed", eve)
+
+
+# ==== re-review V7: a scan of a website deleted meanwhile is "not found", not "unavailable" ==============
+def test_scan_of_a_website_deleted_meanwhile_is_404(db, tmp_path, site, monkeypatch):
+    from test_auth import make_app, register
+    from webcheck.queue import ScanQueue
+    monkeypatch.setattr(jobs, "run_scan", Script())
+    app = make_app(db, tmp_path)
+    try:
+        c = app.test_client()
+        register(c)
+        wid = c.post("/api/websites", json={"url": site + "/"}).get_json()["website"]["id"]
+        real = ScanQueue._counts
+
+        def delete_first(s, *a, **k):                        # after the role check, before the INSERT
+            with db.engine.begin() as conn:
+                conn.execute(text("delete from websites where id = :w"), {"w": wid})
+            return real(s, *a, **k)
+        monkeypatch.setattr(ScanQueue, "_counts", staticmethod(delete_first))
+        r = c.post(f"/api/websites/{wid}/scan")
+        assert r.status_code == 404, r.get_json()
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()

@@ -71,8 +71,8 @@ alerted_issues, internal_targets and project_membership_events.
   the application (`webcheck/policy.py`, re-checked inside each writing transaction), not by the
   policies: at the database level any member's request may change the project's rows. A project
   with no members can be seen and joined only by the user who created it, during creation
-  (`projects.created_by`, migration 0018, review P1-R06); orphaned and existing projects cannot be
-  claimed.
+  (`projects.created_by`, set by the database: migrations 0018 and 0019, review P1-R06 and V5);
+  orphaned and existing projects cannot be claimed.
 * **Functions.** Every trigger and SECURITY DEFINER function runs with
   `search_path = pg_catalog, public, pg_temp`, and `grant-app-role` revokes TEMPORARY on the
   database from PUBLIC, so no temporary table can shadow what they read or write (review P1-R01,
@@ -307,6 +307,11 @@ Independent review of P1 (findings P1-R01 to P1-R08):
 | P1-R06 | Low | RLS does not encode roles; an empty project was open to any signed-in user | **Fixed** (empty projects) and **documented** (roles are the application's, above) |
 | P1-R07 | Low | `verify-db` missed NOINHERIT members of the owner and some grants | **Fixed:** MEMBER check, history and system-role grants, TEMP, function search paths |
 | P1-R08 | Low | Docs overstated SIGTERM handling and audit attribution | **Fixed** wording (OPERATIONS.md, SECURITY.md, WORKER_ARCHITECTURE.md, README) |
+| V5 | Low | (re-review) A client could set `projects.created_by` on insert, or a member change it | **Fixed:** a trigger sets it from the request context and keeps it on update (migration 0019) |
+| V6 | Info | (re-review) Revoking TEMPORARY from PUBLIC affects every role on the database | **Documented** in OPERATIONS.md (grant it explicitly to roles that need it) |
+| V7 | Info | (re-review) A scan of a website deleted meanwhile answered 503 | **Fixed:** 404 "Website not found" |
+
+The re-verification at `5ca056f` confirmed P1-R01 to P1-R08 fixed with evidence, and found V5 to V7.
 
 ## Gate before authenticated browser testing
 
