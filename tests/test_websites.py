@@ -11,7 +11,7 @@ import jobs
 from test_auth import login, make_app, register, token
 from webcheck.models import Finding, Scan, Website
 from webcheck.store import ScanAlreadyActive
-from webcheck.websites import MAX_WEBSITES_PER_USER
+from webcheck.websites import MAX_WEBSITES_PER_PROJECT
 
 
 @pytest.fixture()
@@ -71,7 +71,7 @@ def test_name_defaults_to_the_host(ana, site):
 def test_same_site_cannot_be_added_twice(ana, site):
     assert add(ana, site + "/").status_code == 201
     r = add(ana, site.replace("http://", "HTTP://") + "#top")
-    assert r.status_code == 400 and "already added" in r.get_json()["error"]
+    assert r.status_code == 400 and "already in the project" in r.get_json()["error"]
 
 
 @pytest.mark.parametrize("url, message", [
@@ -91,14 +91,14 @@ def test_long_names_are_rejected(ana, site):
     assert add(ana, site, "x" * 101).status_code == 400
 
 
-def test_website_limit_per_user(ana, app, db, site, monkeypatch):
+def test_website_limit_per_project(ana, app, db, site, monkeypatch):
     import webcheck.websites as w
-    monkeypatch.setattr(w, "MAX_WEBSITES_PER_USER", 2)
+    monkeypatch.setattr(w, "MAX_WEBSITES_PER_PROJECT", 2)
     assert add(ana, site + "/a").status_code == 201
     assert add(ana, site + "/b").status_code == 201
     r = add(ana, site + "/c")
     assert r.status_code == 400 and "up to 2 websites" in r.get_json()["error"]
-    assert MAX_WEBSITES_PER_USER == 50
+    assert MAX_WEBSITES_PER_PROJECT == 50
 
 
 def test_websites_need_sign_in(app, site):

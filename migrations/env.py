@@ -5,7 +5,7 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import create_engine, pool
+from sqlalchemy import create_engine, pool, text
 
 from webcheck.db import normalise_url
 from webcheck.models import Base
@@ -30,13 +30,25 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+# P0 (F-18): two instances running "python -m webcheck migrate" at once (e.g. a rolling deploy) take turns:
+# a session-level advisory lock serialises them, and the second sees the first one's work.
+MIGRATION_LOCK_KEY = 0x5745424348454B           # "WEBCHEK"
+
+
 def run_migrations_online() -> None:
     engine = create_engine(_url(), poolclass=pool.NullPool)
     with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata, compare_type=True,
-                          transaction_per_migration=True)
-        with context.begin_transaction():
-            context.run_migrations()
+        connection.execute(text("SELECT pg_advisory_lock(:k)"), {"k": MIGRATION_LOCK_KEY})
+        connection.commit()
+        try:
+            context.configure(connection=connection, target_metadata=target_metadata, compare_type=True,
+                              transaction_per_migration=True)
+            with context.begin_transaction():
+                context.run_migrations()
+        finally:
+            connection.rollback()
+            connection.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": MIGRATION_LOCK_KEY})
+            connection.commit()
     engine.dispose()
 
 

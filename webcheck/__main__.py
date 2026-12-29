@@ -6,6 +6,14 @@ Commands:
     create-user EMAIL    create an account (for closed registration). The password is
                          read from WEBCHECK_NEW_USER_PASSWORD or asked for without echo;
                          it is never taken from the command line (shell history).
+    grant-admin EMAIL    make an account a platform administrator (approves internal
+                         targets, sees the full audit log). Audited.
+    revoke-admin EMAIL   remove platform administrator rights. Audited.
+    grant-app-role ROLE  (run with the owner/migration role's URL) give the application's
+                         database role what it needs, with only INSERT and SELECT on
+                         audit_events. migrate re-applies it when WEBCHECK_APP_DB_ROLE is set.
+    deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
+    activate-user EMAIL    allow a deactivated account to sign in again. Audited.
 
 The database URL comes from WEBCHECK_DATABASE_URL and is never printed.
 """
@@ -27,12 +35,20 @@ def main(argv: list[str]) -> int:
     cfg = alembic_config(url)
     if cmd == "migrate":
         command.upgrade(cfg, argv[1] if len(argv) > 1 else "head")
+        if os.environ.get("WEBCHECK_APP_DB_ROLE"):
+            return _grant_app_role(url, [os.environ["WEBCHECK_APP_DB_ROLE"]])
         return 0
+    if cmd == "grant-app-role":
+        return _grant_app_role(url, argv[1:])
     if cmd == "current":
         command.current(cfg)
         return 0
     if cmd == "create-user":
         return _create_user(url, argv[1:])
+    if cmd in ("grant-admin", "revoke-admin"):
+        return _set_admin(url, argv[1:], cmd == "grant-admin")
+    if cmd in ("deactivate-user", "activate-user"):
+        return _set_active(url, argv[1:], cmd == "activate-user")
     print(__doc__, file=sys.stderr)
     return 2
 
@@ -53,7 +69,8 @@ def _create_user(url: str, args: list[str]) -> int:
             return 2
     db = Database(url, pool_size=1)
     try:
-        service = AuthService(db)
+        from webcheck.audit import AuditLog
+        service = AuthService(db, audit=AuditLog(db))
         service.registrations.limit = 10**9            # an operator at the console is not rate limited
         user = service.register(args[0], password, client="cli")
     except AuthError as exc:
@@ -62,6 +79,74 @@ def _create_user(url: str, args: list[str]) -> int:
     finally:
         db.dispose()
     print(f"Created account {user.email}.")
+    return 0
+
+
+def _set_admin(url: str, args: list[str], value: bool) -> int:
+    from sqlalchemy import func, select
+
+    from webcheck.audit import AuditLog
+    from webcheck.db import Database
+    from webcheck.models import User
+    if len(args) != 1:
+        print("Usage: python -m webcheck grant-admin|revoke-admin EMAIL", file=sys.stderr)
+        return 2
+    db = Database(url, pool_size=1)
+    try:
+        with db.session() as s:
+            user = s.scalar(select(User).where(func.lower(User.email) == args[0].strip().lower()))
+            if user is None:
+                print("No account with this e-mail address.", file=sys.stderr)
+                return 2
+            user.is_platform_admin = value
+            AuditLog(db).record(s, action="admin.grant" if value else "admin.revoke", target_type="user",
+                                target_id=user.id, client="cli", details={"email": user.email})
+    finally:
+        db.dispose()
+    print(f"{args[0].strip()} is {'now' if value else 'no longer'} a platform administrator.")
+    return 0
+
+
+def _grant_app_role(url: str, args: list[str]) -> int:
+    from webcheck.db import Database
+    from webcheck.db_roles import apply_app_role_grants
+    if len(args) != 1:
+        print("Usage: python -m webcheck grant-app-role ROLE", file=sys.stderr)
+        return 2
+    db = Database(url, pool_size=1)
+    try:
+        apply_app_role_grants(db.engine, args[0])
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    finally:
+        db.dispose()
+    print(f"Granted application access to role {args[0]} (audit_events: INSERT and SELECT only).")
+    return 0
+
+
+def _set_active(url: str, args: list[str], value: bool) -> int:
+    from sqlalchemy import func, select
+
+    from webcheck.audit import AuditLog
+    from webcheck.auth import AuthService
+    from webcheck.db import Database
+    from webcheck.models import User
+    if len(args) != 1:
+        print("Usage: python -m webcheck deactivate-user|activate-user EMAIL", file=sys.stderr)
+        return 2
+    db = Database(url, pool_size=1)
+    try:
+        with db.session() as s:
+            uid = s.scalar(select(User.id).where(func.lower(User.email) == args[0].strip().lower()))
+        if uid is None:
+            print("No account with this e-mail address.", file=sys.stderr)
+            return 2
+        revoked = AuthService(db, audit=AuditLog(db)).set_active(uid, value, client="cli")
+    finally:
+        db.dispose()
+    print(f"{args[0].strip()} is {'active' if value else 'deactivated'}"
+          + ("" if value else f"; {revoked} session(s) ended") + ".")
     return 0
 
 

@@ -56,19 +56,61 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # P0 (F-01): may approve internal targets and manage accounts; granted only from the command line
+    is_platform_admin: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
     __table_args__ = (
         Index("uq_users_email_lower", func.lower(text("email")), unique=True),
     )
 
 
+PROJECT_ROLES = ("viewer", "tester", "admin", "owner")     # increasing rights; see webcheck/policy.py
+
+
+class Project(Base):
+    """A team's workspace: websites, scans and (later) test targets belong to a project.
+
+    Every user gets one personal project (``personal_owner_id``) so that single-user use works as in M1.
+    """
+    __tablename__ = "projects"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    name: Mapped[str] = mapped_column(String(100))
+    personal_owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("uq_projects_personal_owner", "personal_owner_id", unique=True,
+              postgresql_where=text("personal_owner_id IS NOT NULL")),
+    )
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(_in("role", PROJECT_ROLES), name="ck_project_members_role"),
+        Index("ix_project_members_user", "user_id"),
+    )
+
+
 class Website(Base):
-    """A site a user manages. ``normalized_url`` makes "Example.com/" and "example.com" the same site."""
+    """A site a project manages. ``normalized_url`` makes "Example.com/" and "example.com" the same site.
+
+    ``user_id`` is who added it (kept when they leave: SET NULL); access goes by ``project_id``.
+    """
     __tablename__ = "websites"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
                                           server_default=text("gen_random_uuid()"))
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     name: Mapped[str] = mapped_column(String(100))
     url: Mapped[str] = mapped_column(Text)
     normalized_url: Mapped[str] = mapped_column(Text)
@@ -83,8 +125,8 @@ class Website(Base):
     __table_args__ = (
         CheckConstraint(_in("monitoring_frequency", MONITORING_FREQUENCIES), name="ck_websites_frequency"),
         Index("ix_websites_due", "next_scan_at", postgresql_where=text("monitoring_enabled")),
-        Index("uq_websites_user_url", "user_id", "normalized_url", unique=True),
-        Index("ix_websites_user_name", "user_id", "name"),
+        Index("uq_websites_project_url", "project_id", "normalized_url", unique=True),
+        Index("ix_websites_project_name", "project_id", "name"),
     )
 
 
@@ -117,6 +159,11 @@ class Scan(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # P0 (F-19, F-09): the process holding the scan. Heartbeats, start and save only touch the row while
+    # it still names this process, so a scan recovered by another process is never resumed or overwritten.
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    # set by a cancel request handled in any process; the holding process sees it on its next heartbeat
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     findings: Mapped[list["Finding"]] = relationship(back_populates="scan", cascade="all, delete-orphan",
                                                      passive_deletes=True, order_by="Finding.position")
@@ -210,4 +257,100 @@ class Finding(Base):
         CheckConstraint(_in("severity", SEVERITIES), name="ck_findings_severity"),
         Index("ix_findings_scan", "scan_id", "position"),
         Index("ix_findings_fingerprint", "fingerprint"),
+    )
+
+
+AUDIT_OUTCOMES = ("success", "denied", "failure")
+
+
+class AuditEvent(Base):
+    """Append-only security audit trail (P0, finding F-03; webcheck/audit.py).
+
+    No foreign keys on purpose: an event must outlive the user, project or website it is about.
+    A trigger (migration 0009) always refuses UPDATE, and refuses DELETE and TRUNCATE unless the
+    session sets ``webcheck.audit_purge = 'on'`` (retention purges and the test fixtures only).
+    """
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    actor_email: Mapped[str | None] = mapped_column(String(254))
+    action: Mapped[str] = mapped_column(String(64))
+    outcome: Mapped[str] = mapped_column(String(16), server_default="success")
+    project_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(100))
+    client: Mapped[str | None] = mapped_column(String(64))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+
+    __table_args__ = (
+        CheckConstraint(_in("outcome", AUDIT_OUTCOMES), name="ck_audit_events_outcome"),
+        Index("ix_audit_events_at", text("at DESC")),
+        Index("ix_audit_events_project_at", "project_id", text("at DESC")),
+        Index("ix_audit_events_actor_at", "actor_id", text("at DESC")),
+    )
+
+
+TARGET_STATUSES = ("pending", "approved", "rejected", "revoked")
+
+
+class InternalTarget(Base):
+    """An internal (non-public) host a project may test, once a platform administrator approves it.
+
+    P0, finding F-05; enforced by webcheck/egress.py. Nothing is approved by default. An approval
+    names the exact host name, the networks its addresses must fall in, the ports, and an expiry.
+    """
+    __tablename__ = "internal_targets"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    hostname: Mapped[str] = mapped_column(String(253))
+    networks: Mapped[list] = mapped_column(JSONB)            # CIDR strings, e.g. ["10.20.30.0/24"]
+    ports: Mapped[list] = mapped_column(JSONB)               # e.g. [443]
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_days: Mapped[int] = mapped_column(SmallInteger)
+
+    __table_args__ = (
+        CheckConstraint(_in("status", TARGET_STATUSES), name="ck_internal_targets_status"),
+        CheckConstraint("status <> 'approved' OR (expires_at IS NOT NULL AND decided_by IS NOT NULL)",
+                        name="ck_internal_targets_approval"),
+        Index("ix_internal_targets_project_host", "project_id", "hostname"),
+        Index("ix_internal_targets_status", "status"),
+    )
+
+
+class UserSession(Base):
+    """A signed-in browser session, kept on the server (P0, finding F-06; webcheck/sessions.py).
+
+    The cookie holds a random token; only its SHA-256 is stored, so a database leak does not
+    hand out live sessions. Sign-out, "sign out everywhere", deactivation and expiry end a
+    session here, so a copied cookie stops working at once.
+    """
+    __tablename__ = "user_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    token_hash: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str | None] = mapped_column(String(32))
+    client: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(200))
+
+    __table_args__ = (
+        Index("uq_user_sessions_token_hash", "token_hash", unique=True),
+        Index("ix_user_sessions_user_active", "user_id", postgresql_where=text("revoked_at IS NULL")),
+        Index("ix_user_sessions_expires", "expires_at"),
     )

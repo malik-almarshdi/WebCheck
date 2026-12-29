@@ -36,7 +36,7 @@ def _parallel(n, fn):
 # ---- 1. website limit under concurrency ---------------------------------------------------------
 def test_website_limit_holds_under_concurrent_requests(app, db, site, monkeypatch):
     import webcheck.websites as w
-    monkeypatch.setattr(w, "MAX_WEBSITES_PER_USER", 5)
+    monkeypatch.setattr(w, "MAX_WEBSITES_PER_PROJECT", 5)
     c = app.test_client()
     register(c)
     svc = app.extensions["webcheck_websites"]
@@ -60,7 +60,7 @@ def test_website_limit_holds_under_concurrent_requests(app, db, site, monkeypatc
 
 def test_website_limit_is_per_user_under_concurrency(app, db, site, monkeypatch):
     import webcheck.websites as w
-    monkeypatch.setattr(w, "MAX_WEBSITES_PER_USER", 3)
+    monkeypatch.setattr(w, "MAX_WEBSITES_PER_PROJECT", 3)
     for email in ("a@example.com", "b@example.com"):
         register(app.test_client(), email=email)
     with db.session() as s:
@@ -185,7 +185,15 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     register(bob, email="bob@example.com")
     anon = app.test_client()
     anon.get("/")
-    values = {"website_id": wid, "scan_id": sid, "nid": str(nid)}
+    project = ana.get("/api/projects").get_json()["projects"][0]
+    with db.session() as s:
+        ana_id = str(s.scalar(text("select id from users where email = 'ana@example.com'")))
+    tid = ana.post(f"/api/projects/{project['id']}/targets", json={
+        "hostname": "staging.secret-path.example", "networks": ["10.20.30.0/26"], "ports": [443],
+        "reason": "Ana private site staging tests", "days": 7}).get_json()["target"]["id"]
+    values = {"website_id": wid, "scan_id": sid, "nid": str(nid), "project_id": project["id"],
+              "member_id": ana_id, "target_id": tid,
+              "session_id": ana.get("/api/account/sessions").get_json()["sessions"][0]["id"]}
     checked = 0
     for rule in app.url_map.iter_rules():
         if rule.endpoint == "static" or not rule.arguments:
@@ -203,7 +211,10 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
                         {"data": {"csrf_token": token(client, page), "name": "x", "url": site}}
                 r = getattr(client, method.lower())(path, **kwargs)
                 body = r.get_data(as_text=True)
-                assert r.status_code in (302, 401, 404, 409), f"{who} {method} {rule.rule}: {r.status_code}"
+                allowed = (302, 401, 404, 409)
+                if rule.rule.startswith("/api/admin/"):        # platform-admin routes: 403 to everyone else
+                    allowed += (403,)
+                assert r.status_code in allowed, f"{who} {method} {rule.rule}: {r.status_code}"
                 assert "Ana private site" not in body and "secret-path" not in body and sid not in body, \
                     f"{who} {method} {rule.rule} leaked data"
                 checked += 1
@@ -212,6 +223,7 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     w = ana.get(f"/api/websites/{wid}").get_json()["website"]
     assert w["name"] == "Ana private site" and ana.get(f"/api/scan/{sid}").status_code == 200
     assert ana.get("/api/notifications").get_json()["notifications"][0]["read"] is False
+    assert len(ana.get("/api/account/sessions").get_json()["sessions"]) == 1          # nobody ended Ana's session
 
 
 @pytest.mark.parametrize("target", ["/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example",
@@ -231,14 +243,13 @@ def test_percent_encoded_paths_stay_on_this_site(app):
     assert loc.startswith("/") and not loc.startswith("//") and not urlsplit(loc).netloc
 
 
-def test_sessions_have_an_absolute_lifetime(app, monkeypatch):
-    import webcheck.auth as auth_mod
+def test_sessions_have_an_absolute_lifetime(app, db, monkeypatch):
     c = app.test_client()
     register(c)
     assert "Sign out" in c.get("/websites").get_data(as_text=True)
-    with c.session_transaction() as s:
-        assert "auth_t" in s, "sign-in time not recorded"
-        s["auth_t"] -= auth_mod.SESSION_MAX_AGE + 60                    # signed in 7 days ago, used since
+    with db.session() as s:                                            # signed in 7 days ago, used since
+        s.execute(text("update user_sessions set created_at = now() - interval '7 days 1 minute', "
+                       "expires_at = now() - interval '1 minute'"))
     r = c.get("/websites")
     assert r.status_code == 302 and "/login" in r.headers["Location"]
 
@@ -431,10 +442,10 @@ def test_create_user_command_makes_closed_registration_usable(db, monkeypatch, c
     assert AuthService(db, "x").authenticate("admin@example.com", "a-long-admin-password", "cli-test")
 
 
-def test_production_cookie_is_host_prefixed_and_locked_down(database_url, tmp_path):
+def test_production_cookie_is_host_prefixed_and_locked_down(app_role_url, tmp_path):
     from app import create_app
     from config import load_settings
-    a = create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": database_url, "WEBCHECK_REGISTRATION": "open"}),
+    a = create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": app_role_url, "WEBCHECK_REGISTRATION": "open"}),
                    start_background=False)
     try:
         c = a.test_client()
@@ -452,10 +463,11 @@ def test_production_cookie_is_host_prefixed_and_locked_down(database_url, tmp_pa
 def test_production_warnings_for_risky_but_valid_settings(database_url):
     from config import load_settings
     remote = "postgresql://u:p@db.internal.example:5432/webcheck_test"
-    w = " ".join(load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote, "WEBCHECK_REGISTRATION": "open"}).warnings)
-    assert "sslmode" in w and "WEBCHECK_REGISTRATION=open" in w and "WEBCHECK_REQUIRE_LOGIN" in w
-    ok = load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote + "?sslmode=require", "WEBCHECK_REQUIRE_LOGIN": "1"})
-    assert ok.warnings == ()
+    w = " ".join(load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote, "WEBCHECK_REGISTRATION": "open",
+                                "WEBCHECK_REQUIRE_LOGIN": "0"}).warnings)
+    assert "sslmode" in w and "WEBCHECK_REGISTRATION=open" in w and "WEBCHECK_REQUIRE_LOGIN=0" in w
+    ok = load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote + "?sslmode=require"})   # P0: sign-in by default
+    assert ok.warnings == () and ok.require_login is True
     assert load_settings(PROD).warnings == ()                                     # v1.1 production unchanged
 
 

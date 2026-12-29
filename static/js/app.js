@@ -439,7 +439,7 @@
         <td><div class="url-cell" title="${esc(p.final_url)}">${esc(shortUrl(p.final_url))}${p.redirected ? ' <i class="bi bi-arrow-return-right text-secondary" title="Reached via redirect"></i>' : ""}</div></td>
         <td><span class="code-pill ${cls}">${esc(c)}</span></td>
         <td class="text-secondary">${p.elapsed_ms != null ? Math.round(p.elapsed_ms) + " ms" : "—"}</td>
-        <td class="d-none d-lg-table-cell text-truncate" style="max-width:260px" dir="auto">${title}</td>
+        <td class="d-none d-lg-table-cell text-truncate mw-260" dir="auto">${title}</td>
         <td class="d-none d-md-table-cell text-end">${fmtNum(p.internal_links + p.external_links)}</td>
         <td class="d-none d-md-table-cell text-end">${fmtNum(p.images)}</td>
       </tr>`;

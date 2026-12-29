@@ -198,6 +198,8 @@ Start the server with `python app.py` and open http://127.0.0.1:5000. Then:
 
 ## Quality platform (PostgreSQL)
 
+> ⚠️ **Not production-ready for authenticated browser testing.** Browser automation is not built and must not be enabled, and no internal target may be approved or connected, until the gate in [docs/SECURITY.md](docs/SECURITY.md#gate-before-authenticated-browser-testing) is complete and independently tested. Open findings: [issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3).
+
 Version 2.0 adds a **Website Quality Intelligence Platform** on top of the scanner. It's switched on by setting `WEBCHECK_DATABASE_URL`; without it, WebCheck works exactly as in v1.1 (anonymous, in memory).
 
 ### Set-up
@@ -220,34 +222,45 @@ Registration is **closed by default in production**. Create accounts from the se
 
 ```bash
 python -m webcheck create-user maryam@saha.example
+python -m webcheck grant-admin  security-lead@saha.example   # platform administrator (approves internal targets)
+python -m webcheck deactivate-user leaver@saha.example       # blocks sign-in and ends every session at once
+python -m webcheck grant-app-role webcheck_app               # with the owner's URL: the app role's grants
 ```
+
+All of these are recorded in the audit trail. Security model, browser isolation requirements and pending decisions: [docs/SECURITY.md](docs/SECURITY.md).
 
 ### Deploying to production
 
-- **HTTPS:** serve WebCheck over HTTPS. In production the session cookie is `__Host-session`: Secure, HttpOnly, SameSite=Lax, valid only for this host. A session ends 7 days after sign-in, however much it's used.
+- **Install:** `python -m pip install --require-hashes -r requirements-lock.txt` (CPython 3.12): every package is pinned with its hashes.
+- **Two database roles:** run migrations as the owner, and the app as a separate role with `python -m webcheck grant-app-role <role>` (only INSERT and SELECT on the audit trail). Production refuses to start if the app's role could alter the audit trail ([docs/SECURITY.md](docs/SECURITY.md)).
+- **HTTPS:** serve WebCheck over HTTPS. In production the session cookie is `__Host-session`: Secure, HttpOnly, SameSite=Lax, valid only for this host. Sessions are kept on the server: one ends 7 days after sign-in or after 24 hours unused, and signing out ends it at once, even for a copied cookie.
 - **Reverse proxy:** behind one, set `WEBCHECK_TRUST_PROXY` to the number of proxies, and make sure WebCheck can't be reached directly. Otherwise every user shares the proxy's address for rate limits; WebCheck logs a warning when it sees forwarded headers without a trusted proxy.
-- **Internal deployments:** set `WEBCHECK_REQUIRE_LOGIN=1` so the scanner isn't available to visitors who aren't signed in.
+- **Sign-in required:** in production with a database, the scanner and its API need sign-in by default, like the rest of the platform. `WEBCHECK_REQUIRE_LOGIN=0` opens the scanner to visitors (with a start-up warning).
 - **Remote database:** use `?sslmode=require` (or `verify-full`) in `WEBCHECK_DATABASE_URL`. Production start-up warns about this, about open registration and about anonymous scanning.
 - **Several processes:** gunicorn with several workers, `--preload` included, is supported:
   - sign-in limits, monitoring and alerts are coordinated through the database
   - each worker opens its own database connections and starts its own maintenance thread
-  - each process runs up to 3 scans at a time
+  - each process runs up to 3 scans at a time (limits are per process until the separate worker service: [docs/WORKER_ARCHITECTURE.md](docs/WORKER_ARCHITECTURE.md))
+  - a scan can be cancelled through any process
+- **Migrations:** `python -m webcheck migrate` takes a database lock, so several instances may run it at once.
 
   Example: `gunicorn -w 2 --threads 8 -b 0.0.0.0:8000 app:app`.
 
 ### What it adds
 
 - **Accounts.** Register, sign in and sign out.
-  - Passwords are stored only as Werkzeug scrypt hashes and need at least 10 characters; common passwords are refused.
+  - Passwords are stored only as scrypt hashes (N=2^15, r=8, p=3, an OWASP-equivalent setting) and need at least 10 characters; common passwords are refused. Older hashes are upgraded at the next sign-in.
   - Rate limits are stored in PostgreSQL, so they hold across every process:
     - each e-mail address is locked for 15 minutes after 10 failed sign-ins
     - each IP address may try 30 sign-ins per 10 minutes and 10 sign-ups per hour
   - The lockout counts failures per address whether or not an account exists, so it doesn't reveal which addresses have accounts. Counters store HMAC keys, never raw IP or e-mail addresses.
   - Every form carries a CSRF token.
-  - "Sign out everywhere" ends all of a user's sessions.
+  - Sessions are kept on the server. "Sign out everywhere" ends all of a user's sessions, and users can see and end their sessions (`/api/account/sessions`).
   - Anonymous scans made in a browser just before signing in move into the account.
-- **Strict data isolation.** Every query is scoped to the signed-in user. Another user's website, scan, report or notification answers "not found", which also hides that it exists. Anonymous scans stay tied to their browser session, as in v1.1.
-- **Websites.** Add up to 50 websites, rename them or delete them. A website's address is checked against the same SSRF rules as a scan when it's added, and again before every scan.
+- **Projects and roles.** Websites belong to projects. Each account has a personal project; team projects have members who are viewers, testers, admins or owners. One permission table decides every action ([`webcheck/policy.py`](webcheck/policy.py)). Non-members get "not found", which also hides that something exists; members whose role is too low get "not allowed" (403). Anonymous scans stay tied to their browser session, as in v1.1. (Projects and members are managed through the JSON API for now; the pages use the personal project.)
+- **Audit trail.** Sign-ins, sign-outs, account, project, membership, website, scan and target changes, and refused actions are recorded in an append-only table. Project admins see their project's events; platform administrators see all of them.
+- **Internal targets.** A project admin can request access to an internal staging host. A platform administrator other than the requester approves it, for at most 90 days. Nothing is approved by default, and nothing connects to internal targets yet: this is the groundwork for isolated browser testing ([docs/SECURITY.md](docs/SECURITY.md)).
+- **Websites.** Add up to 50 websites per project, rename them or delete them. A website's address is checked against the same SSRF rules as a scan when it's added, and again before every scan.
 - **Monitoring.** Daily or weekly scheduled scans per website, which can be turned on or off. The scheduler:
   - runs in every process and claims due websites with `FOR NO KEY UPDATE SKIP LOCKED`
   - never starts two overlapping scans of one website (also enforced by a partial unique index)
@@ -272,21 +285,25 @@ python -m webcheck create-user maryam@saha.example
 
 | Table | Holds |
 |---|---|
-| `users` | Accounts: e-mail (unique regardless of letter case), scrypt hash, lockout fields, `session_version` |
-| `websites` | Each user's websites and their monitoring settings (`monitoring_enabled`, `monitoring_frequency`, `next_scan_at`) |
-| `scans` | Every scan: owner (a user, or an anonymous session), website, trigger (`manual` or `scheduled`), status, heartbeat, the full engine result as JSONB (so the PDF and the results view work unchanged), summary columns and the health score with its formula version |
+| `users` | Accounts: e-mail (unique regardless of letter case), scrypt hash, lockout fields, `is_platform_admin` |
+| `projects`, `project_members` | Projects (one personal project per user) and each member's role |
+| `user_sessions` | Server-side sessions: token hash, expiry, last use, revocation |
+| `audit_events` | Append-only security audit trail |
+| `internal_targets` | Requested and approved internal hosts, with networks, ports and expiry |
+| `websites` | Each project's websites and their monitoring settings (`monitoring_enabled`, `monitoring_frequency`, `next_scan_at`) |
+| `scans` | Every scan: owner (a user, or an anonymous session), website, trigger (`manual` or `scheduled`), status, heartbeat and lease (the process holding it), the full engine result as JSONB (so the PDF and the results view work unchanged), summary columns and the health score with its formula version |
 | `findings` | One row per finding, with its fingerprint (for comparison across scans) |
 | `notifications` | In-app alerts; `dedupe_key` is unique per user |
 | `alerted_issues` | When each issue of a website was last alerted (no repeats within 7 days) |
-
 | `rate_limits` | Shared rate-limit counters (sliding window); keys are HMACs |
 
-The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0007`. Each can be downgraded, and a test checks that the models and migrations match.
+The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0013`. Each can be downgraded, and a test checks that the models and migrations match.
 
 ### Reliability
 
 - **Saved before shown as finished.** A finished scan is saved before it's shown as finished, so a scan that reads "completed" is already stored. A database error when a scan starts refuses the start with HTTP 503 and leaves nothing behind. An error while saving, scoring or alerting is logged and never breaks the scan itself.
-- **Crashes and restarts.** The process running a scan keeps a heartbeat. Scans whose heartbeat stops, after a crash or restart, are marked failed after 5 minutes, which also works safely with several processes.
+- **Crashes and restarts.** The process running a scan keeps a heartbeat and a lease on it. Scans whose heartbeat stops, after a crash or restart, are marked failed after 5 minutes, which also works safely with several processes. A process that stalled and wakes up after that stops its scan and never overwrites the recovered result.
+- **No waiting on the database under the job lock.** Starting a scan saves it without holding the lock that other requests need (before P0 one slow save delayed another user's scan list by 3 s; now about 0.01 s).
 - **Timeouts.** Database sessions use `lock_timeout = 10s` and `statement_timeout = 60s`, so a lock conflict or a runaway query raises an error instead of hanging.
 - **Failed saves are retried.** If the database is briefly unreachable when a scan finishes, the result is kept in memory and the save is retried every minute. Meanwhile the scan isn't mistaken for a crashed one.
 - **Forked workers.** Workers created by fork (`gunicorn --preload`) never reuse their parent's database connections.
@@ -295,7 +312,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 568 tests, all passing
+### Automated tests: 743 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -303,17 +320,23 @@ python -m pytest -q
 
 The suite starts its own local test website with deliberate problems, so it needs **no internet access**.
 
-Version 2.0.0a1 was installed from a clean copy (new virtual environment and `pip install -r requirements.txt`) and tested on each Python version against PostgreSQL 16, with the database tests required:
+Version 2.0.0a2 was tested on each Python version in a new virtual environment (`pip install -r requirements.txt`) against PostgreSQL 16, with the database tests required and a separate application database role (`WEBCHECK_TEST_APP_DATABASE_URL`):
 
 | Python | Result |
 |---|---|
-| 3.10 | 559 passed, 2 skipped |
-| 3.11 | 559 passed, 2 skipped |
-| 3.12 | 559 passed, 2 skipped |
-| 3.13 | 559 passed, 2 skipped |
-| 3.14 | 559 passed, 2 skipped |
+| 3.10 | 734 passed, 2 skipped |
+| 3.11 | 734 passed, 2 skipped |
+| 3.12 | 734 passed, 2 skipped |
+| 3.13 | 743 passed (browser tests included) |
+| 3.14 | 734 passed, 2 skipped |
 
-The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **568 passed**.
+The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **743 passed**.
+
+P0 regression tests (each reproduces a confirmed issue or pins a new control):
+`test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),
+`test_sessions_revocation.py` (copied-cookie revocation), `test_lock_io.py` (database I/O under the job lock),
+`test_worker_leases.py` (leases, cross-process cancel), `test_route_coverage.py` (audit and role checks generated from the URL map), `test_review_round2.py` (fixes from the independent review), `test_p0_hardening.py` (hashing, defaults, CSP,
+development bypass, concurrent migrations).
 
 ### Browser tests: 9/9 passed
 
@@ -525,11 +548,11 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_WAKE_WAIT_SECONDS` | `90` | How long to wait for a sleeping site (a hosting cold start) before reporting it as temporarily unavailable (0–240) |
 | `WEBCHECK_LOG_FORMAT` | `text`; **`json` in production** | `json` writes one JSON object per line, for log collectors |
 | `WEBCHECK_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. Polling and static-file requests are logged at `DEBUG`. |
-| `WEBCHECK_DEV_ALLOW_HOSTS` | empty | **For testing only.** A comma-separated list of hosts, such as `127.0.0.1`, that may bypass the private-address block. **Refused in production.** |
+| `WEBCHECK_DEV_ALLOW_HOSTS` | empty | **For testing only.** A comma-separated list of hosts, such as `127.0.0.1`, that may bypass the private-address block, and then only to reach **loopback** addresses. **Refused in production**, and ignored whenever `WEBCHECK_ENV=production`. |
 | `FLASK_DEBUG` | off | Set `1` for the Flask debugger (development only). **Refused in production.** |
 | `WEBCHECK_DATABASE_URL` | empty | PostgreSQL URL (`postgresql://user:password@host:5432/db`). Turns on the quality platform: accounts, websites, history, monitoring and alerts. It's never printed or logged. |
 | `WEBCHECK_REGISTRATION` | `open`; **`closed` in production** | `closed` hides the sign-up page; create accounts with `python -m webcheck create-user`. |
-| `WEBCHECK_REQUIRE_LOGIN` | off | `1` requires signing in for the scanner and its API too: no anonymous scanning. Needs `WEBCHECK_DATABASE_URL`. |
+| `WEBCHECK_REQUIRE_LOGIN` | on in production with a database; otherwise off | `1` requires signing in for the scanner and its API too: no anonymous scanning. Needs `WEBCHECK_DATABASE_URL`. `0` allows anonymous scanning. |
 
 ### Logging
 
@@ -607,6 +630,18 @@ With the quality platform on, these endpoints need a signed-in session. Errors a
 | `GET /api/dashboard` | Everything on the dashboard |
 | `GET /api/notifications` | Your alerts (`?unread=1`), with the unread count |
 | `POST /api/notifications/<id>/read`, `POST /api/notifications/read-all` | Mark alerts as read |
+| `GET` / `POST /api/projects` | Your projects and your role in each, or create one: `{"name": "..."}` |
+| `GET` / `PATCH /api/projects/<id>` | Read or rename (owner) a project |
+| `GET` / `POST /api/projects/<id>/members` | List members, or add one (owner): `{"email": "...", "role": "viewer|tester|admin|owner"}` |
+| `PATCH` / `DELETE /api/projects/<id>/members/<user>` | Change a role (owner), or remove a member (owner; anyone may leave). A project keeps at least one owner. |
+| `GET /api/projects/<id>/audit` | The project's audit events (admin; `?limit=`, `?before=`) |
+| `GET` / `POST /api/projects/<id>/targets` | Internal targets, or request one (admin): `{"hostname", "networks", "ports", "reason", "days"}` |
+| `POST /api/targets/<id>/revoke` | Revoke a target (project admin or platform administrator) |
+| `GET /api/admin/targets`, `POST /api/admin/targets/<id>/approve` or `/reject` | Review requests (platform administrators; not your own) |
+| `GET /api/admin/audit` | The full audit trail (platform administrators) |
+| `GET /api/account/sessions`, `POST /api/account/sessions/<id>/revoke` | Your active sessions; end one |
+
+`POST /api/websites` also takes `"project_id"` (default: your personal project). Members whose role doesn't allow an action get `403`; non-members get `404`. `POST /api/scan/<id>/cancel` answers `202` with `"pending": true` when another server process holds the scan; it stops at that process's next heartbeat.
 
 ---
 

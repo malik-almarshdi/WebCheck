@@ -26,16 +26,38 @@ ALLOWED_PORTS = {80, 443, 8080, 8443}
 MAX_URL_LENGTH = 2048
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
+# ---- the shared never-allowed policy (P0 review R-01) -------------------------------------------
+# One list, used by this module (HTTP scans) and by webcheck/egress.py (the browser workers' egress
+# rule). Nothing reaches these, whatever is configured or approved. Sources: AWS, Google Cloud, Azure,
+# Oracle Cloud and Alibaba Cloud instance-metadata documentation.
+METADATA_HOSTNAMES = frozenset({
+    "metadata", "metadata.google.internal", "metadata.goog", "instance-data",
+    "instance-data.ec2.internal", "metadata.azure.com", "metadata.oraclecloud.com",
+})
+METADATA_SUFFIXES = (".metadata.google.internal",)
+NEVER_ALLOWED_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",          # unspecified, loopback, link-local (AWS/GCP/Azure/Oracle metadata)
+    "100.100.100.200/32",                                   # Alibaba Cloud metadata
+    "192.0.0.0/24",                                         # IETF protocol assignments (incl. Oracle 192.0.0.192)
+    "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",     # multicast, reserved, broadcast
+    "::/128", "::1/128", "fe80::/10", "ff00::/8",            # unspecified, loopback, link-local, multicast
+    "fd00:ec2::254/128",                                    # AWS metadata over IPv6
+    "fd20:ce::254/128",                                     # Google Cloud metadata over IPv6
+))
+
+
+def is_metadata_host(host: str) -> bool:
+    host = (host or "").lower().rstrip(".").strip("[]")
+    return host in METADATA_HOSTNAMES or host.endswith(METADATA_SUFFIXES)
+
+
 BLOCKED_HOSTNAMES = {
     "localhost",
     "localhost.localdomain",
     "ip6-localhost",
     "ip6-loopback",
-    "metadata",
-    "metadata.google.internal",
-    "instance-data",
-}
-BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".intranet", ".lan", ".home.arpa", ".corp")
+} | set(METADATA_HOSTNAMES)
+BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".intranet", ".lan", ".home.arpa", ".corp") + METADATA_SUFFIXES
 
 
 class UnsafeURLError(ValueError):
@@ -55,10 +77,25 @@ def _dev_allowed_hosts() -> set[str]:
     """Hosts explicitly allowed for local development/testing only.
 
     Set ``WEBCHECK_DEV_ALLOW_HOSTS=127.0.0.1`` to let the test-suite scan a local
-    fixture site. Never set this in production.
+    fixture site. Never set this in production: config.py refuses it there, and it
+    is ignored here whenever ``WEBCHECK_ENV=production`` (defence in depth). Even
+    when set, a listed host may only reach **loopback** addresses (P0, F-16): the
+    switch can never open private networks or cloud metadata.
     """
+    if os.environ.get("WEBCHECK_ENV", "").strip().lower() == "production":
+        return set()
     raw = os.environ.get("WEBCHECK_DEV_ALLOW_HOSTS", "")
     return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
+def _is_loopback(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
 
 
 # RFC 6052 well-known NAT64 prefix: the IPv4 destination is the last 32 bits.
@@ -90,6 +127,23 @@ def embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     return None
 
 
+def never_allowed(addr: str) -> bool:
+    """True for addresses nothing may reach (NEVER_ALLOWED_NETWORKS), also inside IPv4-mapped,
+    NAT64 and 6to4 IPv6 forms, and for anything that is not a plain IP address."""
+    if not addr or "%" in addr:
+        return True
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return True
+    candidates = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        v4 = embedded_ipv4(ip)
+        if v4 is not None:
+            candidates.append(v4)
+    return any(c.version == n.version and c in n for c in candidates for n in NEVER_ALLOWED_NETWORKS)
+
+
 def is_public_ip(ip_str: str) -> bool:
     """True only for globally routable unicast destinations.
 
@@ -99,6 +153,8 @@ def is_public_ip(ip_str: str) -> bool:
     64:ff9b::a9fe:a9fe (169.254.169.254) stays blocked.
     """
     if not ip_str or "%" in ip_str:   # zone/scope ids only occur on link-local addresses
+        return False
+    if never_allowed(ip_str):         # the shared list wins over everything else
         return False
     try:
         ip = ipaddress.ip_address(ip_str)
@@ -124,7 +180,9 @@ class BlockedDestinationError(UnsafeURLError):
 
 def destination_allowed(host: str, ip_str: str) -> bool:
     host = (host or "").lower().rstrip(".").strip("[]")
-    return host in _dev_allowed_hosts() or is_public_ip(ip_str)
+    if is_public_ip(ip_str):
+        return True
+    return host in _dev_allowed_hosts() and _is_loopback(ip_str)       # bypass: loopback only (F-16)
 
 
 def resolve_public_addresses(host: str, port: int) -> list[str]:
@@ -222,6 +280,9 @@ def validate_url(url: str, resolve: bool = True) -> SafeURL:
             except (socket.gaierror, UnicodeError) as exc:
                 raise UnsafeURLError(f"Could not resolve host '{host}'.") from exc
             addresses = tuple(dict.fromkeys(i[4][0] for i in infos))
+            if not all(destination_allowed(host, a) for a in addresses):
+                raise UnsafeURLError("The development bypass only reaches loopback addresses; "
+                                     "this host resolves to a private or internal network address.")
         else:
             try:
                 addresses = tuple(resolve_public_addresses(host, port))

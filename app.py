@@ -93,15 +93,35 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         except BaseException:
             db.dispose()                            # do not leak pooled connections when refusing to start
             raise
+        try:                                        # R-06: the app role must not be able to alter the audit trail
+            risk = db.audit_tamper_risk()
+        except BaseException:
+            db.dispose()
+            raise
+        if risk:
+            msg = (f"Audit trail not protected: {risk}. Connect the app as a separate role with only INSERT and "
+                   "SELECT on audit_events: python -m webcheck grant-app-role <role> (see docs/SECURITY.md).")
+            if settings.is_production:
+                db.dispose()
+                raise DatabaseError(msg)
+            log.warning(msg, extra={"event": "audit_role_not_separated"})
         store = ScanStore(db)
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
+        from webcheck.audit import AuditLog
+        from webcheck.projects import ProjectService
+        audit = app.extensions["webcheck_audit"] = AuditLog(db)
+        projects = app.extensions["webcheck_projects"] = ProjectService(db, audit)
+        from webcheck.egress import TargetService
+        app.extensions["webcheck_targets"] = TargetService(db, audit)
         from webcheck.auth import AuthService, create_blueprint
-        app.extensions["webcheck_auth"] = AuthService(db, settings.secret_key)
+        app.extensions["webcheck_auth"] = AuthService(db, settings.secret_key, audit=audit)
         app.register_blueprint(create_blueprint(settings))
+        from webcheck.web_projects import bp as projects_bp
+        app.register_blueprint(projects_bp)
         from webcheck.web_websites import bp as websites_bp
         from webcheck.websites import WebsiteService
-        app.extensions["webcheck_websites"] = WebsiteService(db)
+        app.extensions["webcheck_websites"] = WebsiteService(db, projects, audit)
         from webcheck.history import HistoryService
         app.extensions["webcheck_history"] = HistoryService(db)
         from webcheck.notifications import NotificationService
@@ -126,6 +146,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         maintenance.add_task("scheduler", scheduler.tick)
         from webcheck.ratelimit import purge_old
         maintenance.add_task("purge_rate_limits", lambda: purge_old(store.db))
+        maintenance.add_task("purge_sessions", app.extensions["webcheck_auth"].sessions.purge)
         app.extensions["webcheck_scheduler"] = scheduler
         app.extensions["webcheck_maintenance"] = maintenance
         if start_background:
@@ -154,11 +175,32 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         uid = user_id()
         return f"user:{uid}" if uid is not None else owner_id()
 
+    def visible_websites() -> set:
+        """Website ids the signed-in user may see (once per request)."""
+        if "visible_websites" not in g:
+            g.visible_websites = (app.extensions["webcheck_websites"].visible_ids(user_id())
+                                  if store is not None and user_id() is not None else set())
+        return g.visible_websites
+
     def can_see(job) -> bool:
+        """Same rule as the database (webcheck/policy.py): website scans through the project,
+        typed-in scans only by whoever ran them."""
         uid = user_id()
         if uid is not None:
+            if job.meta.get("website_id") is not None:
+                return job.meta["website_id"] in visible_websites()
             return job.meta.get("user_id") == uid
-        return job.meta.get("user_id") is None and job.owner == owner_id()
+        return job.meta.get("user_id") is None and job.meta.get("website_id") is None and job.owner == owner_id()
+
+    def may_cancel(job) -> bool:
+        if not can_see(job):
+            return False
+        wid = job.meta.get("website_id")
+        if wid is None:
+            return True
+        from webcheck.policy import allows
+        found = app.extensions["webcheck_websites"].get_with_role(user_id(), wid)
+        return found is not None and allows(found[1], "scan.cancel")
 
     def api_error(message: str, status: int):
         return jsonify({"ok": False, "error": message}), status
@@ -226,8 +268,9 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         resp.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; "
-            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; "
+            "object-src 'none'",
         )
         resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
         resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
@@ -297,6 +340,9 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             return resp, status
         except JobLimitError as exc:            # per-session / per-client limits
             return api_error(str(exc), 429)
+        if store is not None:                   # F-03: who scanned what (URL stored with secrets redacted)
+            app.extensions["webcheck_audit"].record_now(actor_id=user_id(), action="scan.start", target_type="scan",
+                                                        target_id=job.id, details={"url": url})
         return jsonify({"ok": True, "scan": job.public(include_result=False)}), 202
 
     def find_scan(scan_id: str, include_result: bool):
@@ -322,9 +368,40 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
     @app.post("/api/scan/<scan_id>/cancel")
     def cancel_scan(scan_id):
         job = jobs.peek(scan_id) if SCAN_ID_RE.fullmatch(scan_id) else None
+        if job is not None and can_see(job) and not may_cancel(job):
+            from webcheck.policy import Forbidden
+            raise Forbidden()
+        if job is None and store is not None and SCAN_ID_RE.fullmatch(scan_id):
+            return cancel_elsewhere(scan_id)
         if job is None or not can_see(job) or not jobs.cancel(scan_id, job.owner):
             return api_error("Scan is not running.", 409)
+        if store is not None and user_id() is not None:
+            wid = job.meta.get("website_id")
+            site = app.extensions["webcheck_websites"].get(user_id(), wid) if wid else None
+            app.extensions["webcheck_audit"].record_now(
+                actor_id=user_id(), action="scan.cancel", project_id=site.project_id if site else None,
+                target_type="scan", target_id=scan_id)
         return jsonify({"ok": True})
+
+    def cancel_elsewhere(scan_id: str):
+        """The scan runs in another process: record the request; that process stops it on its next heartbeat."""
+        row = store.get_visible(scan_id, user_id(), owner_id())
+        if row is None or row.status not in ("queued", "running"):
+            return api_error("Scan is not running.", 409)
+        project_id = None
+        if row.website_id is not None:
+            from webcheck.policy import Forbidden, allows
+            found = app.extensions["webcheck_websites"].get_with_role(user_id(), row.website_id)
+            if found is None or not allows(found[1], "scan.cancel"):
+                raise Forbidden()
+            project_id = found[0].project_id
+        if not store.request_cancel(scan_id):
+            return api_error("Scan is not running.", 409)
+        if user_id() is not None:
+            app.extensions["webcheck_audit"].record_now(actor_id=user_id(), action="scan.cancel",
+                                                        project_id=project_id, target_type="scan",
+                                                        target_id=scan_id, details={"cross_process": True})
+        return jsonify({"ok": True, "pending": True}), 202
 
     @app.get("/api/scans")
     def recent_scans():
@@ -370,6 +447,39 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                          download_name=filename, max_age=0)
 
     # ---- Errors -----------------------------------------------------------------------
+    from webcheck.policy import Forbidden
+
+    @app.errorhandler(Forbidden)
+    def forbidden(e):
+        """A member whose role is too low (or a non-administrator on an admin route): 403, audited."""
+        user = g.get("user")
+        if store is not None:
+            app.extensions["webcheck_audit"].record_now(
+                actor_id=user.id if user else None, action="authz.denied", outcome="denied",
+                details={"method": request.method, "path": redact_path(request.path),
+                         "endpoint": request.endpoint})
+        log.warning("action refused by role", extra={"event": "authz_denied", "path": redact_path(request.path)})
+        if request.path.startswith("/api/"):
+            return api_error(str(e), 403)
+        return render_template("403.html", message=str(e)), 403
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    @app.errorhandler(SQLAlchemyError)
+    @app.errorhandler(DatabaseError)
+    def database_unavailable(e):
+        """Database down or failing: fail closed with 503. Nobody is let in, nothing is half-done
+        on purpose, and a sign-out that could not reach the server keeps the cookie so it can be retried."""
+        log.error("database unavailable", extra={"event": "database_unavailable", "path": redact_path(request.path),
+                                                 "error": e.__class__.__name__})
+        msg = "WebCheck's database is temporarily unavailable. Please try again shortly."
+        if request.path.startswith("/api/"):
+            resp, status = api_error(msg, 503)
+        else:
+            resp, status = app.response_class(msg, mimetype="text/plain"), 503
+        resp.headers["Retry-After"] = "30"
+        return resp, status
+
     @app.errorhandler(404)
     def not_found(e):
         if request.path.startswith("/api/"):

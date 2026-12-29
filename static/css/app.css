@@ -359,3 +359,13 @@ a { color: var(--wc-blue-2); }
 @media (max-width: 1199.98px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 575.98px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .delta-down-strong { color: #fca5a5; } .delta-up-strong { color: #86efac; }
+
+/* P0 (F-14): utility classes replacing inline style attributes, so the CSP needs no 'unsafe-inline' */
+.w-start { width: 0; }
+.col-w-36 { width: 36px; }
+.col-w-90 { width: 90px; }
+.col-w-110 { width: 110px; }
+.col-w-120 { width: 120px; }
+.col-w-130 { width: 130px; }
+.mw-260 { max-width: 260px; }
+.mw-560 { max-width: 560px; }
