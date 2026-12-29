@@ -46,6 +46,8 @@ class Settings:
     database_url: str | None = field(default=None, repr=False)   # contains a password: never printed
     registration_open: bool = True     # WEBCHECK_REGISTRATION=open|closed; closed by default in production
     require_login: bool = False        # WEBCHECK_REQUIRE_LOGIN; on by default in production with a database
+    embedded_workers: int = 3          # WEBCHECK_EMBEDDED_WORKERS: scan worker threads inside each web process
+    max_active_scans: int = 13         # WEBCHECK_MAX_ACTIVE_SCANS: queued + running scans, server-wide
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -154,7 +156,12 @@ def load_settings(environ=None) -> Settings:
                           "with WEBCHECK_TRUST_PROXY=1), or use WEBCHECK_ENV=development for local testing.")
 
     # validated here so a bad value fails at start-up; jobs.py reads the same variable
-    _int(environ, "WEBCHECK_MAX_QUEUED_SCANS", 10, 1, 100)
+    max_queued = _int(environ, "WEBCHECK_MAX_QUEUED_SCANS", 10, 1, 100)
+    # P1 durable queue: the server-wide cap on queued + running scans (all processes together), and how
+    # many worker threads each web process runs. Production runs workers as their own service
+    # (python -m webcheck worker), so it defaults to none in the web processes.
+    max_active_scans = _int(environ, "WEBCHECK_MAX_ACTIVE_SCANS", 3 + max_queued, 1, 1000)
+    embedded_workers = _int(environ, "WEBCHECK_EMBEDDED_WORKERS", 0 if production else 3, 0, 32)
 
     log_format = (environ.get("WEBCHECK_LOG_FORMAT") or ("json" if production else "text")).strip().lower()
     if log_format not in LOG_FORMATS:
@@ -186,6 +193,9 @@ def load_settings(environ=None) -> Settings:
         if not require_login:
             warnings.append("WEBCHECK_REQUIRE_LOGIN=0: visitors who are not signed in can use the scanner. "
                             "Remove it (sign-in is required by default in production) for an internal deployment.")
+        if embedded_workers == 0:
+            warnings.append("No scan workers run in this web process (WEBCHECK_EMBEDDED_WORKERS=0): run "
+                            "'python -m webcheck worker' as a separate service, or scans stay queued.")
         if _db_needs_tls(database_url):
             warnings.append("The database is not on this machine and WEBCHECK_DATABASE_URL has no sslmode: "
                             "add ?sslmode=require (or verify-full) so the connection is encrypted.")
@@ -205,5 +215,7 @@ def load_settings(environ=None) -> Settings:
         database_url=database_url,
         registration_open=registration == "open",
         require_login=require_login,
+        embedded_workers=embedded_workers,
+        max_active_scans=max_active_scans,
         warnings=tuple(warnings),
     )

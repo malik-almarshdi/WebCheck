@@ -127,8 +127,11 @@ class ScanStore:
 
     MAX_UNSAVED = 500
 
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, progress_seconds: float | None = None):
         self.db = db
+        # how often a running scan's progress and heartbeat are written; None = HEARTBEAT_SECONDS
+        # (the durable-queue workers use about a second, so the UI follows the scan from the database)
+        self.progress_seconds = progress_seconds
         self._worker = (None, None)                  # (pid, id): a new id after fork
         self._beats: dict[str, float] = {}
         self._beats_lock = threading.Lock()
@@ -190,8 +193,10 @@ class ScanStore:
     def job_progress(self, job) -> None:
         """Heartbeat: at most one small UPDATE every HEARTBEAT_SECONDS per scan."""
         now_m = time.monotonic()
+        interval = HEARTBEAT_SECONDS if self.progress_seconds is None else min(self.progress_seconds,
+                                                                                 HEARTBEAT_SECONDS)
         with self._beats_lock:
-            if now_m - self._beats.get(job.id, 0) < HEARTBEAT_SECONDS:
+            if now_m - self._beats.get(job.id, 0) < interval:
                 return
             self._beats[job.id] = now_m
         with job.lock:
@@ -278,6 +283,16 @@ class ScanStore:
                 pages_scanned=summary.get("pages_scanned"), total_issues=summary.get("total_issues"),
                 severity_counts=summary.get("severity_counts"))
         with self.db.session() as s:
+            # Review N-09: lock the website before the scan row, the same order as deleting a website
+            # (website, then its scans by cascade). Without this, a delete and a save each held one lock
+            # and waited for the other: a deadlock. If the website is gone, so is the scan.
+            website_id = job.meta.get("website_id")
+            if website_id is not None:
+                from webcheck.models import Website
+                if s.scalar(select(Website.id).where(Website.id == website_id)
+                            .with_for_update(read=True, key_share=True)) is None:      # FOR KEY SHARE
+                    log.info("website deleted; scan not saved", extra={"event": "scan_save_skipped", "scan_id": job.id})
+                    return
             res = s.execute(update(Scan).where(Scan.id == job.id, self._held()).values(**values))
             if not res.rowcount:      # deleted with its website, or recovered by another process (lease lost)
                 log.info("scan no longer held here; not saved", extra={"event": "scan_save_skipped",

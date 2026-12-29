@@ -54,16 +54,24 @@ class SharedRateLimiter:
     def _effective(self, cur_hits: int, prev_hits: int, elapsed: float) -> float:
         return cur_hits + prev_hits * (1.0 - elapsed)
 
-    def hit(self, key: str, now: float | None = None) -> bool:
-        """Count one event; True while the effective count stays within the limit."""
+    def hit(self, key: str, now: float | None = None, session=None) -> bool:
+        """Count one event; True while the effective count stays within the limit.
+
+        With ``session``, the count joins that transaction (a refused or failed caller rolls it back,
+        and no second connection is needed while the caller holds locks: P1 queue)."""
         now = time.time() if now is None else now
         cur, prev, elapsed = self._windows(now)
         b = self.bucket(key)
-        with self.db.session() as s:
+
+        def count(s):
             cur_hits = s.execute(_UPSERT, {"bucket": b, "start": cur}).scalar_one()
             prev_hits = s.execute(text("SELECT hits FROM rate_limits WHERE bucket = :b AND window_start = :p"),
                                   {"b": b, "p": prev}).scalar() or 0
-        return self._effective(cur_hits, prev_hits, elapsed) <= self.limit
+            return self._effective(cur_hits, prev_hits, elapsed) <= self.limit
+        if session is not None:
+            return count(session)
+        with self.db.session() as s:
+            return count(s)
 
     def count(self, key: str, now: float | None = None) -> float:
         """Effective count without counting a new event."""

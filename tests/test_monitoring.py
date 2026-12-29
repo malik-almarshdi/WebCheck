@@ -235,8 +235,7 @@ def test_server_busy_defers_without_skipping(app, ana, db, site, gate, monkeypat
     sched: Scheduler = app.extensions["webcheck_scheduler"]
     monkeypatch.setattr(sched, "spare_capacity", lambda: 5)                  # pretend there is room...
     m = app.extensions["webcheck_jobs"]
-    monkeypatch.setattr(m, "max_queued", 0)
-    monkeypatch.setattr(m, "max_workers", 0)                                # ...but the queue refuses
+    monkeypatch.setattr(m, "_max_active", 0)                                # ...but the queue refuses
     assert sched.tick()["deferred"] == 1
     assert site_row(db, wid).next_scan_at <= datetime.now(timezone.utc)    # still due
 

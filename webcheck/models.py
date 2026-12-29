@@ -164,6 +164,12 @@ class Scan(Base):
     lease_owner: Mapped[str | None] = mapped_column(String(64))
     # set by a cancel request handled in any process; the holding process sees it on its next heartbeat
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # P1 durable queue (webcheck/queue.py): one active scan per owner_key across every process;
+    # workers claim by (priority, created_at) once available_at has passed; attempts counts claims.
+    owner_key: Mapped[str | None] = mapped_column(String(100))
+    priority: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     findings: Mapped[list["Finding"]] = relationship(back_populates="scan", cascade="all, delete-orphan",
                                                      passive_deletes=True, order_by="Finding.position")
@@ -179,6 +185,9 @@ class Scan(Base):
         Index("uq_scans_website_active", "website_id", unique=True,
               postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
         Index("ix_scans_active_heartbeat", "heartbeat_at", postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
+        Index("uq_scans_owner_active", "owner_key", unique=True,
+              postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES) + " AND owner_key IS NOT NULL")),
+        Index("ix_scans_claim", "priority", "created_at", postgresql_where=text("status = 'queued'")),
     )
 
 
@@ -354,3 +363,15 @@ class UserSession(Base):
         Index("ix_user_sessions_user_active", "user_id", postgresql_where=text("revoked_at IS NULL")),
         Index("ix_user_sessions_expires", "expires_at"),
     )
+
+
+class ScanWorker(Base):
+    """A running scan-worker pool (P1): for health checks and operations, not for correctness."""
+    __tablename__ = "scan_workers"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)          # host:pid:random (= lease owner)
+    threads: Mapped[int] = mapped_column(SmallInteger)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_scan_workers_seen", "last_seen_at"),)

@@ -177,7 +177,7 @@ def test_database_blocks_overlapping_scans_from_another_process(ana, app, db, si
     r = ana.post(f"/api/websites/{wid}/scan")
     assert r.status_code == 429 and "already running" in r.get_json()["error"]
     m = app.extensions["webcheck_jobs"]
-    assert m.active_count() == 0 and m.pending_count() == 0
+    assert m.active_count() == 1 and m.pending_count() == 0       # only the other process's row
     assert issubclass(ScanAlreadyActive, jobs.JobLimitError)
 
 

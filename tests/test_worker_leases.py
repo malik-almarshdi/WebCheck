@@ -116,11 +116,8 @@ def test_leases_are_per_process_and_change_after_fork(db):
 # ---- cancel from any process ---------------------------------------------------------------------
 @pytest.fixture()
 def two_apps(db, tmp_path, monkeypatch, fast_heartbeat):
-    import os
-    a = make_app(db, tmp_path / "a")
-    b = make_app(db, tmp_path / "b")
-    a.extensions["webcheck_store"]._worker = (os.getpid(), "process-a")
-    b.extensions["webcheck_store"]._worker = (os.getpid(), "process-b")
+    a = make_app(db, tmp_path / "a")                                    # runs the scans (embedded workers)
+    b = make_app(db, tmp_path / "b", WEBCHECK_EMBEDDED_WORKERS="0")    # holds nothing (P1 durable queue)
     yield a, b
     for app in (a, b):
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
@@ -139,9 +136,9 @@ def test_a_scan_can_be_cancelled_through_another_process(two_apps, site, monkeyp
     on_b = app_b.test_client()
     login(on_b)
     r = on_b.post(f"/api/scan/{sid}/cancel")                      # process B does not hold the scan
-    assert r.status_code == 202 and r.get_json() == {"ok": True, "pending": True}
-    job = app_a.extensions["webcheck_jobs"].peek(sid)
-    assert _wait(lambda: job.status == "cancelled"), job.status   # A saw it on its next heartbeat
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "pending": True}
+    q = app_a.extensions["webcheck_jobs"]
+    assert _wait(lambda: q.peek(sid).status == "cancelled"), q.peek(sid).status   # A saw it on its next heartbeat
     assert _wait(lambda: on_b.get(f"/api/scan/{sid}").get_json()["scan"]["status"] == "cancelled")
 
 

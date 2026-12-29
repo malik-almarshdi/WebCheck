@@ -9,6 +9,8 @@ Commands:
     grant-admin EMAIL    make an account a platform administrator (approves internal
                          targets, sees the full audit log). Audited.
     revoke-admin EMAIL   remove platform administrator rights. Audited.
+    worker [--threads N] run scan workers (default 3 threads) until SIGTERM: the separate
+                         service that works the durable scan queue (docs/WORKER_ARCHITECTURE.md).
     grant-app-role ROLE  (run with the owner/migration role's URL) give the application's
                          database role what it needs, with only INSERT and SELECT on
                          audit_events. migrate re-applies it when WEBCHECK_APP_DB_ROLE is set.
@@ -38,6 +40,16 @@ def main(argv: list[str]) -> int:
         if os.environ.get("WEBCHECK_APP_DB_ROLE"):
             return _grant_app_role(url, [os.environ["WEBCHECK_APP_DB_ROLE"]])
         return 0
+    if cmd == "worker":
+        threads = 3
+        if len(argv) >= 3 and argv[1] == "--threads":
+            try:
+                threads = max(1, min(32, int(argv[2])))
+            except ValueError:
+                print("Usage: python -m webcheck worker [--threads N]", file=sys.stderr)
+                return 2
+        from webcheck.worker import main as worker_main
+        return worker_main(threads)
     if cmd == "grant-app-role":
         return _grant_app_role(url, argv[1:])
     if cmd == "current":

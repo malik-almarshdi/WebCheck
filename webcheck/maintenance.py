@@ -26,9 +26,12 @@ TICK_SECONDS = 60
 
 
 class Maintenance:
-    def __init__(self, store, jobs, interval: float = TICK_SECONDS):
+    def __init__(self, store, jobs, interval: float = TICK_SECONDS, queue_mode: bool = False):
         self.store = store
         self.jobs = jobs
+        # P1: with the durable queue, the worker pools renew their own leases, retry their saves and
+        # recover stale scans (webcheck/worker.py); this thread only runs the extra tasks
+        self.queue_mode = queue_mode
         self.interval = interval
         self.tasks: list[tuple[str, Callable[[], object]]] = []
         self._stop = threading.Event()
@@ -40,9 +43,12 @@ class Maintenance:
         self.tasks.append((name, fn))
 
     def tick(self) -> None:
-        steps = [("heartbeat", self._heartbeat),
-                 ("retry_saves", self.store.retry_unsaved),
-                 ("recover_stale", self.store.recover_stale), *self.tasks]
+        if self.queue_mode:
+            steps = list(self.tasks)
+        else:
+            steps = [("heartbeat", self._heartbeat),
+                     ("retry_saves", self.store.retry_unsaved),
+                     ("recover_stale", self.store.recover_stale), *self.tasks]
         for name, fn in steps:
             try:
                 fn()
