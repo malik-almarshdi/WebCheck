@@ -595,3 +595,46 @@ def test_offline_downgrades_are_refused_with_a_clear_reason(database_url, capsys
     assert "DROP" not in capsys.readouterr().out          # refused before any SQL was written
     command.downgrade(_cfg(database_url), "0019:0017", sql=True)   # no data checks on the way: allowed
     assert "DROP TRIGGER projects_created_by" in capsys.readouterr().out
+
+
+# ==== final review Q-14: a schema searched before public cannot shadow WebCheck's tables ===================
+def test_a_shadow_schema_cannot_bypass_rls_for_webcheck_connections(db, app_role_url):
+    from webcheck.db import Database
+    from webcheck.db_verify import verify
+    app_role = make_url(app_role_url).username
+    owner, pid, eve = _owner_project(db)
+    with db.engine.begin() as c:
+        c.execute(text("insert into websites (project_id, user_id, name, url, normalized_url) "
+                       "values (:p, :u, 'S', 'https://e.com/', 'https://e.com/')"), {"p": pid, "u": owner})
+        # an owner-made schema named after the app role: first in the default search_path ("$user", public);
+        # its view runs with the owner's rights, which bypass RLS
+        c.execute(text(f'create schema "{app_role}"'))
+        c.execute(text(f'create view "{app_role}".websites as select * from public.websites'))
+        c.execute(text(f'grant usage on schema "{app_role}" to "{app_role}"'))
+        c.execute(text(f'grant select on "{app_role}".websites to "{app_role}"'))
+    app_db = Database(app_role_url, pool_size=1)
+    try:
+        with app_db.engine.begin() as c:
+            c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(eve)})
+            assert c.scalar(text("select count(*) from websites")) == 0      # public.websites, under RLS
+        with db.engine.connect() as c:
+            failed = {ch.name for ch in verify(c)[0] if ch.ok is False}
+        assert "no schemas besides public" in failed
+    finally:
+        app_db.dispose()
+        with db.engine.begin() as c:
+            c.execute(text(f'drop schema "{app_role}" cascade'))
+
+
+def test_verify_db_fails_on_a_database_search_path_setting(db):
+    from webcheck.db_verify import verify
+    name = make_url(db.url).database
+    with db.engine.begin() as c:
+        c.execute(text(f'alter database "{name}" set search_path = zz_shadow, public'))
+    try:
+        with db.engine.connect() as c:
+            failed = {ch.name for ch in verify(c)[0] if ch.ok is False}
+        assert "no database or role setting changes the search_path" in failed
+    finally:
+        with db.engine.begin() as c:
+            c.execute(text(f'alter database "{name}" reset search_path'))

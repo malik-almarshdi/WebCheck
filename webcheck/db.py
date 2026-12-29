@@ -116,7 +116,10 @@ class Database:
             # lock_timeout / statement_timeout: a lock conflict or a runaway query raises instead of
             # hanging a worker or request forever
             connect_args={"connect_timeout": 10, "application_name": "webcheck",
-                          "options": f"-c lock_timeout={LOCK_TIMEOUT_MS} -c statement_timeout={STATEMENT_TIMEOUT_MS}"})
+                          # search_path pinned (final review Q-14): no schema, database or role setting can put
+                          # another schema (e.g. one named after the role, or a view that bypasses RLS) first
+                          "options": f"-c lock_timeout={LOCK_TIMEOUT_MS} -c statement_timeout={STATEMENT_TIMEOUT_MS} "
+                                     r"-c search_path=public,pg_temp"})
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
         _databases.add(self)
 
