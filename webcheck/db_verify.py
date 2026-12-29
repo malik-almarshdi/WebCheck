@@ -16,13 +16,6 @@ from sqlalchemy import text
 
 RLS_TABLES = ("projects", "project_members", "websites", "scans", "findings", "notifications",
               "alerted_issues", "internal_targets", "project_membership_events")
-TRIGGERS = {
-    "audit_events": ("audit_events_no_update_delete", "audit_events_no_truncate", "audit_events_server_fields"),
-    "project_members": ("project_members_history",),
-    "projects": ("projects_created_by",),
-    "project_membership_events": ("project_membership_events_no_update_delete",
-                                  "project_membership_events_no_truncate"),
-}
 PINNED_FUNCTIONS = ("audit_events_append_only", "audit_events_server_fields", "project_membership_events_append_only",
                     "project_membership_record", "webcheck_uid", "webcheck_is_system", "webcheck_is_platform_admin",
                     "webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
@@ -58,6 +51,15 @@ POLICIES = {                                      # (table, name, command); all 
     ("project_membership_events", "project_membership_events_read", "SELECT"),
     ("projects", "projects_create", "INSERT"), ("projects", "projects_platform_admin_read", "SELECT"),
     ("projects", "projects_read_write", "ALL"), ("scans", "scans_visible", "ALL"), ("websites", "websites_member", "ALL"),
+}
+TRIGGER_DEFS = {                                  # (table, trigger) -> (function, tgtype); every one enabled "O"
+    ("audit_events", "audit_events_no_truncate"): ("audit_events_append_only", 34),
+    ("audit_events", "audit_events_no_update_delete"): ("audit_events_append_only", 27),
+    ("audit_events", "audit_events_server_fields"): ("audit_events_server_fields", 7),
+    ("project_members", "project_members_history"): ("project_membership_record", 29),
+    ("project_membership_events", "project_membership_events_no_truncate"): ("project_membership_events_append_only", 34),
+    ("project_membership_events", "project_membership_events_no_update_delete"): ("project_membership_events_append_only", 27),
+    ("projects", "projects_created_by"): ("projects_created_by", 23),
 }
 # Policy expressions are printed by the server, and the printing can differ between major versions: the hash
 # is checked on the version WebCheck is tested on, and reported (not passed) on others.
@@ -128,13 +130,23 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
         checks.append(Check("policy expressions are unmodified", fp["expr_sha256"] == expected_expr,
                             "" if fp["expr_sha256"] == expected_expr else "a USING or WITH CHECK expression differs"))
 
-    found = {(t, n): e for t, n, e in conn.execute(text(
-        "SELECT c.relname, g.tgname, g.tgenabled FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid "
-        "WHERE NOT g.tgisinternal")).all()}
-    bad = [f"{t}.{n}" + ("" if (t, n) in found else " (missing)") for t, names in TRIGGERS.items()
-           for n in names if found.get((t, n), "D") == "D"]
-    checks.append(Check("append-only and server-field triggers present and enabled", not bad,
-                        ", ".join(bad) if bad else f"{sum(len(v) for v in TRIGGERS.values())} triggers"))
+    # Re-review of Q-03: the exact trigger set, each with its function, type (timing, events, row or
+    # statement) and enabled state "O" (a REPLICA or ALWAYS trigger, an extra trigger, or one re-pointed
+    # at another function all switch the protections off while keeping the name).
+    found = {(t, n): (f, int(ty), e) for t, n, f, ty, e in conn.execute(text(
+        "SELECT c.relname, g.tgname, p.proname, g.tgtype, g.tgenabled FROM pg_trigger g "
+        "JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_proc p ON p.oid = g.tgfoid "
+        "WHERE NOT g.tgisinternal AND c.relnamespace = 'public'::regnamespace")).all()}
+    bad = []
+    for key, (fn, tgtype) in TRIGGER_DEFS.items():
+        got = found.get(key)
+        if got is None:
+            bad.append(f"{key[0]}.{key[1]} missing")
+        elif got != (fn, tgtype, "O"):
+            bad.append(f"{key[0]}.{key[1]} changed (function {got[0]}, type {got[1]}, enabled {got[2]!r})")
+    bad += [f"{t}.{n} unexpected" for t, n in sorted(set(found) - set(TRIGGER_DEFS))]
+    checks.append(Check("append-only and server-field triggers exactly as created, and enabled", not bad,
+                        "; ".join(bad) if bad else f"{len(TRIGGER_DEFS)} triggers"))
 
     definers = {n for (n,) in conn.execute(text(
         "SELECT proname FROM pg_proc WHERE prosecdef AND proname = ANY(:f)"), {"f": list(DEFINER_FUNCTIONS)})}

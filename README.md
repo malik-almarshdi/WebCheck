@@ -322,7 +322,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 830 tests, all passing
+### Automated tests: 837 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -334,13 +334,13 @@ Version 2.0.0a3 was tested on each Python version in its own virtual environment
 
 | Python | Result |
 |---|---|
-| 3.10 | 820 passed, 3 skipped |
-| 3.11 | 820 passed, 3 skipped |
-| 3.12 | 820 passed, 3 skipped |
-| 3.13 | 829 passed, 1 skipped (browser tests included) |
-| 3.14 | 820 passed, 3 skipped |
+| 3.10 | 827 passed, 3 skipped |
+| 3.11 | 827 passed, 3 skipped |
+| 3.12 | 827 passed, 3 skipped |
+| 3.13 | 836 passed, 1 skipped (browser tests included) |
+| 3.14 | 827 passed, 3 skipped |
 
-Two skips are the browser test modules, which skip themselves when Playwright isn't installed. One test needs a database role that may create roles (it runs in CI, whose owner role is a superuser) and skips locally. With Playwright and Chromium installed and such a role, the full suite gives **830 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
+Two skips are the browser test modules, which skip themselves when Playwright isn't installed. One test needs a database role that may create roles (it runs in CI, whose owner role is a superuser) and skips locally. With Playwright and Chromium installed and such a role, the full suite gives **837 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
 
 P0 regression tests (each reproduces a confirmed issue or pins a new control):
 `test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),

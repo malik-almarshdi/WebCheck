@@ -50,7 +50,7 @@ def run_migrations_online() -> None:
             if plan_fn is not None:
                 from webcheck.migration_preflight import check_steps
                 steps = list(plan_fn(mctx.get_current_heads(), mctx))
-                if any(not getattr(st, "is_upgrade", True) for st in steps):
+                if any(not getattr(st, "is_upgrade", True) and hasattr(st, "revision") for st in steps):
                     check_steps(connection, steps, context.get_revision_argument())
                     mctx.opts["_webcheck_preflight_done"] = True
                 connection.rollback()

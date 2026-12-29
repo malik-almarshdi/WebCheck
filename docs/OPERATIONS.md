@@ -185,7 +185,8 @@ the `queued` count; `warning` says when scans are queued but no worker is runnin
 
 **Rolling back a release.** Prefer restoring the previous version's code with the newer schema
 (migrations add, they do not remove). If a schema downgrade is really needed, run
-`alembic downgrade <revision>` with the owner role after a fresh backup. Every check on the way down
+`alembic downgrade <revision>` with the owner role after a fresh backup (online only: offline `--sql`
+downgrades are refused, because the data-loss checks need the database). Every check on the way down
 runs before the first step: if any would lose data (audit events, internal targets, membership
 history, active scans and others), nothing is changed and all the reasons are listed.
 

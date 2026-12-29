@@ -26,7 +26,8 @@ def check_steps(conn, steps, destination) -> None:
     """
     problems = []
     for step in steps:
-        if getattr(step, "is_upgrade", True):
+        # only real downgrade steps: `alembic stamp` plans StampSteps, which run no migration (review)
+        if getattr(step, "is_upgrade", True) or not hasattr(step, "revision"):
             continue
         rev = step.revision
         check = getattr(getattr(rev, "module", None), "downgrade_refusal", None)
@@ -50,8 +51,15 @@ def _steps(script, current: str, destination: str):
         return list(script.iterate_revisions(current, "base"))
 
 
+def _refuse_offline() -> None:
+    if context.is_offline_mode():
+        raise DowngradeRefused("Offline (--sql) downgrades are not supported: whether a downgrade would lose data "
+                               "can only be checked against the database. Run the downgrade online after a backup.")
+
+
 def preflight_downgrade() -> None:
     """Call at the top of a refusing migration's downgrade(). Runs once per command (the first step)."""
+    _refuse_offline()
     mctx = op.get_context()
     if mctx.opts.get("_webcheck_preflight_done"):
         return
@@ -79,6 +87,7 @@ def preflight_downgrade() -> None:
 
 def step_refusal(check) -> None:
     """Backstop for one step: refuse if its own check fails now."""
+    _refuse_offline()
     reason = check(op.get_bind())
     if reason:
         raise DowngradeRefused(f"Refusing to downgrade: {reason}.")

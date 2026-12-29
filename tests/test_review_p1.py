@@ -509,6 +509,17 @@ def test_a_member_of_a_system_role_is_not_a_safe_web_role(db, worker_role_url):
      "SET search_path = pg_catalog, public, pg_temp AS $$ BEGIN RETURN NEW; END $$", "function bodies"),
     ("CREATE OR REPLACE FUNCTION webcheck_is_system() RETURNS boolean LANGUAGE sql STABLE "
      "SET search_path = pg_catalog, public, pg_temp AS $$ SELECT true $$", "function bodies"),
+    # re-review: trigger tampering that keeps the trigger's name
+    ("ALTER TABLE audit_events ENABLE REPLICA TRIGGER audit_events_no_update_delete", "triggers exactly"),
+    ("CREATE FUNCTION zz_backdate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.at := '2001-01-01'; "
+     "RETURN NEW; END $$; CREATE TRIGGER zz_backdate BEFORE INSERT ON audit_events FOR EACH ROW "
+     "EXECUTE FUNCTION zz_backdate()", "triggers exactly"),
+    ("CREATE FUNCTION zz_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; "
+     "DROP TRIGGER audit_events_server_fields ON audit_events; CREATE TRIGGER audit_events_server_fields "
+     "BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION zz_noop()", "triggers exactly"),
+    ("DROP TRIGGER project_members_history ON project_members; CREATE TRIGGER project_members_history "
+     "AFTER TRUNCATE ON project_members FOR EACH STATEMENT EXECUTE FUNCTION project_membership_record()",
+     "triggers exactly"),
 ])
 def test_verify_db_detects_tampering(db, tamper, expected):
     from webcheck.db_verify import verify
@@ -523,3 +534,38 @@ def test_verify_db_detects_tampering(db, tamper, expected):
         finally:
             tx.rollback()                               # DDL is transactional: nothing stays changed
         assert any(expected in n for n in failed), failed
+
+
+
+# ==== review Q-07: a hand-back and a re-claim in the same process give a new lease ======================
+def test_a_handed_back_scan_gets_a_new_lease_when_claimed_again(db):
+    from webcheck.queue import claim_next
+    from webcheck.store import ScanStore
+    store = ScanStore(db)
+    sid = uuid.uuid4().hex
+    _queued_scan(db, sid)
+    first = claim_next(db, store.worker_id)
+    with db.engine.begin() as c:                      # what WorkerPool._release_unfinished does
+        c.execute(text("update scans set status = 'queued', lease_owner = null, "
+                       "attempts = greatest(attempts - 1, 0) where id = :i"), {"i": sid})
+    second = claim_next(db, store.worker_id)
+    assert second.attempts == first.attempts and second.lease_owner != first.lease_owner
+
+
+# ==== re-review: `alembic stamp` downwards and offline downgrades =========================================
+def test_stamp_to_an_older_revision_still_works(database_url):
+    from alembic import command
+    from test_review_round2 import _cfg, _reset
+    _reset(database_url)
+    try:
+        command.stamp(_cfg(database_url), "0013")      # a recovery command: no migration runs, no check
+        command.stamp(_cfg(database_url), "head")
+    finally:
+        _reset(database_url)
+
+
+def test_offline_downgrades_are_refused_with_a_clear_reason(database_url, capsys):
+    from alembic import command
+    from test_review_round2 import _cfg
+    with pytest.raises(Exception, match="Offline .--sql. downgrades are not supported"):
+        command.downgrade(_cfg(database_url), "0019:0013", sql=True)
