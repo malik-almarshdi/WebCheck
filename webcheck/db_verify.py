@@ -133,8 +133,12 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
     # Re-review of Q-03: the exact trigger set, each with its function, type (timing, events, row or
     # statement) and enabled state "O" (a REPLICA or ALWAYS trigger, an extra trigger, or one re-pointed
     # at another function all switch the protections off while keeping the name).
-    found = {(t, n): (f, int(ty), e) for t, n, f, ty, e in conn.execute(text(
-        "SELECT c.relname, g.tgname, p.proname, g.tgtype, g.tgenabled FROM pg_trigger g "
+    # Final re-check: also no WHEN condition, no UPDATE OF column list, no arguments, and the function in
+    # public (where its body is fingerprinted above); catalog fields, the same on every PostgreSQL version.
+    found = {(t, n): (f, int(ty), e, fns == "public" and not has_when and not cols and nargs == 0)
+             for t, n, f, ty, e, fns, has_when, cols, nargs in conn.execute(text(
+        "SELECT c.relname, g.tgname, p.proname, g.tgtype, g.tgenabled, p.pronamespace::regnamespace::text, "
+        "g.tgqual IS NOT NULL, cardinality(g.tgattr::int2[]) > 0, g.tgnargs FROM pg_trigger g "
         "JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_proc p ON p.oid = g.tgfoid "
         "WHERE NOT g.tgisinternal AND c.relnamespace = 'public'::regnamespace")).all()}
     bad = []
@@ -142,8 +146,10 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
         got = found.get(key)
         if got is None:
             bad.append(f"{key[0]}.{key[1]} missing")
-        elif got != (fn, tgtype, "O"):
-            bad.append(f"{key[0]}.{key[1]} changed (function {got[0]}, type {got[1]}, enabled {got[2]!r})")
+        elif got != (fn, tgtype, "O", True):
+            bad.append(f"{key[0]}.{key[1]} changed (function {got[0]}, type {got[1]}, enabled {got[2]!r}"
+                       + ("" if got[3] else "; a WHEN condition, a column list, arguments or a function "
+                          "outside public") + ")")
     bad += [f"{t}.{n} unexpected" for t, n in sorted(set(found) - set(TRIGGER_DEFS))]
     checks.append(Check("append-only and server-field triggers exactly as created, and enabled", not bad,
                         "; ".join(bad) if bad else f"{len(TRIGGER_DEFS)} triggers"))

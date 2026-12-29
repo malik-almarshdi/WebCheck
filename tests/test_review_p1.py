@@ -520,6 +520,20 @@ def test_a_member_of_a_system_role_is_not_a_safe_web_role(db, worker_role_url):
     ("DROP TRIGGER project_members_history ON project_members; CREATE TRIGGER project_members_history "
      "AFTER TRUNCATE ON project_members FOR EACH STATEMENT EXECUTE FUNCTION project_membership_record()",
      "triggers exactly"),
+    # final re-check: same name, function and type, but switched off another way
+    ("DROP TRIGGER audit_events_server_fields ON audit_events; CREATE TRIGGER audit_events_server_fields "
+     "BEFORE INSERT ON audit_events FOR EACH ROW WHEN (false) EXECUTE FUNCTION audit_events_server_fields()",
+     "triggers exactly"),
+    ("DROP TRIGGER audit_events_no_update_delete ON audit_events; CREATE TRIGGER audit_events_no_update_delete "
+     "BEFORE UPDATE OR DELETE ON audit_events FOR EACH ROW WHEN (OLD.id < 0) "
+     "EXECUTE FUNCTION audit_events_append_only()", "triggers exactly"),
+    ("DROP TRIGGER project_members_history ON project_members; CREATE TRIGGER project_members_history "
+     "AFTER INSERT OR UPDATE OF added_at OR DELETE ON project_members FOR EACH ROW "
+     "EXECUTE FUNCTION project_membership_record()", "triggers exactly"),
+    ("CREATE SCHEMA zz_evil; CREATE FUNCTION zz_evil.audit_events_server_fields() RETURNS trigger "
+     "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; DROP TRIGGER audit_events_server_fields ON audit_events; "
+     "CREATE TRIGGER audit_events_server_fields BEFORE INSERT ON audit_events FOR EACH ROW "
+     "EXECUTE FUNCTION zz_evil.audit_events_server_fields()", "triggers exactly"),
 ])
 def test_verify_db_detects_tampering(db, tamper, expected):
     from webcheck.db_verify import verify
@@ -567,5 +581,9 @@ def test_stamp_to_an_older_revision_still_works(database_url):
 def test_offline_downgrades_are_refused_with_a_clear_reason(database_url, capsys):
     from alembic import command
     from test_review_round2 import _cfg
-    with pytest.raises(Exception, match="Offline .--sql. downgrades are not supported"):
+    capsys.readouterr()
+    with pytest.raises(Exception, match="Offline .--sql. downgrades .*not supported"):
         command.downgrade(_cfg(database_url), "0019:0013", sql=True)
+    assert "DROP" not in capsys.readouterr().out          # refused before any SQL was written
+    command.downgrade(_cfg(database_url), "0019:0017", sql=True)   # no data checks on the way: allowed
+    assert "DROP TRIGGER projects_created_by" in capsys.readouterr().out

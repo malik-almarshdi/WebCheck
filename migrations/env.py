@@ -26,6 +26,17 @@ def _url() -> str:
 
 def run_migrations_offline() -> None:
     context.configure(url=_url(), target_metadata=target_metadata, literal_binds=True, compare_type=True)
+    # Refuse before any SQL is written, not part-way through (a redirected partial script would look whole).
+    mctx = context.get_context()
+    plan_fn = getattr(mctx, "_migrations_fn", None)
+    if plan_fn is not None:
+        heads = mctx._start_from_rev and mctx._start_from_rev.split(",") or ()
+        steps = list(plan_fn(tuple(heads), mctx))
+        if any(not getattr(st, "is_upgrade", True) and hasattr(st, "revision")
+               and hasattr(getattr(st.revision, "module", None), "downgrade_refusal") for st in steps):
+            from webcheck.migration_preflight import DowngradeRefused
+            raise DowngradeRefused("Offline (--sql) downgrades through a migration that checks for data loss are "
+                                   "not supported: run the downgrade online after a backup.")
     with context.begin_transaction():
         context.run_migrations()
 

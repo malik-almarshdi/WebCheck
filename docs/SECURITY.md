@@ -304,7 +304,7 @@ Independent review of the complete P1 diff (second reviewer, findings Q-01 to Q-
 | --- | --- | --- | --- |
 | Q-01 | Medium | The N-05 pre-flight ran only from refusing migrations: a downgrade from head committed 0019, 0018 and 0017 (undoing P1-R01 and P1-R06) before 0016 refused, while saying nothing had changed; its test accepted the intermediate revision | **Fixed:** checks run from `env.py` before the first step; the test asserts the database stays at head with the protections intact |
 | Q-02 | Medium | Production accepted embedded workers connected as the owner or a superuser | **Fixed:** always checked in production (also BYPASSRLS) |
-| Q-03 | Medium | verify-db checked only that policies and triggers exist | **Fixed:** exact policy set, policy-expression hash (PostgreSQL 16; WARN on other versions), hash of every protected function body, and (after the re-check) the exact trigger set with each trigger's function, type and enabled state "O": a REPLICA trigger, an extra trigger, a re-pointed or re-typed trigger all FAIL |
+| Q-03 | Medium | verify-db checked only that policies and triggers exist | **Fixed:** exact policy set, policy-expression hash (PostgreSQL 16; WARN on other versions), hash of every protected function body, and (after two re-checks) the exact trigger set with each trigger's function, type, enabled state "O", no WHEN condition, no column list, no arguments and its function in `public`: a REPLICA trigger, an extra trigger, a re-pointed, re-typed or conditional trigger, `UPDATE OF` columns or a same-named function in another schema all FAIL |
 | Q-04 | Medium | The worker role could write every table, including `users` (platform-admin flag) and `user_sessions` | **Fixed:** least-privilege worker grants (no sessions, no account, project or member writes; `users` id and is_active only); verify-db checks them |
 | Q-05 | Low | Two P1-4 lease checks had no failing test | **Fixed:** tests for lease renewal and for a stopping pool that must not release another worker's scan |
 | Q-06 | Low | During an upgrade, pre-P1 instances fail every durable-queue scan | **Documented:** stop all old instances before migrating to 0014 (OPERATIONS.md) |
@@ -313,7 +313,7 @@ Independent review of the complete P1 diff (second reviewer, findings Q-01 to Q-
 | Q-09 | Info | `audit_events`, `users` and `user_sessions` are not under RLS; a query bug in the project audit view could leak across projects | **Open:** the audit view filters by project in the application; an RLS policy on `audit_events` is planned |
 | Q-10 | Info | Stale drill record and N-05 status; progress text of a cancelled hand-back | **Fixed** |
 | Q-11 | Medium | (re-check) The env.py pre-flight crashed `alembic stamp` to an older revision | **Fixed:** stamp steps are skipped; tested |
-| Q-12 | Info | (re-check) Offline `--sql` downgrades failed with an unclear error | **Fixed:** refused with a clear reason (data checks need the database) |
+| Q-12 | Info | (re-check) Offline `--sql` downgrades failed with an unclear error, after part of the script was written | **Fixed:** refused before any SQL is written when the plan crosses a migration that checks for data loss; others still produce their SQL |
 
 Also from that review, hardening without a reproduced failure: a member of a system role is now refused as a web role (test runs where the owner may create roles, as in CI); worker and maintenance threads clear any request actor when they start.
 
