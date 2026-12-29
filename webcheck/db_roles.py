@@ -48,9 +48,46 @@ def grant_statements(role: str) -> list[str]:
     ]
 
 
+# Review Q-04: the scan workers parse untrusted web content, so their role gets only what the worker,
+# the scheduler and alerting use: no access to sessions, and no write to accounts, projects or members.
+WORKER_TABLE_GRANTS = {
+    "scans": "SELECT, INSERT, UPDATE, DELETE",
+    "findings": "SELECT, INSERT, UPDATE, DELETE",
+    "notifications": "SELECT, INSERT, UPDATE",
+    "alerted_issues": "SELECT, INSERT, UPDATE, DELETE",
+    "scan_workers": "SELECT, INSERT, UPDATE, DELETE",
+    "rate_limits": "SELECT, INSERT, UPDATE, DELETE",
+    "websites": "SELECT, UPDATE",                 # the scheduler's next_scan_at; FOR KEY SHARE on save
+    "audit_events": "SELECT, INSERT",
+    "projects": "SELECT",
+    "project_members": "SELECT",
+    "project_membership_events": "SELECT",
+    "webcheck_system_roles": "SELECT",
+    "internal_targets": "SELECT",
+    "alembic_version": "SELECT",
+}
+WORKER_COLUMN_GRANTS = {"users": ("id", "is_active")}       # alert recipients only: no e-mail, no hash
+
+
+def worker_grant_statements(role: str) -> list[str]:
+    q = grant_statements(role)[0].split(" TO ")[1]          # validated, quoted role name
+    out = [f"GRANT USAGE ON SCHEMA public TO {q}",
+           f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {q}"]
+    out += [f"GRANT {privs} ON {table} TO {q}" for table, privs in WORKER_TABLE_GRANTS.items()]
+    out += [f"GRANT SELECT ({', '.join(cols)}) ON {table} TO {q}" for table, cols in WORKER_COLUMN_GRANTS.items()]
+    out += [f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {q}"]
+    out += [s for s in grant_statements(role) if s.startswith(("REVOKE ALL ON FUNCTION", "GRANT EXECUTE", "DO $$"))]
+    return out
+
+
 def apply_worker_role_grants(engine, role: str) -> None:
-    """The scan workers' role: the app grants, plus listed as a system role for row-level security."""
-    apply_app_role_grants(engine, role)
+    """The scan workers' role: least-privilege grants, listed as a system role for row-level security."""
+    with engine.begin() as c:
+        if not c.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}):
+            raise ValueError(f"Database role {role!r} does not exist. Ask a database administrator to run: "
+                             f"CREATE ROLE {role} LOGIN PASSWORD '...'")
+        for stmt in worker_grant_statements(role):
+            c.execute(text(stmt))
     with engine.begin() as c:
         c.execute(text("INSERT INTO webcheck_system_roles (rolname) VALUES (:r) ON CONFLICT DO NOTHING"), {"r": role})
 
@@ -60,7 +97,9 @@ def rls_risk(conn) -> str | None:
     row = conn.execute(text("""
         SELECT r.rolsuper, r.rolbypassrls,
                pg_has_role(current_user, (SELECT relowner FROM pg_class WHERE oid = 'websites'::regclass), 'MEMBER'),
-               EXISTS (SELECT 1 FROM webcheck_system_roles WHERE rolname = current_user)
+               -- registered as a system role, or a member of one (could SET ROLE to it: review of P1)
+               EXISTS (SELECT 1 FROM webcheck_system_roles s JOIN pg_roles g ON g.rolname = s.rolname
+                       WHERE pg_has_role(current_user, g.oid, 'MEMBER'))
         FROM pg_roles r WHERE r.rolname = current_user
     """)).first()
     if row is None:

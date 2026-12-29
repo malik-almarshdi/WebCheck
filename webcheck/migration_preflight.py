@@ -17,6 +17,30 @@ class DowngradeRefused(RuntimeError):
     pass
 
 
+def check_steps(conn, steps, destination) -> None:
+    """Run every downgrade step's ``downgrade_refusal`` before any step runs (review Q-01).
+
+    Called from migrations/env.py with the plan alembic is about to run, so it covers downgrades
+    that start at a migration with no check of its own (0019, 0018 and 0017 committed their own
+    transactions before 0016's check ran, and the database was left at an intermediate revision).
+    """
+    problems = []
+    for step in steps:
+        if getattr(step, "is_upgrade", True):
+            continue
+        rev = step.revision
+        check = getattr(getattr(rev, "module", None), "downgrade_refusal", None)
+        if check is None:
+            continue
+        reason = check(conn)
+        if reason:
+            problems.append(f"{rev.revision}: {reason}")
+    if problems:
+        raise DowngradeRefused(
+            f"Refusing to downgrade to {destination or 'base'}: nothing has been changed. "
+            + " | ".join(problems) + ". Export and remove that data deliberately first (and back up the database).")
+
+
 def _steps(script, current: str, destination: str):
     """The revisions a downgrade from ``current`` to ``destination`` would undo (newest first)."""
     try:

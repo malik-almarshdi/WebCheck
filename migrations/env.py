@@ -43,6 +43,17 @@ def run_migrations_online() -> None:
         try:
             context.configure(connection=connection, target_metadata=target_metadata, compare_type=True,
                               transaction_per_migration=True)
+            # Review N-05 / Q-01: every downgrade step's refusal check runs before the first step, so a
+            # refused downgrade changes nothing, whichever migration it starts from.
+            mctx = context.get_context()
+            plan_fn = getattr(mctx, "_migrations_fn", None)
+            if plan_fn is not None:
+                from webcheck.migration_preflight import check_steps
+                steps = list(plan_fn(mctx.get_current_heads(), mctx))
+                if any(not getattr(st, "is_upgrade", True) for st in steps):
+                    check_steps(connection, steps, context.get_revision_argument())
+                    mctx.opts["_webcheck_preflight_done"] = True
+                connection.rollback()
             with context.begin_transaction():
                 context.run_migrations()
         finally:

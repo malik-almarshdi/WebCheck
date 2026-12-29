@@ -64,7 +64,8 @@ def main(argv: list[str]) -> int:
         return _grant_app_role(url, argv[1:], worker=True)
     if cmd == "verify-db":
         from webcheck.db_verify import main as verify_main
-        return verify_main(url, os.environ.get("WEBCHECK_APP_DB_ROLE"), os.environ.get("WEBCHECK_WORKER_DB_ROLE"))
+        return verify_main(url, os.environ.get("WEBCHECK_APP_DB_ROLE"), os.environ.get("WEBCHECK_WORKER_DB_ROLE"),
+                           print_fingerprints="--print-fingerprints" in argv[1:])
     if cmd == "current":
         command.current(cfg)
         return 0

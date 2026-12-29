@@ -146,12 +146,16 @@ def test_refused_downgrade_stays_at_head_and_lists_every_reason(database_url):
         with pytest.raises(Exception) as e:
             command.downgrade(_cfg(database_url), "base")
         assert "nothing has been changed" in str(e.value)
-        assert "0010" in str(e.value) and "0009" in str(e.value)
+        assert "0010" in str(e.value) and "0009" in str(e.value) and "0016" in str(e.value)
         d = Database(database_url, pool_size=1)
         try:
-            with d.engine.connect() as c:
-                assert c.scalar(text("select version_num from alembic_version")) == "0016"
+            with d.engine.connect() as c:           # review Q-01: truly nothing changed, from head
+                from webcheck.db_verify import _head
+                assert c.scalar(text("select version_num from alembic_version")) == _head()
                 assert c.scalar(text("select relrowsecurity from pg_class where relname = 'websites'"))
+                assert c.scalar(text("select proconfig from pg_proc where proname = 'webcheck_is_system'"))
+                assert c.scalar(text("select count(*) from information_schema.columns "
+                                     "where table_name = 'projects' and column_name = 'created_by'")) == 1
         finally:
             d.dispose()
     finally:
@@ -162,8 +166,10 @@ def test_relative_downgrade_checks_only_the_steps_it_takes(database_url):
     from alembic import command
     _reset(database_url)
     try:
-        _seed(database_url, target=True)                # blocks 0010's step, which "-1" never reaches
-        command.downgrade(_cfg(database_url), "-1")     # 0016 -> 0015 goes ahead
+        _seed(database_url, target=True)                # blocks 0010's step, which these never reach
+        command.downgrade(_cfg(database_url), "-1")     # head -> one below goes ahead
+        command.upgrade(_cfg(database_url), "head")
+        command.downgrade(_cfg(database_url), "0011")   # through 0016..0012: none of their checks object
         command.upgrade(_cfg(database_url), "head")
     finally:
         _reset(database_url)

@@ -234,7 +234,7 @@ Tests: `tests/test_review_round2.py`.
 * **Worker loss:** a killed worker's running scans are requeued once their lease is stale (5
   minutes), at most 3 attempts. A worker stopped with SIGTERM gives its scans up to 60 s, then
   hands the unfinished ones straight back to the queue. Each lease names one claim
-  (`<worker>#<attempt>`), so a thread whose scan was requeued and claimed again, even within the
+  (`<worker>#<random nonce>`), so a thread whose scan was requeued and claimed again, even within the
   same process, can no longer renew or save it (P1-4).
 * **Rollback (review R-03):** downgrades never delete data to fit. Below 0008 the downgrade
   refuses while websites lack a creator, a user has one address in two projects, or team
@@ -278,7 +278,7 @@ From the independent review of PR #2, tracked in
 | R-13 | Low | Lock file includes test packages; CI image pinned by tag | **Fixed:** runtime-only production lock, separate test lock. Image digest: see Supply chain |
 | R-14 | Info | Viewers see internal-target requests; members see each other's e-mail; owners can probe whether an e-mail has an account | **Partly fixed:** target listing is admin-only. **Open:** member e-mails are visible to members, and adding a member reveals whether the e-mail has an account (needs invitations, D-8) |
 | N-04 | Low | The app role can insert audit events with any `at` or actor values | **Partly fixed:** the database sets `at` and records the writing role and request user. **Open:** `actor_id` and details remain the app's claims (hash chain / write-once store, D-2) |
-| N-05 | Low | A refused rollback stops at an intermediate revision | **Fixed:** pre-flight runs every check first |
+| N-05 | Low | A refused rollback stops at an intermediate revision | **Fixed** in `migrations/env.py`: every step's check runs before the first step (the first fix ran it only from the migrations that refuse, so a downgrade from head still committed 0019–0017 first: independent review Q-01) |
 | N-07 | Low | Scan cancel does not re-check the role inside a transaction | **Fixed** in the queue's cancel transaction |
 | N-08 | Low | Azure WireServer `168.63.129.16` counts as public | **Fixed:** in the shared never-allowed list |
 | N-09 | Low | Website delete during a scan save can deadlock | **Fixed:** lock order |
@@ -291,11 +291,29 @@ New in P1 (P1-4 fixed; the rest open and accepted for now):
 | ID | Severity | Risk | Mitigation / plan |
 | --- | --- | --- | --- |
 | P1-1 | Low | RLS does not stop an attacker who controls the web role (it can set any request context) | Role grants still apply; production refuses a privileged web role; network-level isolation of the database (D-2) |
-| P1-2 | Low | The worker role sees every project's rows (it must, to run their scans) | Separate credentials; the web app never uses it; production refuses a worker role that can alter the audit trail |
+| P1-2 | Low | The worker role sees every project's rows (it must, to run their scans) and processes untrusted web content | Least-privilege grants (review Q-04): no sessions, no writes to accounts, projects, members or targets; separate credentials; production refuses a worker role that can alter the audit trail or bypass RLS |
 | P1-3 | Info | Restoring an older backup brings back revoked sessions, removed members and revoked approvals | Runbook step: re-apply security changes from the audit trail, or revoke all sessions (OPERATIONS.md §3) |
-| P1-4 | Low | A lease named the worker process, not the claim: a scan requeued and claimed again by another thread of the same process could be saved by both | **Fixed:** the lease is `<worker>#<attempt>`; `tests/test_review_p1.py` fails without it |
+| P1-4 | Low | A lease named the worker process, not the claim: a scan requeued and claimed again by another thread of the same process could be saved by both | **Fixed:** the lease is `<worker>#<random nonce>`; `tests/test_review_p1.py` fails without it |
 | P1-5 | Info | A bodiless cross-site request carries no Content-Type, so the R-09 check does not see it; the Origin check and SameSite cookies still block it | None needed now |
+| P1-7 | Low | A scan that hangs a worker and is handed back on every SIGTERM keeps its attempt count, so it is never marked failed by attempts | The engine's own time limit ends most scans; a hand-back cap is planned |
 | P1-6 | Info | The N-04 trigger also sets `db_role` and `context_user_id` for the owner, so re-importing an archive with plain INSERTs loses the original values (pg_restore is unaffected: it creates triggers after loading data) | Import with the trigger disabled, as the owner |
+
+Independent review of the complete P1 diff (second reviewer, findings Q-01 to Q-10):
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| Q-01 | Medium | The N-05 pre-flight ran only from refusing migrations: a downgrade from head committed 0019, 0018 and 0017 (undoing P1-R01 and P1-R06) before 0016 refused, while saying nothing had changed; its test accepted the intermediate revision | **Fixed:** checks run from `env.py` before the first step; the test asserts the database stays at head with the protections intact |
+| Q-02 | Medium | Production accepted embedded workers connected as the owner or a superuser | **Fixed:** always checked in production (also BYPASSRLS) |
+| Q-03 | Medium | verify-db checked only that policies and triggers exist | **Fixed:** exact policy set, policy-expression hash (PostgreSQL 16; WARN on other versions), hash of every protected function body |
+| Q-04 | Medium | The worker role could write every table, including `users` (platform-admin flag) and `user_sessions` | **Fixed:** least-privilege worker grants (no sessions, no account, project or member writes; `users` id and is_active only); verify-db checks them |
+| Q-05 | Low | Two P1-4 lease checks had no failing test | **Fixed:** tests for lease renewal and for a stopping pool that must not release another worker's scan |
+| Q-06 | Low | During an upgrade, pre-P1 instances fail every durable-queue scan | **Documented:** stop all old instances before migrating to 0014 (OPERATIONS.md) |
+| Q-07 | Low | The lease `<worker>#<attempt>` could repeat after a hand-back | **Fixed:** random per-claim nonce |
+| Q-08 | Info | The definer functions answer about any project or website id (existence/activity oracle for a user who knows another project's id) | **Open, accepted:** ids are random UUIDs; restricting the functions is planned |
+| Q-09 | Info | `audit_events`, `users` and `user_sessions` are not under RLS; a query bug in the project audit view could leak across projects | **Open:** the audit view filters by project in the application; an RLS policy on `audit_events` is planned |
+| Q-10 | Info | Stale drill record and N-05 status; progress text of a cancelled hand-back | **Fixed** |
+
+Also from that review, hardening without a reproduced failure: a member of a system role is now refused as a web role (test runs where the owner may create roles, as in CI); worker and maintenance threads clear any request actor when they start.
 
 Independent review of P1 (findings P1-R01 to P1-R08):
 

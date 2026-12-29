@@ -46,7 +46,7 @@ persisted). Everything below applies when `WEBCHECK_DATABASE_URL` is set.
    After 3 attempts, or if a cancel was requested, the scan is marked failed instead. A worker
    stopped with SIGTERM stops claiming, gives running scans up to 60 s to finish, hands the rest
    straight back to the queue (attempt not counted) and exits. Each lease names one claim,
-   `<worker>#<attempt>`, so an earlier claim of a requeued scan can never renew or save it.
+   `<worker>#<random nonce>`, so an earlier claim of a requeued scan can never renew or save it.
 
 Workers register in `scan_workers` (id, host, threads, last seen); `/healthz` lists the live ones
 and warns when scans are queued but none is running.

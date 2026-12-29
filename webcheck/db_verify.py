@@ -9,6 +9,7 @@ grants refer to (roles live outside pg_dump), and that the application role does
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 from sqlalchemy import text
@@ -30,6 +31,38 @@ SAFE_PATH = "search_path=pg_catalog, public, pg_temp"
 DEFINER_FUNCTIONS = ("webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
                      "webcheck_project_claimable",
                      "project_membership_record")
+# Review Q-03: what the protections must look like, not only that they exist. Regenerate from a freshly
+# migrated database with `python -m webcheck verify-db --print-fingerprints` whenever a migration changes a
+# policy or one of these functions (tests/test_review_p1.py checks a fresh database matches).
+FUNCTION_SHA256 = {                               # sha256(prosrc)[:16]: the stored body, the same on any version
+    "audit_events_append_only": "2ca208d02a3e9bf8",
+    "audit_events_server_fields": "b1a9a419f6e208d8",
+    "project_membership_events_append_only": "8a40cb6116d3c1d0",
+    "project_membership_record": "6f6ecc1276fc35f5",
+    "projects_created_by": "b9836f2024de0653",
+    "webcheck_is_platform_admin": "cf5ea8a04ab23ce2",
+    "webcheck_is_system": "11b27c3b4be10b77",
+    "webcheck_member_projects": "fd040496cb99f0e3",
+    "webcheck_project_claimable": "d4e09cc4544d9b32",
+    "webcheck_project_is_empty": "fa08e800fd068327",
+    "webcheck_scan_counts": "6191686d51e03e47",
+    "webcheck_uid": "f32fec1377de1d08",
+}
+POLICIES = {                                      # (table, name, command); all permissive
+    ("alerted_issues", "alerted_issues_member", "ALL"), ("findings", "findings_of_visible_scans", "ALL"),
+    ("internal_targets", "internal_targets_member_or_platform_admin", "ALL"), ("notifications", "notifications_own", "ALL"),
+    ("project_members", "project_members_add", "INSERT"), ("project_members", "project_members_change", "UPDATE"),
+    ("project_members", "project_members_platform_admin_lock", "UPDATE"), ("project_members", "project_members_read", "SELECT"),
+    ("project_members", "project_members_remove", "DELETE"),
+    ("project_membership_events", "project_membership_events_insert", "INSERT"),
+    ("project_membership_events", "project_membership_events_read", "SELECT"),
+    ("projects", "projects_create", "INSERT"), ("projects", "projects_platform_admin_read", "SELECT"),
+    ("projects", "projects_read_write", "ALL"), ("scans", "scans_visible", "ALL"), ("websites", "websites_member", "ALL"),
+}
+# Policy expressions are printed by the server, and the printing can differ between major versions: the hash
+# is checked on the version WebCheck is tested on, and reported (not passed) on others.
+POLICY_EXPR_SHA256 = {16: "8a29839def7940d3"}
+
 COUNTED = ("users", "projects", "project_members", "websites", "scans", "findings", "audit_events",
            "project_membership_events", "internal_targets")
 
@@ -37,8 +70,21 @@ COUNTED = ("users", "projects", "project_members", "websites", "scans", "finding
 @dataclass
 class Check:
     name: str
-    ok: bool
+    ok: bool | None                               # None: could not be verified here (WARN, not PASS)
     detail: str = ""
+
+
+def fingerprints(conn) -> dict:
+    fns = {n: hashlib.sha256(src.encode()).hexdigest()[:16] for n, src in conn.execute(text(
+        "SELECT proname, prosrc FROM pg_proc WHERE pronamespace = 'public'::regnamespace"))}
+    pol = conn.execute(text("SELECT tablename, policyname, cmd, permissive, coalesce(qual, ''), "
+                            "coalesce(with_check, '') FROM pg_policies WHERE schemaname = 'public' "
+                            "ORDER BY 1, 2")).all()
+    return {"functions": fns,
+            "policies": {(t, n, cmd) for t, n, cmd, perm, _, _ in pol if perm == "PERMISSIVE"},
+            "restrictive": [(t, n) for t, n, _, perm, _, _ in pol if perm != "PERMISSIVE"],
+            "expr_sha256": hashlib.sha256("\n".join("|".join(r) for r in pol).encode()).hexdigest()[:16],
+            "major": int(conn.scalar(text("SHOW server_version_num"))) // 10000}
 
 
 def _head() -> str:
@@ -64,6 +110,23 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
                         "missing: " + ", ".join(off) if off else f"{len(RLS_TABLES)} tables"))
     checks.append(Check("every project table has its policies", not bare,
                         "none on: " + ", ".join(bare) if bare else f"{sum(policies.values())} policies"))
+
+    fp = fingerprints(conn)
+    changed = sorted(f for f, h in FUNCTION_SHA256.items() if fp["functions"].get(f) != h)
+    checks.append(Check("protected function bodies are unmodified", not changed,
+                        "changed or missing: " + ", ".join(changed) if changed else f"{len(FUNCTION_SHA256)} functions"))
+    extra, missing_p = sorted(fp["policies"] - POLICIES), sorted(POLICIES - fp["policies"])
+    checks.append(Check("the policy set is exactly the expected one", not extra and not missing_p,
+                        "; ".join(filter(None, ["unexpected: " + ", ".join(f"{t}.{n}" for t, n, _ in extra) if extra else "",
+                                                "missing: " + ", ".join(f"{t}.{n}" for t, n, _ in missing_p) if missing_p else ""]))
+                        or f"{len(POLICIES)} policies"))
+    expected_expr = POLICY_EXPR_SHA256.get(fp["major"])
+    if expected_expr is None:
+        checks.append(Check("policy expressions are unmodified", None,
+                            f"not fingerprinted for PostgreSQL {fp['major']}: compare pg_policies with a fresh database"))
+    else:
+        checks.append(Check("policy expressions are unmodified", fp["expr_sha256"] == expected_expr,
+                            "" if fp["expr_sha256"] == expected_expr else "a USING or WITH CHECK expression differs"))
 
     found = {(t, n): e for t, n, e in conn.execute(text(
         "SELECT c.relname, g.tgname, g.tgenabled FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid "
@@ -97,6 +160,19 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
         checks.append(Check(f"worker role {worker_role} is registered as a system role", worker_role in system,
                             "run: python -m webcheck grant-worker-role " + worker_role
                             if worker_role not in system else ""))
+        # review Q-04: the workers parse untrusted content; they must not reach sessions or change accounts
+        too_much = [f"{t} {p}" for t, p in (("user_sessions", "SELECT"), ("user_sessions", "INSERT"),
+                                             ("users", "UPDATE"), ("users", "INSERT"), ("projects", "UPDATE"),
+                                             ("project_members", "UPDATE"), ("project_members", "INSERT"),
+                                             ("internal_targets", "UPDATE"), ("audit_events", "DELETE"))
+                    if conn.scalar(text("SELECT has_table_privilege(:r, :t, :p)"), {"r": worker_role, "t": t, "p": p})]
+        hash_readable = conn.scalar(text("SELECT has_column_privilege(:r, 'users', 'password_hash', 'SELECT')"),
+                                    {"r": worker_role})
+        if hash_readable:
+            too_much.append("users.password_hash SELECT")
+        checks.append(Check(f"worker role {worker_role} has least-privilege grants", not too_much,
+                            ", ".join(too_much) + " (re-run: python -m webcheck grant-worker-role " + worker_role + ")"
+                            if too_much else ""))
     if app_role:
         r = conn.execute(text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = :r"),
                          {"r": app_role}).first()
@@ -105,8 +181,11 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
         else:
             owner = conn.scalar(text("SELECT pg_has_role(:r, relowner, 'MEMBER') FROM pg_class "
                                      "WHERE oid = 'audit_events'::regclass"), {"r": app_role})   # MEMBER: also NOINHERIT
+            sys_member = conn.scalar(text("SELECT EXISTS (SELECT 1 FROM webcheck_system_roles s JOIN pg_roles g "
+                                          "ON g.rolname = s.rolname WHERE pg_has_role(:r, g.oid, 'MEMBER'))"),
+                                     {"r": app_role})
             problems = [p for p, v in (("superuser", r[0]), ("BYPASSRLS", r[1]), ("owner of the tables", owner),
-                                       ("registered as a system role", app_role in system)) if v]
+                                       ("registered as (or a member of) a system role", sys_member)) if v]
             checks.append(Check(f"application role {app_role} is subject to row-level security", not problems,
                                 ", ".join(problems)))
             ins = conn.scalar(text("SELECT has_table_privilege(:r, 'audit_events', 'INSERT') AND "
@@ -130,15 +209,22 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
     return checks, counts
 
 
-def main(url: str, app_role: str | None, worker_role: str | None) -> int:
+def main(url: str, app_role: str | None, worker_role: str | None, print_fingerprints: bool = False) -> int:
     from webcheck.db import Database
     db = Database(url, pool_size=1)
     try:
         with db.engine.connect() as conn:
+            if print_fingerprints:
+                fp = fingerprints(conn)
+                print("FUNCTION_SHA256 =", {f: fp["functions"].get(f) for f in sorted(FUNCTION_SHA256)})
+                print("POLICIES =", sorted(fp["policies"]))
+                print(f"POLICY_EXPR_SHA256 = {{{fp['major']}: {fp['expr_sha256']!r}}}")
+                return 0
             checks, counts = verify(conn, app_role=app_role, worker_role=worker_role)
     finally:
         db.dispose()
     for c in checks:
-        print(f"{'PASS' if c.ok else 'FAIL'}  {c.name}" + (f": {c.detail}" if c.detail else ""))
+        label = "PASS" if c.ok else ("WARN" if c.ok is None else "FAIL")
+        print(f"{label}  {c.name}" + (f": {c.detail}" if c.detail else ""))
     print("rows: " + ", ".join(f"{t}={n}" for t, n in counts.items()))
-    return 0 if all(c.ok for c in checks) else 1
+    return 0 if all(c.ok is not False for c in checks) else 1

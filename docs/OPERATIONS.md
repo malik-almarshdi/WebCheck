@@ -127,7 +127,10 @@ live database.
    ```sh
    WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker python -m webcheck verify-db
    ```
-   Every line must say PASS (exit status 0). Compare the `rows:` line with the source's, or with
+   Every line must say PASS (exit status 0). It compares the policies and the protected function
+   bodies with what the migrations create, so a weakened policy or a changed trigger fails. On a
+   PostgreSQL major version other than 16 the policy expressions show WARN: compare `pg_policies` with
+   a freshly migrated database by hand. Compare the `rows:` line with the source's, or with
    the counts recorded when the backup was taken.
 6. Re-apply the security changes listed in §3, or revoke all sessions.
 7. Point `WEBCHECK_DATABASE_URL` and `WEBCHECK_WORKER_DATABASE_URL` at the restored database,
@@ -152,10 +155,19 @@ to hosting or backup tooling (the schedule follows D-4). Record each drill here.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-29 03:12 | Claude (P1 development) | Local test database after the drill test (PostgreSQL 16.15, schema 0016) | 75,881 bytes | 0.10 s / 0.12 s | 9/9 PASS | Yes (users 4, projects 5, project_members 7, websites 1, audit_events 10, project_membership_events 8, internal_targets 1) |
 
+Since that drill, verify-db gained checks for function search paths, temporary-table rights, the
+worker role's least-privilege grants and fingerprints of every policy and protected function body
+(9 checks in that drill at schema 0016; 16 at 0019 with both roles set); the automated drill runs the current set on every push.
+
 That first drill used a small test database only. It shows the procedure and the checks work; it
 does not measure how long a production-sized restore takes.
 
 ## 6. Routine procedures
+
+**Upgrading from a version before P1 (schema below 0014).** Stop **every** old web app instance before
+running the migration. Old instances keep running their own stale-scan recovery, which marks every
+scan waiting in the new durable queue as "interrupted" (those rows have no heartbeat). Rolling
+upgrades are safe again once every instance runs P1 or later (independent review, Q-06).
 
 **Deploying a new version.** Run `python -m webcheck migrate` once (concurrent runs wait for each
 other on an advisory lock), then restart the web app instances, then the workers. Send workers

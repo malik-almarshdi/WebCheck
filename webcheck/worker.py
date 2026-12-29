@@ -31,6 +31,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 import jobs as jobs_module
 from scanner import ScanOptions
+from webcheck.db import reset_actor
 from webcheck.models import Scan, ScanWorker
 from webcheck.queue import claim_next
 
@@ -111,6 +112,7 @@ class WorkerPool:
 
     # -- work -------------------------------------------------------------------------------
     def _loop(self) -> None:
+        reset_actor()        # system work: never a request's actor (threads may inherit contexts, e.g. free-threaded 3.14)
         while not self._stop.is_set():
             try:
                 row = claim_next(self.db, self.store.worker_id)
@@ -184,7 +186,10 @@ class WorkerPool:
                         finished_at=case((Scan.cancel_requested_at.is_not(None), func.now()), else_=None),
                         lease_owner=None, heartbeat_at=None, available_at=func.now(),
                         attempts=func.greatest(Scan.attempts - 1, 0),
-                        progress={"stage": "queued", "percent": 0, "message": "Waiting for a worker"}))
+                        progress=case((Scan.cancel_requested_at.is_not(None),
+                                       func.jsonb_build_object("stage", "cancelled", "percent", 0, "message", "Cancelled")),
+                                      else_=func.jsonb_build_object("stage", "queued", "percent", 0,
+                                                                    "message", "Waiting for a worker"))))
                     if res.rowcount:
                         released.append(scan_id)
         except Exception:
@@ -230,6 +235,7 @@ class WorkerPool:
                                                                               "threads": self.threads}))
 
     def _housekeeping_loop(self) -> None:
+        reset_actor()
         while not self._stop.wait(HOUSEKEEPING_SECONDS):
             self.housekeeping()
 
@@ -253,6 +259,9 @@ def worker_role_problem(db) -> str | None:
     if risk:
         return f"Audit trail not protected: {risk}. Run the worker as its own role (python -m webcheck grant-worker-role)."
     with db.engine.connect() as c:
+        if c.scalar(text("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user")):
+            return ("The worker's database role has BYPASSRLS. Run the worker as its own role "
+                    "(python -m webcheck grant-worker-role).")
         system = c.scalar(text("SELECT webcheck_is_system()"))
     if not system:
         return ("The worker's database role is not a system role, so row-level security hides the queue from it. "

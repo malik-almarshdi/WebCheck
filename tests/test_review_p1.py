@@ -325,9 +325,15 @@ def test_a_reclaimed_scan_cannot_be_saved_by_the_earlier_claim_of_the_same_proce
     store._save(job(first, None))                     # the stale thread finishes late: must not save
     with db.engine.connect() as c:
         assert c.scalar(text("select status from scans where id = :i"), {"i": sid}) == "running"
-    assert store.touch({sid: first.lease_owner})["cancel"] == []
-    with db.engine.connect() as c:                    # nor renew the newer claim's lease
-        assert c.scalar(text("select lease_owner from scans where id = :i"), {"i": sid}) == second.lease_owner
+    with db.engine.begin() as c:                      # review Q-05: an old claim must not renew the lease either
+        c.execute(text("update scans set heartbeat_at = now() - interval '10 minutes' where id = :i"), {"i": sid})
+    store.touch({sid: first.lease_owner})
+    with db.engine.connect() as c:
+        stale = c.scalar(text("select heartbeat_at < now() - interval '5 minutes' from scans where id = :i"), {"i": sid})
+    assert stale, "the earlier claim renewed the newer claim's lease"
+    store.touch({sid: second.lease_owner})
+    with db.engine.connect() as c:
+        assert c.scalar(text("select heartbeat_at > now() - interval '1 minute' from scans where id = :i"), {"i": sid})
     store._save(job(second, None))
     with db.engine.connect() as c:
         assert c.scalar(text("select status from scans where id = :i"), {"i": sid}) == "completed"
@@ -378,9 +384,133 @@ def test_created_by_cannot_be_chosen_by_the_worker_role_either(db, worker_role_u
         c.execute(text("insert into users (id, email, password_hash) values (:i, 'v@example.com', 'x')"), {"i": victim})
     eng = _engine(worker_role_url)
     try:
-        with eng.begin() as c:                         # a system role with no request user
-            c.execute(text("insert into projects (name, created_by) values ('W', :v)"), {"v": victim})
+        with pytest.raises(DBAPIError, match="permission denied"):   # review Q-04: workers create no projects
+            with eng.begin() as c:
+                c.execute(text("insert into projects (name, created_by) values ('W', :v)"), {"v": victim})
     finally:
         eng.dispose()
+
+
+# ==== review Q-04: the worker role (untrusted content) cannot reach sessions or change accounts =========
+@pytest.mark.parametrize("sql", [
+    "select count(*) from user_sessions",
+    "select password_hash from users limit 1",
+    "select email from users limit 1",
+    "update users set is_platform_admin = true",
+    "update project_members set role = 'owner'",
+    "update internal_targets set status = 'approved'",
+    "delete from audit_events",
+])
+def test_the_worker_role_has_least_privilege(db, worker_role_url, sql):
+    eng = _engine(worker_role_url)
+    try:
+        with pytest.raises(DBAPIError, match="permission denied"):
+            with eng.begin() as c:
+                c.execute(text(sql))
+    finally:
+        eng.dispose()
+
+
+
+def test_stopping_a_worker_never_releases_a_scan_another_worker_now_holds(db, monkeypatch):
+    import threading
+    import time
+
+    from webcheck.queue import ScanQueue
+    from webcheck.store import ScanStore
+    from webcheck.worker import WorkerPool
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(url, options, progress=None, cancel_event=None):
+        entered.set()
+        release.wait(30)                              # ignores cancel: a stuck scan
+        return {"cancelled": True, "summary": {}, "findings": [], "pages": [], "checks": [],
+                "availability": {"state": "available"}}
+    monkeypatch.setattr(jobs, "run_scan", slow)
+    store = ScanStore(db)
+    pool = WorkerPool(db, store, ScanQueue(db, store), 1)
+    sid = uuid.uuid4().hex
+    _queued_scan(db, sid)
+    pool.start()
+    try:
+        assert entered.wait(20)
+        with db.engine.begin() as c:                  # recovered and claimed by another worker meanwhile
+            c.execute(text("update scans set lease_owner = 'other:1:x#abcd1234', heartbeat_at = now() "
+                           "where id = :i"), {"i": sid})
+        pool.stop(timeout=0.2)
+    finally:
+        release.set()
+        pool.stop(timeout=5)
+    time.sleep(0.3)
     with db.engine.connect() as c:
-        assert c.scalar(text("select created_by from projects where name = 'W'")) is None
+        assert c.execute(text("select status, lease_owner from scans where id = :i"), {"i": sid}).one() == \
+            ("running", "other:1:x#abcd1234")
+
+
+# ==== review Q-02: production checks the embedded workers' role even when RLS does not apply to it ========
+def test_production_refuses_embedded_workers_connected_as_the_owner(db, app_role_url):
+    from app import create_app
+    from config import load_settings
+    from webcheck.db import DatabaseError
+    with pytest.raises(DatabaseError, match="Embedded scan workers cannot work the queue safely"):
+        create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": app_role_url, "WEBCHECK_SECURE_COOKIES": "1",
+                                  "WEBCHECK_EMBEDDED_WORKERS": "1", "WEBCHECK_WORKER_DATABASE_URL": db.url}),
+                   start_background=False)
+
+
+def test_production_runs_embedded_workers_on_the_worker_role(db, app_role_url, worker_role_url):
+    from app import create_app
+    from config import load_settings
+    a = create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": app_role_url, "WEBCHECK_SECURE_COOKIES": "1",
+                                  "WEBCHECK_EMBEDDED_WORKERS": "1", "WEBCHECK_WORKER_DATABASE_URL": worker_role_url}),
+                   start_background=False)
+    try:
+        assert a.extensions["webcheck_workers"].blind is False
+    finally:
+        a.extensions["webcheck_jobs"].shutdown(timeout=10)
+        a.extensions["webcheck_db"].dispose()
+        a.extensions["webcheck_worker_store"].db.dispose()
+
+
+# ==== review of P1 (suspicion): a member of a system role could SET ROLE to it ==============================
+def test_a_member_of_a_system_role_is_not_a_safe_web_role(db, worker_role_url):
+    from webcheck.db_roles import rls_risk
+    worker = make_url(worker_role_url).username
+    with db.engine.begin() as c:
+        if not c.scalar(text("select rolsuper or rolcreaterole from pg_roles where rolname = current_user")):
+            pytest.skip("needs a role that may create roles (CI's owner is one)")
+        c.execute(text("drop role if exists webcheck_sysmember_test"))
+        c.execute(text("create role webcheck_sysmember_test nologin noinherit"))
+        c.execute(text(f'grant "{worker}" to webcheck_sysmember_test'))
+    try:
+        with db.engine.begin() as c:
+            c.execute(text("set local role webcheck_sysmember_test"))
+            assert "system" in (rls_risk(c) or "")
+    finally:
+        with db.engine.begin() as c:
+            c.execute(text("drop role webcheck_sysmember_test"))
+
+
+# ==== review Q-03: verify-db detects weakened policies and tampered function bodies =======================
+@pytest.mark.parametrize("tamper,expected", [
+    ("ALTER POLICY websites_member ON websites USING (true) WITH CHECK (true)", "policy expressions"),
+    ("CREATE POLICY zz_open ON scans FOR ALL USING (true)", "policy set"),
+    ("DROP POLICY projects_platform_admin_read ON projects", "policy set"),
+    ("CREATE OR REPLACE FUNCTION audit_events_server_fields() RETURNS trigger LANGUAGE plpgsql "
+     "SET search_path = pg_catalog, public, pg_temp AS $$ BEGIN RETURN NEW; END $$", "function bodies"),
+    ("CREATE OR REPLACE FUNCTION webcheck_is_system() RETURNS boolean LANGUAGE sql STABLE "
+     "SET search_path = pg_catalog, public, pg_temp AS $$ SELECT true $$", "function bodies"),
+])
+def test_verify_db_detects_tampering(db, tamper, expected):
+    from webcheck.db_verify import verify
+    with db.engine.connect() as c:
+        before = {ch.name for ch in verify(c)[0] if ch.ok is False}
+        assert not before, before                       # a freshly migrated database matches the fingerprints
+        c.rollback()                                    # end the read's implicit transaction
+        tx = c.begin()
+        try:
+            c.execute(text(tamper))
+            failed = [ch.name for ch in verify(c)[0] if ch.ok is False]
+        finally:
+            tx.rollback()                               # DDL is transactional: nothing stays changed
+        assert any(expected in n for n in failed), failed

@@ -89,6 +89,8 @@ class Maintenance:
             self._thread.join(timeout)
 
     def _loop(self) -> None:
+        from webcheck.db import reset_actor
+        reset_actor()                  # system work, never a request's actor
         self.tick()                      # recover right after start-up
         while not self._stop.wait(self.interval):
             self.tick()

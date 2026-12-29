@@ -176,13 +176,17 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         if worker_store is not store:
             worker_store.notifier = NotificationService(worker_store.db)
         # Review P1-R03: embedded workers on a role that row-level security restricts see no queue at all.
+        # Review Q-02: in production the embedded workers' role is always checked, like the worker command:
+        # a role that bypasses RLS (owner, superuser, BYPASSRLS) could alter the audit trail.
         jobs.pool.blind = False
-        if settings.embedded_workers and worker_store.db.rls_risk() is None:
+        if settings.embedded_workers:
             from webcheck.worker import worker_role_problem
             problem = worker_role_problem(worker_store.db)
-            if problem:
-                msg = (f"Embedded scan workers cannot work the queue: {problem} Set WEBCHECK_WORKER_DATABASE_URL "
-                       "to the worker role, or WEBCHECK_EMBEDDED_WORKERS=0 and run python -m webcheck worker.")
+            subject_to_rls = worker_store.db.rls_risk() is None
+            if problem and (settings.is_production or subject_to_rls):
+                msg = (f"Embedded scan workers cannot work the queue safely: {problem} Set "
+                       "WEBCHECK_WORKER_DATABASE_URL to the worker role, or WEBCHECK_EMBEDDED_WORKERS=0 and run "
+                       "python -m webcheck worker.")
                 if settings.is_production:
                     raise DatabaseError(msg)
                 log.warning(msg, extra={"event": "embedded_workers_blind"})

@@ -30,9 +30,10 @@ from __future__ import annotations
 
 import logging
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import String, cast, func, literal, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 import jobs as _jobs
@@ -275,15 +276,17 @@ class ScanQueue:
 def claim_next(db, worker_id: str) -> Scan | None:
     """Claim the next due scan for ``worker_id``; None when nothing is due.
 
-    The lease names this claim, not only the process: ``<worker_id>#<attempt>`` (P1-4). A thread whose
-    scan was requeued and claimed again, even by another thread of the same process, no longer holds it.
+    The lease names this claim, not only the process: ``<worker_id>#<random>`` (P1-4; a random nonce,
+    not the attempt number, which a hand-back on stop gives back: review Q-07). A thread whose scan was
+    requeued and claimed again, even by another thread of the same process, no longer holds it.
     """
+    lease = f"{worker_id}#{uuid.uuid4().hex[:8]}"
     due = (select(Scan.id).where(Scan.status == "queued", Scan.available_at <= func.now())
            .order_by(Scan.priority, Scan.created_at).limit(1).with_for_update(skip_locked=True).scalar_subquery())
     with db.session() as s:
         return s.scalar(update(Scan).where(Scan.id == due, Scan.status == "queued")
                         .values(status="running",
-                                lease_owner=literal(f"{worker_id}#").concat(cast(Scan.attempts + 1, String)),
+                                lease_owner=lease,
                                 heartbeat_at=func.now(),
                                 started_at=func.coalesce(Scan.started_at, func.now()), attempts=Scan.attempts + 1,
                                 progress={"stage": "starting", "percent": 1, "message": "Starting",

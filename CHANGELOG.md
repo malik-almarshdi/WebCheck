@@ -5,7 +5,8 @@
 Durable scan queue with separate workers, PostgreSQL row-level security, and the remaining Low and Informational findings from the P0 review ([issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3)). Migrations `0014`–`0019`. Still no browser automation; no internal target may be approved or connected.
 
 ### Upgrading
-- Run `python -m webcheck migrate` with the owner role. `0014` refuses to run its downgrade while scans are queued or running.
+- **Stop every pre-P1 web app instance before migrating** (old instances would fail scans waiting in the new queue), then run `python -m webcheck migrate` with the owner role.
+- Re-run `python -m webcheck grant-worker-role <role>`: the worker role now gets least-privilege grants.
 - Create a worker role and run `python -m webcheck grant-worker-role <role>`; run `python -m webcheck worker` as its own service. Production web processes run no workers (`WEBCHECK_EMBEDDED_WORKERS=0`).
 - Production refuses to start if the web app's role bypasses row-level security (superuser, BYPASSRLS, owner, or registered as a system role).
 - Production installs use `requirements-lock.txt`, which now holds runtime packages only.
@@ -32,7 +33,8 @@ Durable scan queue with separate workers, PostgreSQL row-level security, and the
 - **P1-R05** website create takes the project lock first (no deadlock with rename and add-member).
 - **P1-R06** only a project's creator may join it while it has no members (`projects.created_by`, `0018`).
 - **P1-R04/R07/R08** a deadlock test that can fail, a stricter `verify-db`, corrected docs.
-- **P1-4** each lease names one claim (`<worker>#<attempt>`), so an earlier claim of a requeued scan can no longer save it; a worker stopped with SIGTERM hands unfinished scans straight back to the queue.
+- **P1-4** each lease names one claim (`<worker>#<random nonce>`), so an earlier claim of a requeued scan can no longer save it; a worker stopped with SIGTERM hands unfinished scans straight back to the queue.
+- Second independent review: **Q-01** a downgrade from head is checked in full before any step (the first N-05 fix was incomplete); **Q-02** production checks the embedded workers' role; **Q-03** verify-db fingerprints policies and protected functions; **Q-04** least-privilege worker role; **Q-05** lease tests that can fail; **Q-07** per-claim lease nonce; Q-06, Q-08, Q-09 documented.
 - Re-review: **V5** `created_by` is set by a trigger, never by a client (`0019`); **V6** documented; **V7** a scan of a website deleted meanwhile answers 404.
 
 ### Operations
