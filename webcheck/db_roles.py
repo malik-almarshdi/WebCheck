@@ -28,6 +28,10 @@ def grant_statements(role: str) -> list[str]:
     return [
         f"GRANT USAGE ON SCHEMA public TO {q}",
         f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {q}",
+        # final verification N-1: nothing beyond those four, even if granted before
+        f"REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public FROM {q}",
+        # N-3: no one but the owner creates objects in public (PostgreSQL 14 and older allowed PUBLIC to)
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         f"REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON audit_events FROM {q}",
         f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON alembic_version FROM {q}",
         f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {q}",
@@ -80,7 +84,8 @@ def worker_grant_statements(role: str) -> list[str]:
     out += [f"GRANT SELECT ({', '.join(cols)}) ON {table} TO {q}" for table, cols in WORKER_COLUMN_GRANTS.items()]
     out += [f"GRANT UPDATE ({', '.join(cols)}) ON {table} TO {q}" for table, cols in WORKER_COLUMN_UPDATES.items()]
     out += [f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {q}"]
-    out += [s for s in grant_statements(role) if s.startswith(("REVOKE ALL ON FUNCTION", "GRANT EXECUTE", "DO $$"))]
+    out += [s for s in grant_statements(role) if s.startswith(("REVOKE ALL ON FUNCTION", "GRANT EXECUTE", "DO $$",
+                                                                "REVOKE CREATE ON SCHEMA public"))]
     return out
 
 

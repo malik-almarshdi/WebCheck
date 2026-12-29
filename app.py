@@ -117,7 +117,9 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         problems = db.privilege_problems("app")
         if problems:
             msg = ("The web app's database role breaks the privilege policy: " + "; ".join(problems)
-                   + ". Use a role made with python -m webcheck grant-app-role and nothing else (docs/SECURITY.md).")
+                   + ". Re-run python -m webcheck grant-app-role <role> with the owner's URL (it also revokes CREATE on "
+                     "schema public and TEMPORARY from PUBLIC), remove any other grant or membership, and check "
+                     "with python -m webcheck verify-db (docs/SECURITY.md).")
             if settings.is_production:
                 db.dispose()
                 raise DatabaseError(msg)

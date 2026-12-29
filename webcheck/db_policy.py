@@ -23,7 +23,9 @@ PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", 
 COLUMN_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
 POWERFUL_PREDEFINED = ("pg_read_all_data", "pg_write_all_data", "pg_execute_server_program",
                        "pg_read_server_files", "pg_write_server_files", "pg_signal_backend",
-                       "pg_create_subscription", "pg_use_reserved_connections")
+                       "pg_create_subscription", "pg_use_reserved_connections",
+                       # read other sessions' queries and server settings (final verification, Info)
+                       "pg_monitor", "pg_read_all_settings", "pg_read_all_stats")
 
 _APP_DEFAULT = {"SELECT", "INSERT", "UPDATE", "DELETE"}
 APP_TABLES = {                                   # table -> allowed privileges (others: _APP_DEFAULT)
@@ -123,12 +125,41 @@ def privilege_problems(conn, kind: str, role: str | None = None) -> list[str]:
             if has:
                 problems.append(f"{label}{who} has {name}")
 
-    srr = conn.execute(text(
-        "SELECT coalesce((SELECT split_part(c, '=', 2) FROM pg_db_role_setting s, unnest(s.setconfig) c "
-        "WHERE c LIKE 'session\\_replication\\_role=%' AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = :r)) "
-        "AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) LIMIT 1), "
-        "current_setting('session_replication_role'))"), {"r": role}).scalar()
-    if srr != "origin":
-        problems.append(f"session_replication_role is {srr!r} for {label}: the audit, membership-history and "
-                        "created_by triggers would not fire")
+    # N-4: any applicable setting that is not "origin" (role, database or cluster-wide; precedence aside),
+    # and the connection's own value when checking the connected role
+    bad = [v for (v,) in conn.execute(text(
+        "SELECT split_part(c, '=', 2) FROM pg_db_role_setting s, unnest(s.setconfig) c "
+        "WHERE c LIKE 'session\\_replication\\_role=%' "
+        "AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = :r)) "
+        "AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))"), {"r": role})
+        if v != "origin"]
+    if role == conn.scalar(text("SELECT current_user")):
+        current = conn.scalar(text("SELECT current_setting('session_replication_role')"))
+        if current != "origin":
+            bad.append(current)
+    if bad:
+        problems.append(f"session_replication_role is {sorted(set(bad))[0]!r} for {label}: the audit, "
+                        "membership-history and created_by triggers would not fire")
+
+    # N-1: default privileges for future tables (ALTER DEFAULT PRIVILEGES) aimed at the role, its memberships
+    # or PUBLIC: the next migration's tables would carry them. WebCheck's grant steps never create any.
+    defaults = [f"{grantee or 'PUBLIC'} by {grantor}" for grantor, grantee in conn.execute(text(
+        "SELECT DISTINCT pg_get_userbyid(d.defaclrole), CASE WHEN a.grantee = 0 THEN NULL "
+        "ELSE pg_get_userbyid(a.grantee) END FROM pg_default_acl d, aclexplode(d.defaclacl) a "
+        "WHERE (a.grantee = 0 OR pg_has_role(:r, a.grantee, 'MEMBER')) "
+        "AND a.grantee <> d.defaclrole ORDER BY 1, 2"), {"r": role})]
+    if defaults:
+        problems.append(f"default privileges for future objects apply to {label} ({', '.join(defaults)}); "
+                        "remove them with ALTER DEFAULT PRIVILEGES ... REVOKE")
+
+    # N-2: rights on any schema other than public and the system schemas
+    schemas = [f"{n} ({', '.join(p for p, v in (('USAGE', u), ('CREATE', c)) if v)})"
+               for n, u, c in conn.execute(text(
+        "SELECT n.nspname, bool_or(has_schema_privilege(m.oid, n.oid, 'USAGE')), "
+        "bool_or(has_schema_privilege(m.oid, n.oid, 'CREATE')) "
+        "FROM pg_namespace n, (SELECT oid FROM pg_roles WHERE pg_has_role(:r, oid, 'MEMBER')) m "
+        "WHERE n.nspname NOT IN ('public', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' "
+        "GROUP BY n.nspname ORDER BY 1"), {"r": role}) if u or c]
+    if schemas:
+        problems.append(f"{label} has rights on schemas besides public: {', '.join(schemas)}")
     return problems

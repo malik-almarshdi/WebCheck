@@ -36,6 +36,13 @@ either (review Q-14). Keep other applications' objects in their own database.
 monitoring role that needs temporary tables there must be granted TEMPORARY explicitly. The app,
 the workers, migrations and `pg_dump` need none.
 
+**Creating the roles on a managed PostgreSQL service.** Create the app and worker roles in SQL as the
+owner (`CREATE ROLE webcheck_app LOGIN PASSWORD '...'`), then run `grant-app-role` / `grant-worker-role`.
+Do not create them in the provider's console: on Google Cloud SQL, console- and gcloud-created users
+belong to `cloudsqlsuperuser` (CREATEROLE, CREATEDB), and WebCheck refuses to start with such a role.
+On Amazon RDS (`rds_superuser`) and Azure (`azure_pg_admin`) only the admin user gets those roles;
+roles created in SQL pass. `python -m webcheck verify-db` shows exactly what a role breaks.
+
 Services: the web app (any number of instances) and the scan workers (`python -m webcheck worker
 --threads N`, one or more processes; production default `WEBCHECK_EMBEDDED_WORKERS=0`). Both only
 talk to PostgreSQL, which holds the queue; see docs/WORKER_ARCHITECTURE.md.

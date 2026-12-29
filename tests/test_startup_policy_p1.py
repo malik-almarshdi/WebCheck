@@ -104,6 +104,15 @@ LOCAL = [
     ("worker", "GRANT TEMPORARY ON DATABASE {db} TO {r}", "REVOKE TEMPORARY ON DATABASE {db} FROM {r}", "TEMPORARY"),
     ("worker", "GRANT CREATE ON SCHEMA public TO {r}", "REVOKE CREATE ON SCHEMA public FROM {r}",
      "CREATE on schema public"),
+    # final verification N-1, N-2
+    ("app", "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT TRUNCATE, TRIGGER ON TABLES TO {r}",
+     "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE TRUNCATE, TRIGGER ON TABLES FROM {r}", "default privileges"),
+    ("worker", "ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO PUBLIC",
+     "ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM PUBLIC", "default privileges"),
+    ("app", "CREATE SCHEMA zz_extra_test; GRANT USAGE ON SCHEMA zz_extra_test TO {r}",
+     "DROP SCHEMA zz_extra_test CASCADE", "schemas besides public"),
+    ("worker", "CREATE SCHEMA zz_extra_test; GRANT CREATE ON SCHEMA zz_extra_test TO {r}",
+     "DROP SCHEMA zz_extra_test CASCADE", "schemas besides public"),
 ]
 
 
@@ -122,6 +131,24 @@ def test_start_up_refuses_an_over_granted_role(db, app_role_url, worker_role_url
     finally:
         _run(db, [revoke.format(**fmt)])
     assert _policy(db, kind, role) == []                    # reverted cleanly
+
+
+@pytest.mark.parametrize("grant", ["GRANT TRUNCATE, TRIGGER, REFERENCES ON scans TO {r}",
+                                   "GRANT CREATE ON SCHEMA public TO PUBLIC"])
+def test_re_running_the_grant_steps_clears_what_they_should(db, app_role_url, worker_role_url, grant):
+    """N-1, N-3: the refusal says to re-run grant-app-role / grant-worker-role, so those must fix it."""
+    from webcheck.db_roles import apply_app_role_grants, apply_worker_role_grants
+    r = _roles(db, app_role_url, worker_role_url)
+    _run(db, [grant.format(r=f'"{r["app"]}"'), grant.format(r=f'"{r["worker"]}"')])
+    try:
+        assert _policy(db, "app", r["app"]) and _policy(db, "worker", r["worker"])
+        apply_app_role_grants(db.engine, r["app"])
+        apply_worker_role_grants(db.engine, r["worker"])
+        assert _policy(db, "app", r["app"]) == [] and _policy(db, "worker", r["worker"]) == []
+    finally:
+        _run(db, ['REVOKE CREATE ON SCHEMA public FROM PUBLIC',
+                  f'REVOKE TRUNCATE, TRIGGER, REFERENCES ON scans FROM "{r["app"]}", "{r["worker"]}"'])
+        apply_worker_role_grants(db.engine, r["worker"])
 
 
 def test_a_noinherit_member_of_the_owner_is_refused(db, app_role_url):
@@ -187,6 +214,13 @@ SUPER = [
      "(through 'zz_mid_test') has TRUNCATE on audit_events"),
     ("worker", ["ALTER ROLE {r} SET session_replication_role = 'replica'"],
      ["ALTER ROLE {r} RESET session_replication_role"], "session_replication_role is 'replica'"),
+    # N-4: a cluster-wide "origin" row must not hide the database-specific "replica" one
+    ("app", ["ALTER ROLE ALL SET session_replication_role = 'origin'",
+             "ALTER ROLE {r} IN DATABASE {db} SET session_replication_role = 'replica'"],
+     ["ALTER ROLE {r} IN DATABASE {db} RESET session_replication_role",
+      "ALTER ROLE ALL RESET session_replication_role"], "session_replication_role is 'replica'"),
+    ("app", ["GRANT pg_read_all_stats TO {r}"], ["REVOKE pg_read_all_stats FROM {r}"],
+     "predefined role 'pg_read_all_stats'"),
 ]
 
 
@@ -197,7 +231,7 @@ def test_start_up_refuses_privileged_memberships_and_attributes(db, app_role_url
         pytest.skip("creating these configurations needs a superuser owner (CI's owner is one)")
     r = _roles(db, app_role_url, worker_role_url)
     role = r[kind]
-    fmt = {"r": f'"{role}"', "w": f'"{r["worker"]}"'}
+    fmt = {"r": f'"{role}"', "w": f'"{r["worker"]}"', "db": f'"{r["db"]}"'}
     _run(db, [s.format(**fmt) for s in setup])
     try:
         problems = _policy(db, kind, role)

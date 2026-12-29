@@ -274,7 +274,9 @@ def worker_role_problem(db) -> str | None:
     problems = db.privilege_problems("worker")
     if problems:
         return ("The worker's database role breaks the privilege policy: " + "; ".join(problems)
-                + ". Use a role made with python -m webcheck grant-worker-role and nothing else.")
+                + ". Re-run python -m webcheck grant-worker-role <role> with the owner's URL (it also revokes CREATE on "
+                  "schema public and TEMPORARY from PUBLIC), remove any other grant or membership, and check with "
+                  "python -m webcheck verify-db.")
     return None
 
 
