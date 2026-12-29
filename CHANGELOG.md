@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.0.0a3 – Saha QA Platform, P1 platform foundations (unreleased, branch `feature/p1-platform-foundations`)
+
+Durable scan queue with separate workers, PostgreSQL row-level security, and the remaining Low and Informational findings from the P0 review ([issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3)). Migrations `0014`–`0016`. Still no browser automation; no internal target may be approved or connected.
+
+### Upgrading
+- Run `python -m webcheck migrate` with the owner role. `0014` refuses to run its downgrade while scans are queued or running.
+- Create a worker role and run `python -m webcheck grant-worker-role <role>`; run `python -m webcheck worker` as its own service. Production web processes run no workers (`WEBCHECK_EMBEDDED_WORKERS=0`).
+- Production refuses to start if the web app's role bypasses row-level security (superuser, BYPASSRLS, owner, or registered as a system role).
+- Production installs use `requirements-lock.txt`, which now holds runtime packages only.
+- After upgrading, run `python -m webcheck verify-db`.
+
+### Reliability
+- **F-09/F-19 Durable queue.** Scans are rows in PostgreSQL; workers claim with `FOR UPDATE SKIP LOCKED`, hold leases renewed by heartbeats, and a dead worker's scans are requeued (at most 3 attempts) or failed. `python -m webcheck worker [--threads N]` with clean SIGTERM handling; workers listed in `/healthz`.
+- Per-owner, per-website and server-wide limits (`WEBCHECK_MAX_ACTIVE_SCANS`) and the start rate limit hold across all processes. Manual scans run before scheduled ones.
+- Cancel reaches a scan on any worker within about a second; queued scans are cancelled at once.
+- **N-09** website delete and scan save no longer deadlock (the save locks the website first).
+
+### Security
+- **F-11 Row-level security** on every project table, driven by a per-transaction request context. With every application project filter removed, users still see only their own projects (tested as the real roles).
+- **N-10** membership history in its own append-only table, written by a database trigger; the two-person approval rule no longer depends on audit retention.
+- **N-07** cancel re-checks the role in its transaction; **R-11** `scan.start` and `scan.cancel` audited in the same transaction as the change.
+- **N-04** the database sets audit event times and records the writing role and request user (`0016`).
+- **R-08** removed members no longer see the project's alerts. **R-09** the JSON API refuses form-type bodies (415). **R-10** internal-target host names are validated (LDH, IDN as punycode) and only web ports accepted. **R-14** target listing is admin-only. **N-08** Azure WireServer `168.63.129.16` is never allowed.
+- **R-13** runtime-only production lock, separate test lock, CI records the postgres image digest.
+- **N-05** a refused downgrade changes nothing and lists every reason.
+
+### Operations
+- `docs/OPERATIONS.md`: backups (`pg_dump`, point-in-time recovery), restore procedure, what restoring an older copy brings back, routine procedures.
+- `python -m webcheck verify-db`: read-only check of schema revision, RLS, policies, triggers, definer functions and roles.
+- Automated dump-restore-verify drill in CI (`tests/test_restore_drill.py`).
+
 ## 2.0.0a2 – Saha QA Platform, P0 hardening (unreleased, branch `feature/saha-p0-hardening`)
 
 Foundations for an internal QA platform, from the implementation-readiness review. No authenticated browser automation yet. Migrations `0008`–`0013`. Upgrading signs everyone out once (sessions move to the server).

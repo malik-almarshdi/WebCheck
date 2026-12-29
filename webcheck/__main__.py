@@ -16,6 +16,10 @@ Commands:
     grant-app-role ROLE  (run with the owner/migration role's URL) give the application's
                          database role what it needs, with only INSERT and SELECT on
                          audit_events. migrate re-applies it when WEBCHECK_APP_DB_ROLE is set.
+    verify-db            (read-only) check the schema revision, row-level security, policies,
+                         append-only triggers, definer functions and roles; run after every
+                         restore (docs/OPERATIONS.md). Also checks WEBCHECK_APP_DB_ROLE and
+                         WEBCHECK_WORKER_DB_ROLE when set. Exit status 1 if anything failed.
     deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
     activate-user EMAIL    allow a deactivated account to sign in again. Audited.
 
@@ -58,6 +62,9 @@ def main(argv: list[str]) -> int:
         return _grant_app_role(url, argv[1:])
     if cmd == "grant-worker-role":
         return _grant_app_role(url, argv[1:], worker=True)
+    if cmd == "verify-db":
+        from webcheck.db_verify import main as verify_main
+        return verify_main(url, os.environ.get("WEBCHECK_APP_DB_ROLE"), os.environ.get("WEBCHECK_WORKER_DB_ROLE"))
     if cmd == "current":
         command.current(cfg)
         return 0

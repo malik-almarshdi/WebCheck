@@ -213,13 +213,16 @@ def test_production_refuses_a_web_role_that_bypasses_rls(db, app_role_url, tmp_p
 def test_worker_role_checks(db, app_role_url, worker_role_url):
     from webcheck.db import Database
     from webcheck.worker import worker_role_problem
-    for url, expected in ((worker_role_url, None), (app_role_url, "not a system role"), (db.url, "owner")):
+    import re
+    # the owner role is refused for owning the tables, or for being a superuser (CI's owner is one)
+    for url, expected in ((worker_role_url, None), (app_role_url, "not a system role"),
+                          (db.url, "owner|superuser")):
         d = Database(url, pool_size=1)
         try:
             problem = worker_role_problem(d)
         finally:
             d.dispose()
-        assert (problem is None) if expected is None else (expected in (problem or "")), (url, problem)
+        assert (problem is None) if expected is None else bool(re.search(expected, problem or "")), (url, problem)
 
 
 # ---- N-10: membership history ---------------------------------------------------------------------

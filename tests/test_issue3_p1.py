@@ -40,7 +40,8 @@ def test_removed_member_no_longer_sees_or_counts_project_alerts(app, db, site):
     assert c[ANA].delete(f"/api/projects/{pid}/members/{uid(db, BOB)}").status_code == 200
     r = bob.get("/api/notifications").get_json()
     assert [n["title"] for n in r["notifications"]] == ["Account notice"] and r["unread"] == 1
-    nid = db.engine.connect().execute(text("select id from notifications where website_id = :w"), {"w": wid}).scalar()
+    with db.engine.connect() as conn:
+        nid = conn.scalar(text("select id from notifications where website_id = :w"), {"w": wid})
     assert bob.post(f"/api/notifications/{nid}/read", json={}).status_code == 404
     bob.post("/api/notifications/read-all", json={})
     with db.engine.connect() as conn:                   # the record stays, untouched

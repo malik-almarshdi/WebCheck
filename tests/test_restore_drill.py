@@ -1,0 +1,159 @@
+"""P1 work package F: backup and restore drill (docs/OPERATIONS.md), run on every CI push.
+
+A populated database is dumped with pg_dump (custom format), restored with pg_restore into a new
+database, and checked with ``python -m webcheck verify-db``: the same steps the runbook gives
+operators. The restored copy must have the same rows and still enforce row-level security, the
+append-only audit trail and the role separation. A restore that drops the grants (--no-acl) must
+be caught by verify-db. Only databases whose names end in ``_restore_test`` are created or dropped.
+"""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+
+from test_auth import make_app
+from test_review_round2 import team, uid
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _client_tools():
+    if not (shutil.which("pg_dump") and shutil.which("pg_restore")):
+        if os.environ.get("WEBCHECK_DB_REQUIRED") == "1":      # CI: the drill must run, not skip
+            pytest.fail("WEBCHECK_DB_REQUIRED=1 but pg_dump/pg_restore are not installed")
+        pytest.skip("needs pg_dump and pg_restore (PostgreSQL client tools)")
+
+
+def _pg_env(url):
+    u = make_url(url)
+    env = dict(os.environ, PGHOST=u.host or "127.0.0.1", PGPORT=str(u.port or 5432), PGUSER=u.username,
+               PGPASSWORD=u.password or "", PGDATABASE=u.database)   # never on the command line
+    return env
+
+
+def _admin(url):
+    return create_engine(make_url(url).set(drivername="postgresql+psycopg", database="postgres"),
+                         isolation_level="AUTOCOMMIT")
+
+
+def _recreate(url, name):
+    assert name.endswith("_restore_test"), name                   # never touch any other database
+    eng = _admin(url)
+    try:
+        with eng.connect() as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            c.execute(text(f'CREATE DATABASE "{name}"'))
+    finally:
+        eng.dispose()
+
+
+def _drop(url, name):
+    assert name.endswith("_restore_test"), name
+    eng = _admin(url)
+    try:
+        with eng.connect() as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    finally:
+        eng.dispose()
+
+
+def _verify(url, app_role, worker_role):
+    env = dict(os.environ, WEBCHECK_DATABASE_URL=url, WEBCHECK_APP_DB_ROLE=app_role,
+               WEBCHECK_WORKER_DB_ROLE=worker_role)
+    return subprocess.run([sys.executable, "-m", "webcheck", "verify-db"], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=120)
+
+
+@pytest.fixture()
+def populated(db, tmp_path, site, app_role_url, worker_role_url):
+    app = make_app(db, tmp_path)
+    try:
+        pid, wid, c = team(app, db, site, **{"bob@example.com": "viewer", "cy@example.com": "tester"})
+        c["ana@example.com"].patch(f"/api/projects/{pid}/members/{uid(db, 'cy@example.com')}",
+                                   json={"role": "viewer"})
+        assert c["ana@example.com"].post(f"/api/projects/{pid}/targets", json={
+            "hostname": "stg.corp.example", "networks": ["10.1.2.0/26"], "ports": [443],
+            "reason": "staging regression tests", "days": 7}).status_code == 201
+        c["dee@example.com"] = app.test_client()
+        from test_auth import register
+        register(c["dee@example.com"], email="dee@example.com")            # an outsider with her own project
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()
+    return {"pid": pid, "wid": wid, "dee": uid(db, "dee@example.com"), "ana": uid(db, "ana@example.com"),
+            "app": make_url(app_role_url).username, "worker": make_url(worker_role_url).username,
+            "app_url": app_role_url}
+
+
+def test_dump_restore_verify_drill(db, tmp_path, populated):
+    src = make_url(db.url)
+    dump = tmp_path / "webcheck.dump"
+    target = src.database + "_restore_test"
+    r = subprocess.run(["pg_dump", "--format=custom", "--file", str(dump)], env=_pg_env(db.url),
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    _recreate(db.url, target)
+    try:
+        env = _pg_env(db.url)
+        env["PGDATABASE"] = target
+        r = subprocess.run(["pg_restore", "--exit-on-error", "--single-transaction", "--dbname", target, str(dump)],
+                           env=env, capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, r.stderr
+        restored = src.set(database=target).render_as_string(hide_password=False)
+
+        before = _verify(db.url, populated["app"], populated["worker"])
+        after = _verify(restored, populated["app"], populated["worker"])
+        assert after.returncode == 0, after.stdout + after.stderr
+        assert "FAIL" not in after.stdout
+        rows = lambda out: [ln for ln in out.splitlines() if ln.startswith("rows:")]   # noqa: E731
+        assert rows(after.stdout) == rows(before.stdout) and "audit_events=0" not in after.stdout
+
+        # the restored copy still isolates projects for the application role ...
+        app_eng = create_engine(make_url(populated["app_url"]).set(drivername="postgresql+psycopg",
+                                                                   database=target))
+        try:
+            with app_eng.begin() as c:
+                c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(populated["dee"])})
+                assert c.scalar(text("select count(*) from websites")) == 0
+                assert c.scalar(text("select count(*) from internal_targets")) == 0
+            with app_eng.begin() as c:
+                c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(populated["ana"])})
+                assert c.scalar(text("select count(*) from websites")) == 1
+            # ... and its audit trail is still append-only
+            with pytest.raises(DBAPIError):
+                with app_eng.begin() as c:
+                    c.execute(text("delete from audit_events"))
+        finally:
+            app_eng.dispose()
+
+        # membership history survived (the two-person rule depends on it)
+        eng = create_engine(src.set(database=target))
+        try:
+            with eng.connect() as c:
+                events = c.execute(text("select event from project_membership_events order by id")).scalars().all()
+        finally:
+            eng.dispose()
+        assert "role_change" in events and events.count("add") >= 3
+
+        # a restore that loses the grants is caught
+        bad = target.replace("_restore_test", "_noacl_restore_test")
+        _recreate(db.url, bad)
+        try:
+            env["PGDATABASE"] = bad
+            r = subprocess.run(["pg_restore", "--exit-on-error", "--single-transaction", "--no-acl",
+                                "--dbname", bad, str(dump)], env=env, capture_output=True, text=True, timeout=300)
+            assert r.returncode == 0, r.stderr
+            out = _verify(src.set(database=bad).render_as_string(hide_password=False),
+                          populated["app"], populated["worker"])
+            assert out.returncode == 1 and "FAIL  application role" in out.stdout, out.stdout
+        finally:
+            _drop(db.url, bad)
+    finally:
+        _drop(db.url, target)

@@ -1,0 +1,169 @@
+# Operations runbook
+
+Backups, restores and the routine procedures for running WebCheck with PostgreSQL. It assumes
+PostgreSQL 16 and the client tools (`pg_dump`, `pg_restore`, `psql`) of the same or a newer major
+version. Commands use the libpq environment variables (`PGHOST`, `PGUSER`, `PGDATABASE`,
+`PGPASSWORD` or a `~/.pgpass` file) so that no password is typed on a command line.
+
+**Not decided yet, and not assumed here:** where WebCheck is hosted and which backup service is used
+(decision D-2), and how long backups, results and audit events are kept (D-4). The procedures
+below work for a self-managed server and for a managed PostgreSQL service; fill in the schedule
+and retention once D-2 and D-4 are decided.
+
+## 1. What runs, and with which database role
+
+| Role | Used by | Rights |
+| --- | --- | --- |
+| Owner (migration) role | `python -m webcheck migrate`, `grant-app-role`, `grant-worker-role`, `verify-db`, retention purges, backups and restores | Owns every table. Bypasses row-level security (PostgreSQL never applies it to owners). Never used by the web app in production. |
+| Application role (`WEBCHECK_APP_DB_ROLE`) | The web app (`WEBCHECK_DATABASE_URL`) | The grants `grant-app-role` gives: only INSERT and SELECT on `audit_events`; subject to row-level security. Production refuses to start if it is a superuser, has BYPASSRLS, is (a member of) the owner, or is registered as a system role. |
+| Worker role (`WEBCHECK_WORKER_DB_ROLE`) | `python -m webcheck worker`, and embedded workers when `WEBCHECK_WORKER_DATABASE_URL` is set | The app grants plus registration as a *system* role, which row-level security lets see every project's rows (workers run any project's scans). The worker refuses to start in production if it is not a system role or could alter the audit trail. |
+
+Services: the web app (any number of instances) and the scan workers (`python -m webcheck worker
+--threads N`, one or more processes; production default `WEBCHECK_EMBEDDED_WORKERS=0`). Both only
+talk to PostgreSQL, which holds the queue; see docs/WORKER_ARCHITECTURE.md.
+
+## 2. What to back up
+
+1. **The database**, which holds everything: accounts, sessions, projects, websites, scans and
+   findings, the scan queue, notifications, internal-target approvals, membership history and the
+   audit trail.
+2. **The roles.** Roles belong to the server, not to the database, so `pg_dump` does not include
+   them. Keep their names (and how they were created) with the backup:
+   `pg_dumpall --roles-only --no-role-passwords > roles.sql` (passwords are re-set from your secret
+   store on restore, never kept in a backup file).
+3. **Configuration and secrets**, outside the database: `WEBCHECK_SECRET_KEY` (sessions and CSRF
+   tokens are signed with it), the database URLs and the environment settings. These belong in your
+   secret store, not next to the dump.
+
+Backups are sensitive: they contain password hashes, session token hashes, the audit trail and
+every project's results. Encrypt them at rest, restrict who can read them as tightly as the
+database itself, and record who restored what (§4, step 8).
+
+### Logical backups (every deployment)
+
+```sh
+pg_dump --format=custom --file="webcheck-$(date -u +%Y%m%dT%H%MZ).dump"      # PGDATABASE=webcheck
+pg_restore --list webcheck-*.dump > /dev/null && sha256sum webcheck-*.dump > webcheck.dump.sha256
+```
+
+Run it as the owner role. Custom format keeps the grants, row-level-security policies, triggers
+and functions, and lets `pg_restore` restore in one transaction. `pg_dump` takes a consistent
+snapshot while the app keeps running; it does not block scans.
+
+### Point-in-time recovery (recommended for production)
+
+A nightly dump can lose up to a day of results and audit events. For production, also enable
+continuous WAL archiving so the database can be restored to any moment:
+
+* **Managed PostgreSQL** (Amazon RDS, Azure Database for PostgreSQL, Google Cloud SQL and others):
+  turn on automated backups with point-in-time restore. These are paid services; the cost depends
+  on the provider and the retention chosen under D-4.
+* **Self-managed:** an open-source tool such as pgBackRest (MIT licence) or WAL-G (Apache 2.0)
+  with an off-host repository, or PostgreSQL's own `archive_command` plus `pg_basebackup`.
+
+Keep the logical dumps as well: they restore into any server version and are what the drill below
+checks.
+
+## 3. Before restoring: what an older copy brings back
+
+A restore returns the database to the moment of the backup. Security changes made **after** it are
+undone and must be re-applied by hand from the audit trail of the old database (or your log
+archive), before the restored database takes traffic:
+
+* revoked sessions and deactivated accounts become valid again;
+* removed project members regain access, and role changes are reverted;
+* revoked or rejected internal-target approvals come back;
+* platform-admin rights granted or removed since then are reverted.
+
+If you cannot re-apply them reliably, revoke every session after the restore (everyone signs in
+again):
+
+```sql
+UPDATE user_sessions SET revoked_at = now(), revoked_reason = 'restore' WHERE revoked_at IS NULL;
+```
+
+Scans that were queued or running at backup time are recovered by the workers: a running scan's
+lease is stale, so it is requeued (attempt counted, at most 3) or marked failed.
+
+## 4. Restore procedure
+
+Restore into a **new, empty database**, check it, then switch the app to it. Never restore over the
+live database.
+
+1. Stop the scan workers (SIGTERM; they finish the current step and release their leases) and put
+   the web app in maintenance or stop it, so nothing writes to the old database meanwhile.
+2. Make sure the roles exist on the target server (from `roles.sql`, then set their passwords
+   from your secret store). The grants in the dump refer to them by name.
+3. Create the database and restore, as the owner role:
+   ```sh
+   createdb webcheck_restored
+   sha256sum --check webcheck.dump.sha256
+   pg_restore --exit-on-error --single-transaction --dbname=webcheck_restored webcheck-YYYYMMDDTHHMMZ.dump
+   ```
+   Do **not** add `--no-owner` or `--no-acl`: they drop the ownership and grants the security
+   model depends on (verify-db fails such a restore, step 5).
+4. Bring the schema up to date and re-apply the role grants (both are safe to repeat):
+   ```sh
+   export WEBCHECK_DATABASE_URL=postgresql://<owner>@<host>/webcheck_restored
+   WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker python -m webcheck migrate
+   ```
+5. Check it:
+   ```sh
+   WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker python -m webcheck verify-db
+   ```
+   Every line must say PASS (exit status 0). Compare the `rows:` line with the source's, or with
+   the counts recorded when the backup was taken.
+6. Re-apply the security changes listed in §3, or revoke all sessions.
+7. Point `WEBCHECK_DATABASE_URL` and `WEBCHECK_WORKER_DATABASE_URL` at the restored database,
+   start the web app, check `/healthz` (`"database": "ok"`), then start the workers and check that
+   `workers` is not empty.
+8. Record the restore: who, when, which backup and why. Keep the old database until you are sure.
+
+## 5. Restore drill
+
+Restoring is only proven by doing it. The drill is automated: `tests/test_restore_drill.py` runs on
+every CI push. It fills a database through the app (projects, members, a role change, an
+internal-target request, audit events), dumps it with `pg_dump --format=custom`, restores it with
+`pg_restore --exit-on-error --single-transaction` into a new database and runs `verify-db`. It then
+checks that the row counts match, that the application role still sees only its own projects in
+the restored copy, that the audit trail is still append-only, that membership history survived,
+and that a restore made with `--no-acl` is reported as FAIL.
+
+Run the same steps by hand against a copy of production at least once, and again after any change
+to hosting or backup tooling (the schedule follows D-4). Record each drill here.
+
+| Date (UTC) | Who | Source | Dump size | Dump / restore time | verify-db | Row counts match |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 03:12 | Claude (P1 development) | Local test database after the drill test (PostgreSQL 16.15, schema 0016) | 75,881 bytes | 0.10 s / 0.12 s | 9/9 PASS | Yes (users 4, projects 5, project_members 7, websites 1, audit_events 10, project_membership_events 8, internal_targets 1) |
+
+That first drill used a small test database only. It shows the procedure and the checks work; it
+does not measure how long a production-sized restore takes.
+
+## 6. Routine procedures
+
+**Deploying a new version.** Run `python -m webcheck migrate` once (concurrent runs wait for each
+other on an advisory lock), then restart the web app instances, then the workers. Send workers
+SIGTERM, not SIGKILL: they stop claiming, finish or release their scans and exit. A killed worker's
+scans are requeued once their lease is stale (5 minutes).
+
+**Scaling workers.** Start more `python -m webcheck worker` processes; each claims with
+`FOR UPDATE SKIP LOCKED`, so no scan runs twice. `WEBCHECK_MAX_ACTIVE_SCANS` caps queued and
+running scans across all instances.
+
+**Health.** `/healthz` returns 503 if the database is unreachable, and lists the live `workers` and
+the `queued` count; `warning` says when scans are queued but no worker is running.
+
+**Rolling back a release.** Prefer restoring the previous version's code with the newer schema
+(migrations add, they do not remove). If a schema downgrade is really needed, run
+`alembic downgrade <revision>` with the owner role after a fresh backup. Every check on the way down
+runs before the first step: if any would lose data (audit events, internal targets, membership
+history, active scans and others), nothing is changed and all the reasons are listed.
+
+**After restoring or migrating, and monthly:** `python -m webcheck verify-db`.
+
+**Suspected compromise of the application role.** Rotate its password and `WEBCHECK_SECRET_KEY`
+(signs everyone out), revoke all sessions (§3), and review the audit trail: each event records
+`db_role` and `context_user_id` as the database saw them, so an `actor_id` that does not match
+`context_user_id` was written by the application, not by the user it names. Row-level security
+limits what a buggy query can read; it does not stop an attacker who controls the role, who can
+choose its own request context.

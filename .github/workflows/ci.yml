@@ -9,8 +9,8 @@ permissions:
 
 # Supply chain (P0, F-15): every action is pinned to a full commit SHA (the tag in the comment is
 # for humans), production dependencies install from requirements-lock.txt with --require-hashes,
-# and the audit job publishes a CycloneDX SBOM. The postgres:16 service image is a throwaway test
-# database, pinned by tag only (its digest could not be looked up from the review environment).
+# and the audit job publishes a CycloneDX SBOM. The postgres:16 service image (a throwaway test
+# database) is pinned by digest (review R-13).
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -41,7 +41,7 @@ jobs:
     # throwaway CI container; the database name must end in "_test" (see tests/conftest.py).
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084  # 16, digest recorded by CI 2026-12-29 (R-13)
         env:
           POSTGRES_USER: webcheck
           POSTGRES_PASSWORD: webcheck-ci
@@ -74,7 +74,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084  # 16, digest recorded by CI 2026-12-29 (R-13)
         env:
           POSTGRES_USER: webcheck
           POSTGRES_PASSWORD: webcheck-ci
@@ -100,8 +100,6 @@ jobs:
         run: |
           python -m venv /tmp/prod && /tmp/prod/bin/pip install -q --require-hashes -r requirements-lock.txt
           ! /tmp/prod/bin/python -c "import pytest" 2>/dev/null
-      - name: Record the postgres service image digest (review R-13; to pin by digest)
-        run: docker image inspect --format '{{json .RepoDigests}}' postgres:16
       - run: python -m pytest -q -p no:cacheprovider
 
   e2e:
@@ -110,7 +108,7 @@ jobs:
     timeout-minutes: 20
     services:                            # the platform browser test (tests/e2e/test_platform_smoke.py) needs it
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084  # 16, digest recorded by CI 2026-12-29 (R-13)
         env:
           POSTGRES_USER: webcheck
           POSTGRES_PASSWORD: webcheck-ci
