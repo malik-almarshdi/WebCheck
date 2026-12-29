@@ -477,17 +477,26 @@ def test_a_member_of_a_system_role_is_not_a_safe_web_role(db, worker_role_url):
     from webcheck.db_roles import rls_risk
     worker = make_url(worker_role_url).username
     with db.engine.begin() as c:
-        if not c.scalar(text("select rolsuper or rolcreaterole from pg_roles where rolname = current_user")):
-            pytest.skip("needs a role that may create roles (CI's owner is one)")
+        can = c.scalar(text("select rolsuper or (rolcreaterole and pg_has_role(current_user, :w, "
+                            "'MEMBER WITH ADMIN OPTION')) from pg_roles where rolname = current_user"), {"w": worker})
+        if not can:
+            pytest.skip("needs a role that may create roles and grant the worker role (CI's owner is a superuser)")
         c.execute(text("drop role if exists webcheck_sysmember_test"))
         c.execute(text("create role webcheck_sysmember_test nologin noinherit"))
+    from webcheck.db_roles import apply_app_role_grants          # a web role, with the app's own grants ...
+    apply_app_role_grants(db.engine, "webcheck_sysmember_test")
+    with db.engine.begin() as c:                                 # ... that was also made a member of the worker role
         c.execute(text(f'grant "{worker}" to webcheck_sysmember_test'))
     try:
         with db.engine.begin() as c:
             c.execute(text("set local role webcheck_sysmember_test"))
             assert "system" in (rls_risk(c) or "")
     finally:
-        with db.engine.begin() as c:
+        with db.engine.begin() as c:                             # revoke what was granted, then drop the role
+            c.execute(text(f'revoke "{worker}" from webcheck_sysmember_test'))
+            for what in ("ALL TABLES", "ALL SEQUENCES", "ALL FUNCTIONS"):
+                c.execute(text(f"revoke all on {what} in schema public from webcheck_sysmember_test"))
+            c.execute(text("revoke usage on schema public from webcheck_sysmember_test"))
             c.execute(text("drop role webcheck_sysmember_test"))
 
 
