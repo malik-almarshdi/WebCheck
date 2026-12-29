@@ -1,7 +1,7 @@
 """Notification pages and API (M1.7). Signed-in users only; each sees only their own."""
 from __future__ import annotations
 
-from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, url_for
 
 from webcheck.auth import check_csrf, current_user, login_required
 from webcheck.notifications import notification_public
@@ -35,7 +35,8 @@ def page():
 @login_required
 def read_page(nid):
     check_csrf()
-    _svc().mark_read(current_user().id, nid)
+    if not _svc().mark_read(current_user().id, nid):        # not theirs (or no such alert): same as the API
+        abort(404)
     return redirect(url_for("notifications.page"))
 
 
