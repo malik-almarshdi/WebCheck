@@ -118,6 +118,11 @@ stay blocked.
   closed in production, accounts are created by administrators (`create-user`), platform-admin
   rights are granted from the command line and audited, and every approval records both
   accounts. SSO that ties accounts to people (D-1) closes this.
+
+  **Retention dependency (review N-10):** the "never a member" rule reads the membership
+  history (`project.create`, `member.add`, `member.role_change`, `member.remove`) from
+  `audit_events`. Any retention purge decided under D-4 must keep those events, or the history
+  must first move to its own never-purged table; otherwise a former member becomes eligible again.
 * Tests: `tests/test_egress_targets.py`, including the "never reachable" probe suite.
 
 **Not built (depends on D-2, D-3, D-5):**
@@ -156,6 +161,10 @@ Tests: `tests/test_review_round2.py`.
 * **Database outage:** requests that need the database answer 503 with `Retry-After`; nobody
   is signed in while it is down, and a sign-out that cannot reach the server says so (the
   session is ended on the next successful sign-out). The anonymous scanner page still loads.
+* **Concurrent website delete and scan save (review N-09, Low):** deleting a website while one
+  of its scans is being saved can deadlock in PostgreSQL. One side is cancelled: the delete
+  answers 503 (retry it), or that scan's alerts are skipped (logged as `notify_failed`).
+  No data is corrupted. Fix planned: lock the website first when saving a scan.
 * **Rollback (review R-03):** downgrades never delete data to fit. Below 0008 the downgrade
   refuses while websites lack a creator, a user has one address in two projects, or team
   projects exist; 0009 and 0010 refuse while the audit trail or target records hold rows.
