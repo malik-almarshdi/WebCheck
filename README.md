@@ -198,6 +198,8 @@ Start the server with `python app.py` and open http://127.0.0.1:5000. Then:
 
 ## Quality platform (PostgreSQL)
 
+> ⚠️ **Not production-ready for authenticated browser testing.** Browser automation is not built and must not be enabled, and no internal target may be approved or connected, until the gate in [docs/SECURITY.md](docs/SECURITY.md#gate-before-authenticated-browser-testing) is complete and independently tested. Open findings: [issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3).
+
 Version 2.0 adds a **Website Quality Intelligence Platform** on top of the scanner. It's switched on by setting `WEBCHECK_DATABASE_URL`; without it, WebCheck works exactly as in v1.1 (anonymous, in memory).
 
 ### Set-up

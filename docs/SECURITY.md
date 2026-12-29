@@ -1,5 +1,11 @@
 # Security model (P0)
 
+> ⚠️ **Not production-ready for authenticated browser testing.** No browser automation exists or
+> may be enabled, and no internal target may be approved or connected, until every item of the
+> [browser-testing gate](#gate-before-authenticated-browser-testing) is done and independently
+> tested. What is production-ready after P0: the HTTP scanner and the quality platform (accounts,
+> projects and roles, audit trail, monitoring), deployed with the two database roles described below.
+
 This describes what is in place on `feature/saha-p0-hardening`, what is not built yet, and
 which decisions are still open. Finding numbers (F-xx) refer to the implementation-readiness
 review. Nothing here assumes anything about Saha's identity provider, infrastructure,
@@ -185,6 +191,40 @@ enabled here.
 `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none';
 frame-ancestors 'none'; ...`. No inline scripts, styles or event handlers. A test keeps
 templates and scripts that way.
+
+## Open findings (Low and Informational)
+
+From the independent review of PR #2. None blocks P0; each is tracked in
+[issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3).
+
+| ID | Severity | Finding | Planned fix |
+| --- | --- | --- | --- |
+| R-08 | Low | Members removed from a project keep its alerts (site URL, scan time) | Hide or delete them on removal, or filter by current membership |
+| R-09 | Low | State-changing API routes with no body accept non-JSON requests without an `Origin` header (cross-site protection rests on the Origin check and SameSite cookies) | Require `application/json` or a CSRF header on every state-changing API route |
+| R-10 | Low | Target requests accept malformed host names and any port (22, 5432, 6379) | Validate LDH/IDNA labels; HTTP(S) ports only unless a decision says otherwise |
+| R-11 | Low | Some audit writes are best-effort (`scan.start`, `scan.cancel`, `authz.denied`) | Same transaction as the action, or fail the request |
+| R-13 | Low | Lock file includes test packages; CI `postgres:16` image pinned by tag only | Split runtime and test locks; pin the image digest |
+| R-14 | Info | Viewers see internal-target requests; members see each other's e-mail; owners can probe whether an e-mail has an account | Admin-only target listing |
+| N-04 | Low | The app role can insert audit events with any `at` or actor values | BEFORE INSERT trigger forcing `at = now()`; write-once log store later |
+| N-05 | Low | A refused rollback stops at an intermediate revision | Run all refusal checks before the first downgrade step |
+| N-07 | Low | Scan cancel does not re-check the role inside a transaction | Re-check in the `request_cancel` update |
+| N-08 | Low | Azure WireServer `168.63.129.16` counts as public | Add to the shared never-allowed list if Azure hosting is possible (D-2) |
+| N-09 | Low | Website delete during a scan save can deadlock (503 on one side) | Lock the website first when saving a scan |
+| N-10 | Low | Retention could erase the membership history the approval rule reads | Keep those events, or move the history to its own table (D-4) |
+| — | Info | The TRIGGER-privilege part of the production audit-role check has no test | Add one |
+| — | Accepted risk | A fully separate second account can approve its holder's own target | SSO binding accounts to people (D-1) |
+
+## Gate before authenticated browser testing
+
+All of these, independently reviewed, before any browser automation or internal target is used:
+
+1. F-04: worker network with no route out except the egress proxy (D-2).
+2. Egress proxy that resolves each host, calls `egress.decide()`, connects only to the checked
+   addresses, handles WebSocket upgrades and is the workers' only DNS.
+3. Hardened Chromium: no WebRTC leaks, QUIC off, service workers blocked, fresh context per run.
+4. F-02: credential vault (D-3).
+5. The in-worker probe suite (HTTP, HTTPS, WebSocket, WebRTC, DNS rebinding, IPv6, redirects) passes.
+6. Decisions D-1 to D-8 answered.
 
 ## Pending decisions
 
