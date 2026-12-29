@@ -182,14 +182,17 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
         "AND nspname NOT LIKE 'pg\\_%' ORDER BY 1"))]
     checks.append(Check("no schemas besides public", not schemas,
                         "extra schemas (they can shadow WebCheck's tables): " + ", ".join(schemas) if schemas else ""))
-    settings = [f"{r or 'all roles'}: {', '.join(cfg)}" for r, cfg in conn.execute(text(
-        "SELECT pg_get_userbyid(s.setrole), s.setconfig FROM pg_db_role_setting s "
-        "WHERE (s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) "
-        "  OR (s.setdatabase = 0 AND s.setrole IN (SELECT oid FROM pg_roles WHERE rolname = ANY(:roles)))) "
-        "AND EXISTS (SELECT 1 FROM unnest(s.setconfig) c WHERE c LIKE 'search\\_path=%')"),
+    # Any preset setting, not only search_path: e.g. a default webcheck.user_id or webcheck.platform_admin
+    # for a WebCheck role would make its background transactions act for that user (final review, Info).
+    settings = [f"{r}: {', '.join(cfg)}" for r, cfg in conn.execute(text(
+        "SELECT CASE WHEN s.setrole = 0 THEN 'all roles' ELSE pg_get_userbyid(s.setrole) END, s.setconfig "
+        "FROM pg_db_role_setting s "
+        "WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+        "   OR (s.setdatabase = 0 AND s.setrole IN (SELECT oid FROM pg_roles WHERE rolname = ANY(:roles)))"),
         {"roles": [r for r in (app_role, worker_role) if r] + [conn.scalar(text("SELECT current_user"))]})]
-    checks.append(Check("no database or role setting changes the search_path", not settings,
-                        "; ".join(settings) if settings else ""))
+    checks.append(Check("no database or role settings are preset for WebCheck", not settings,
+                        "; ".join(settings) + " (search_path or webcheck.* defaults can mislead connections)"
+                        if settings else ""))
     checks.append(Check("every WebCheck table and protected function belongs to the owner role", not foreign,
                         "owned by another role: " + ", ".join(foreign) if foreign else ""))
 

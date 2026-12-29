@@ -26,7 +26,8 @@ and retention once D-2 and D-4 are decided.
 | Worker role (`WEBCHECK_WORKER_DB_ROLE`) | `python -m webcheck worker`, and embedded workers when `WEBCHECK_WORKER_DATABASE_URL` is set | The app grants plus registration as a *system* role, which row-level security lets see every project's rows (workers run any project's scans). The worker refuses to start in production if it is not a system role or could alter the audit trail. |
 
 **Schemas and search paths.** WebCheck's database must hold only the `public` schema, with no
-`ALTER DATABASE/ROLE … SET search_path` for it or its roles: a schema searched first could shadow
+`ALTER DATABASE/ROLE … SET` setting for it or its roles (a preset `search_path` or `webcheck.*`
+default could mislead connections): a schema searched first could shadow
 its tables. WebCheck's own connections pin `search_path=public,pg_temp`, and verify-db fails on
 either (review Q-14). Keep other applications' objects in their own database.
 
