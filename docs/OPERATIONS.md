@@ -23,7 +23,7 @@ and retention once D-2 and D-4 are decided.
 | --- | --- | --- |
 | Owner (migration) role | `python -m webcheck migrate`, `grant-app-role`, `grant-worker-role`, `verify-db`, retention purges, backups and restores | Owns every table. Bypasses row-level security (PostgreSQL never applies it to owners). Never used by the web app in production. |
 | Application role (`WEBCHECK_APP_DB_ROLE`) | The web app (`WEBCHECK_DATABASE_URL`) | The grants `grant-app-role` gives: only INSERT and SELECT on `audit_events`; subject to row-level security. Production refuses to start if it is a superuser, has BYPASSRLS, is (a member of) the owner, or is registered as a system role. |
-| Worker role (`WEBCHECK_WORKER_DB_ROLE`) | `python -m webcheck worker`, and embedded workers when `WEBCHECK_WORKER_DATABASE_URL` is set | The app grants plus registration as a *system* role, which row-level security lets see every project's rows (workers run any project's scans). The worker refuses to start in production if it is not a system role or could alter the audit trail. |
+| Worker role (`WEBCHECK_WORKER_DB_ROLE`) | `python -m webcheck worker`, and embedded workers when `WEBCHECK_WORKER_DATABASE_URL` is set | Least-privilege grants (`webcheck/db_roles.py`): read and write scans, findings, alerts and the queue's tables; read websites, projects and members; update only `websites.next_scan_at` and `last_scheduled_at`; add and read audit events; read only `users.id` and `is_active`; nothing on sessions. It is registered as a *system* role, which row-level security lets see every project's rows (workers run any project's scans). The worker refuses to start in production if it is not a system role, could alter the audit trail, bypasses RLS or runs with the protective triggers off. |
 
 **Schemas and search paths.** WebCheck's database must hold only the `public` schema, with no
 `ALTER DATABASE/ROLE … SET` setting for it or its roles (a preset `search_path` or `webcheck.*`
@@ -181,6 +181,19 @@ SIGTERM, not SIGKILL: they stop claiming, give running scans up to 60 s to finis
 straight back in the queue (without counting an attempt; a scan whose cancel was requested is
 cancelled) and exit. Another worker restarts those scans from the beginning. A killed worker's scans
 are requeued only once their lease is stale (5 minutes), and that counts as an attempt.
+
+**Stop timeout.** Give the worker service a stop timeout above 60 s (for example
+`stop_grace_period: 75s` in Docker Compose, `terminationGracePeriodSeconds: 75` in Kubernetes,
+`TimeoutStopSec=75` in systemd). Docker's 10 s and Kubernetes' 30 s defaults send SIGKILL before the
+60 s grace ends; scans are then recovered only after 5 minutes, and lose an attempt.
+
+**Embedded workers and pre-forking servers.** With `WEBCHECK_EMBEDDED_WORKERS` above 0, do not use a
+pre-forking server's preload mode (`gunicorn --preload`): the master would start the worker threads.
+Production runs no embedded workers by default.
+
+**Clocks.** Keep worker hosts' clocks synchronised (NTP): heartbeats are written with the host's
+time and compared with the database's, so a clock more than 5 minutes off makes live scans look
+stale (the per-claim lease keeps the data intact, but the scan restarts).
 
 **Scaling workers.** Start more `python -m webcheck worker` processes; each claims with
 `FOR UPDATE SKIP LOCKED`, so no scan runs twice. `WEBCHECK_MAX_ACTIVE_SCANS` caps queued and

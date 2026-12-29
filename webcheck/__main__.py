@@ -11,7 +11,7 @@ Commands:
     revoke-admin EMAIL   remove platform administrator rights. Audited.
     worker [--threads N] run scan workers (default 3 threads) until SIGTERM: the separate
                          service that works the durable scan queue (docs/WORKER_ARCHITECTURE.md).
-    grant-worker-role ROLE  (owner's URL) the scan workers' role: the app grants, and listed as
+    grant-worker-role ROLE  (owner's URL) the scan workers' role: least-privilege grants, and listed as
                          a system role that row-level security lets see every project's rows.
     grant-app-role ROLE  (run with the owner/migration role's URL) give the application's
                          database role what it needs, with only INSERT and SELECT on

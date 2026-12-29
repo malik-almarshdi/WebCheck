@@ -298,6 +298,19 @@ New in P1 (P1-4 fixed; the rest open and accepted for now):
 | P1-7 | Low | A scan that hangs a worker and is handed back on every SIGTERM keeps its attempt count, so it is never marked failed by attempts | The engine's own time limit ends most scans; a hand-back cap is planned |
 | P1-6 | Info | The N-04 trigger also sets `db_role` and `context_user_id` for the owner, so re-importing an archive with plain INSERTs loses the original values (pg_restore is unaffected: it creates triggers after loading data) | Import with the trigger disabled, as the owner |
 
+Final independent review of PR #4 at `c1cc2ea` (third reviewer, findings F3-01 to F3-06):
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| F3-01 | Medium | The worker role could update every column of any website (move it into another project, change its URL) | **Fixed:** SELECT on websites plus UPDATE on `next_scan_at` and `last_scheduled_at` only; verify-db checks it; tested |
+| F3-02 | Medium | verify-db and the start-up checks used `has_table_privilege`, which ignores column grants: a column INSERT on `webcheck_system_roles` let the app role become a system role (bypassing RLS) while every check passed | **Fixed:** column-capable privileges are checked on any column (`has_any_column_privilege`) in verify-db, `rls_risk` and `audit_tamper_risk`; four escalations tested |
+| F3-03 | Low | `ALTER ROLE ALL SET session_replication_role = replica` (superuser only) switches every protective trigger off; verify-db did not look at cluster-wide role settings | **Fixed:** verify-db includes `ALTER ROLE ALL` settings and checks `session_replication_role = origin`; the web app and the worker refuse to start otherwise; tested where the owner is a superuser (CI) |
+| F3-04 | Low | The R-11 test only checked that the audit event existed | **Fixed:** a failing audit write must leave no scan |
+| F3-05 | Low | No test for the server-wide cap under RLS | **Fixed:** two users, cap 1, the second start is refused |
+| F3-06 | Info | Runbook described the worker's grants wrongly; no stop-timeout guidance | **Fixed:** OPERATIONS.md (grants, stop timeout above 60 s, preload mode, clocks) |
+
+Also from that review: the FOR SHARE locks in the enqueue and cancel role re-checks are now tested (a demotion in progress must be waited for); a web role that is a member of a superuser or BYPASSRLS role is refused. Recorded, not changed: the scans policy matches `owner_session = ''` for a transaction with no actor (the app never writes such rows; hardening), the enqueue holds the server-wide advisory lock while it waits for a membership row lock (one slow membership change briefly delays all starts), and `/healthz` shows the queue depth publicly.
+
 Independent review of the complete P1 diff (second reviewer, findings Q-01 to Q-10):
 
 | ID | Severity | Finding | Status |

@@ -69,6 +69,12 @@ COUNTED = ("users", "projects", "project_members", "websites", "scans", "finding
            "project_membership_events", "internal_targets")
 
 
+# Review F3-02: has_table_privilege ignores column-level grants; a column INSERT on webcheck_system_roles was
+# enough for the app role to make itself a system role. Column-capable privileges are checked on any column.
+_PRIV = ("SELECT CASE WHEN :p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') "
+         "THEN has_any_column_privilege(:r, :t, :p) ELSE has_table_privilege(:r, :t, :p) END")
+
+
 @dataclass
 class Check:
     name: str
@@ -188,11 +194,15 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
         "SELECT CASE WHEN s.setrole = 0 THEN 'all roles' ELSE pg_get_userbyid(s.setrole) END, s.setconfig "
         "FROM pg_db_role_setting s "
         "WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+        "   OR (s.setdatabase = 0 AND s.setrole = 0) "                      # ALTER ROLE ALL SET (review F3-03)
         "   OR (s.setdatabase = 0 AND s.setrole IN (SELECT oid FROM pg_roles WHERE rolname = ANY(:roles)))"),
         {"roles": [r for r in (app_role, worker_role) if r] + [conn.scalar(text("SELECT current_user"))]})]
     checks.append(Check("no database or role settings are preset for WebCheck", not settings,
                         "; ".join(settings) + " (search_path or webcheck.* defaults can mislead connections)"
                         if settings else ""))
+    srr = conn.scalar(text("SELECT current_setting('session_replication_role')"))
+    checks.append(Check("triggers fire normally (session_replication_role = origin)", srr == "origin",
+                        "" if srr == "origin" else f"it is {srr!r}: the audit, history and created_by triggers are off"))
     checks.append(Check("every WebCheck table and protected function belongs to the owner role", not foreign,
                         "owned by another role: " + ", ".join(foreign) if foreign else ""))
 
@@ -225,7 +235,13 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
                                              ("users", "UPDATE"), ("users", "INSERT"), ("projects", "UPDATE"),
                                              ("project_members", "UPDATE"), ("project_members", "INSERT"),
                                              ("internal_targets", "UPDATE"), ("audit_events", "DELETE"))
-                    if conn.scalar(text("SELECT has_table_privilege(:r, :t, :p)"), {"r": worker_role, "t": t, "p": p})]
+                    if conn.scalar(text(_PRIV), {"r": worker_role, "t": t, "p": p})]
+        other_cols = conn.scalar(text(
+            "SELECT coalesce(bool_or(has_column_privilege(:r, 'websites', attname::text, 'UPDATE')), false) "
+            "FROM pg_attribute WHERE attrelid = 'websites'::regclass AND attnum > 0 AND NOT attisdropped "
+            "AND attname NOT IN ('next_scan_at', 'last_scheduled_at')"), {"r": worker_role})
+        if other_cols:                                        # review F3-01
+            too_much.append("websites UPDATE beyond next_scan_at/last_scheduled_at")
         hash_readable = conn.scalar(text("SELECT has_column_privilege(:r, 'users', 'password_hash', 'SELECT')"),
                                     {"r": worker_role})
         if hash_readable:
@@ -244,12 +260,15 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
             sys_member = conn.scalar(text("SELECT EXISTS (SELECT 1 FROM webcheck_system_roles s JOIN pg_roles g "
                                           "ON g.rolname = s.rolname WHERE pg_has_role(:r, g.oid, 'MEMBER'))"),
                                      {"r": app_role})
+            privileged = conn.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_roles g WHERE (g.rolsuper OR g.rolbypassrls) "
+                                          "AND g.rolname <> :r AND pg_has_role(:r, g.oid, 'MEMBER'))"), {"r": app_role})
             problems = [p for p, v in (("superuser", r[0]), ("BYPASSRLS", r[1]), ("owner of the tables", owner),
-                                       ("registered as (or a member of) a system role", sys_member)) if v]
+                                       ("registered as (or a member of) a system role", sys_member),
+                                       ("a member of a superuser or BYPASSRLS role", privileged)) if v]
             checks.append(Check(f"application role {app_role} is subject to row-level security", not problems,
                                 ", ".join(problems)))
             ins = conn.scalar(text("SELECT has_table_privilege(:r, 'audit_events', 'INSERT') AND "
-                                   "NOT has_table_privilege(:r, 'audit_events', 'UPDATE') AND "
+                                   "NOT has_any_column_privilege(:r, 'audit_events', 'UPDATE') AND "
                                    "NOT has_table_privilege(:r, 'audit_events', 'DELETE') AND "
                                    "NOT has_table_privilege(:r, 'audit_events', 'TRUNCATE') AND "
                                    "NOT has_table_privilege(:r, 'audit_events', 'TRIGGER')"), {"r": app_role})
@@ -257,7 +276,7 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
                                 "" if ins else "re-run: python -m webcheck grant-app-role " + app_role))
             writable = [f"{t} {p}" for t in ("project_membership_events", "webcheck_system_roles")
                         for p in ("INSERT", "UPDATE", "DELETE", "TRUNCATE")
-                        if conn.scalar(text("SELECT has_table_privilege(:r, :t, :p)"), {"r": app_role, "t": t, "p": p})]
+                        if conn.scalar(text(_PRIV), {"r": app_role, "t": t, "p": p})]
             checks.append(Check(f"application role {app_role} cannot change membership history or system roles",
                                 not writable, ", ".join(writable)))
             temp = conn.scalar(text("SELECT has_database_privilege(:r, current_database(), 'TEMPORARY')"),

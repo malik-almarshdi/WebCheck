@@ -259,6 +259,10 @@ def worker_role_problem(db) -> str | None:
     if risk:
         return f"Audit trail not protected: {risk}. Run the worker as its own role (python -m webcheck grant-worker-role)."
     with db.engine.connect() as c:
+        srr = c.scalar(text("SELECT current_setting('session_replication_role')"))
+        if srr != "origin":                                   # review F3-03: protective triggers would not fire
+            return (f"session_replication_role is {srr!r} for the worker's role, which switches off the audit, "
+                    "membership-history and created_by triggers.")
         if c.scalar(text("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user")):
             return ("The worker's database role has BYPASSRLS. Run the worker as its own role "
                     "(python -m webcheck grant-worker-role).")

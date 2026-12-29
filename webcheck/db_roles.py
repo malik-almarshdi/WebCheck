@@ -57,7 +57,7 @@ WORKER_TABLE_GRANTS = {
     "alerted_issues": "SELECT, INSERT, UPDATE, DELETE",
     "scan_workers": "SELECT, INSERT, UPDATE, DELETE",
     "rate_limits": "SELECT, INSERT, UPDATE, DELETE",
-    "websites": "SELECT, UPDATE",                 # the scheduler's next_scan_at; FOR KEY SHARE on save
+    "websites": "SELECT",                         # plus the two scheduler columns below (review F3-01)
     "audit_events": "SELECT, INSERT",
     "projects": "SELECT",
     "project_members": "SELECT",
@@ -67,6 +67,9 @@ WORKER_TABLE_GRANTS = {
     "alembic_version": "SELECT",
 }
 WORKER_COLUMN_GRANTS = {"users": ("id", "is_active")}       # alert recipients only: no e-mail, no hash
+# Review F3-01: a table-level UPDATE let a compromised worker move any website into another project or
+# change its URL. Column UPDATE is enough for the scheduler and for the row locks it takes.
+WORKER_COLUMN_UPDATES = {"websites": ("next_scan_at", "last_scheduled_at")}
 
 
 def worker_grant_statements(role: str) -> list[str]:
@@ -75,6 +78,7 @@ def worker_grant_statements(role: str) -> list[str]:
            f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {q}"]
     out += [f"GRANT {privs} ON {table} TO {q}" for table, privs in WORKER_TABLE_GRANTS.items()]
     out += [f"GRANT SELECT ({', '.join(cols)}) ON {table} TO {q}" for table, cols in WORKER_COLUMN_GRANTS.items()]
+    out += [f"GRANT UPDATE ({', '.join(cols)}) ON {table} TO {q}" for table, cols in WORKER_COLUMN_UPDATES.items()]
     out += [f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {q}"]
     out += [s for s in grant_statements(role) if s.startswith(("REVOKE ALL ON FUNCTION", "GRANT EXECUTE", "DO $$"))]
     return out
@@ -99,12 +103,27 @@ def rls_risk(conn) -> str | None:
                pg_has_role(current_user, (SELECT relowner FROM pg_class WHERE oid = 'websites'::regclass), 'MEMBER'),
                -- registered as a system role, or a member of one (could SET ROLE to it: review of P1)
                EXISTS (SELECT 1 FROM webcheck_system_roles s JOIN pg_roles g ON g.rolname = s.rolname
-                       WHERE pg_has_role(current_user, g.oid, 'MEMBER'))
+                       WHERE pg_has_role(current_user, g.oid, 'MEMBER')),
+               -- a member of a superuser or BYPASSRLS role could SET ROLE to it (final review)
+               EXISTS (SELECT 1 FROM pg_roles g WHERE (g.rolsuper OR g.rolbypassrls) AND g.rolname <> current_user
+                       AND pg_has_role(current_user, g.oid, 'MEMBER')),
+               -- may add itself to the system roles, even through a column grant (review F3-02)
+               has_any_column_privilege(current_user, 'webcheck_system_roles', 'INSERT')
+                 OR has_any_column_privilege(current_user, 'webcheck_system_roles', 'UPDATE'),
+               -- every protective trigger is skipped unless this is "origin" (review F3-03)
+               current_setting('session_replication_role')
         FROM pg_roles r WHERE r.rolname = current_user
     """)).first()
     if row is None:
         return "the connected role is unknown"
-    superuser, bypass, owner, system = row
+    superuser, bypass, owner, system, privileged_member, can_add_system, replication_role = row
+    if replication_role != "origin":
+        return (f"session_replication_role is {replication_role!r} for this role, which switches off the audit, "
+                "membership-history and created_by triggers")
+    if privileged_member:
+        return "the web application's role is a member of a superuser or BYPASSRLS role (it could SET ROLE to it)"
+    if can_add_system:
+        return "the web application's role may write webcheck_system_roles (it could make itself a system role)"
     if superuser:
         return "the web application connects as a superuser"
     if bypass:
@@ -132,7 +151,8 @@ def audit_tamper_risk(conn) -> str | None:
         SELECT r.rolsuper,
                pg_has_role(current_user, c.relowner, 'MEMBER'),
                -- MEMBER also covers NOINHERIT membership: such a role can SET ROLE to the owner (review N-03)
-               has_table_privilege(current_user, 'audit_events', 'UPDATE'),
+               -- any column: has_table_privilege ignores column grants (review F3-02)
+               has_any_column_privilege(current_user, 'audit_events', 'UPDATE'),
                has_table_privilege(current_user, 'audit_events', 'DELETE'),
                has_table_privilege(current_user, 'audit_events', 'TRUNCATE'),
                has_table_privilege(current_user, 'audit_events', 'TRIGGER')
