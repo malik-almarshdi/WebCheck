@@ -39,7 +39,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from jobs import JobLimitError
@@ -160,6 +160,17 @@ class ScanStore:
 
     def _insert(self, job) -> None:
         with self.db.session() as s:
+            check = job.meta.get("authorize")
+            if check:                                    # R-02: the role is re-checked in the INSERT's transaction
+                from webcheck.models import ProjectMember, Website
+                from webcheck.policy import Forbidden, allows
+                role = s.scalar(select(ProjectMember.role)
+                                .join(Website, Website.project_id == ProjectMember.project_id)
+                                .where(Website.id == job.meta.get("website_id"),
+                                       ProjectMember.user_id == check["user_id"])
+                                .with_for_update(read=True, of=ProjectMember))
+                if not allows(role, check["action"]):
+                    raise Forbidden("Your role in this project no longer allows this.")
             s.add(Scan(
                 id=job.id, user_id=job.meta.get("user_id"), website_id=job.meta.get("website_id"),
                 owner_session=job.meta.get("owner_session", job.owner),
@@ -186,8 +197,12 @@ class ScanStore:
         with job.lock:
             progress = dict(job.progress)
         with self.db.session() as s:
-            row = s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "running", self._held())
-                            .values(heartbeat_at=_now(), progress=progress)
+            # review R-12: "queued" too, so a scan whose job_started update failed (best-effort) is
+            # marked running here instead of being taken for a lost lease and cancelled
+            row = s.execute(update(Scan).where(Scan.id == job.id, Scan.status.in_(ACTIVE_SCAN_STATUSES),
+                                               self._held())
+                            .values(heartbeat_at=_now(), progress=progress, status="running",
+                                    started_at=func.coalesce(Scan.started_at, _now()))
                             .returning(Scan.cancel_requested_at)).first()
         if row is None:
             self._lease_lost(job)

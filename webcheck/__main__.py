@@ -9,6 +9,9 @@ Commands:
     grant-admin EMAIL    make an account a platform administrator (approves internal
                          targets, sees the full audit log). Audited.
     revoke-admin EMAIL   remove platform administrator rights. Audited.
+    grant-app-role ROLE  (run with the owner/migration role's URL) give the application's
+                         database role what it needs, with only INSERT and SELECT on
+                         audit_events. migrate re-applies it when WEBCHECK_APP_DB_ROLE is set.
     deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
     activate-user EMAIL    allow a deactivated account to sign in again. Audited.
 
@@ -32,7 +35,11 @@ def main(argv: list[str]) -> int:
     cfg = alembic_config(url)
     if cmd == "migrate":
         command.upgrade(cfg, argv[1] if len(argv) > 1 else "head")
+        if os.environ.get("WEBCHECK_APP_DB_ROLE"):
+            return _grant_app_role(url, [os.environ["WEBCHECK_APP_DB_ROLE"]])
         return 0
+    if cmd == "grant-app-role":
+        return _grant_app_role(url, argv[1:])
     if cmd == "current":
         command.current(cfg)
         return 0
@@ -97,6 +104,24 @@ def _set_admin(url: str, args: list[str], value: bool) -> int:
     finally:
         db.dispose()
     print(f"{args[0].strip()} is {'now' if value else 'no longer'} a platform administrator.")
+    return 0
+
+
+def _grant_app_role(url: str, args: list[str]) -> int:
+    from webcheck.db import Database
+    from webcheck.db_roles import apply_app_role_grants
+    if len(args) != 1:
+        print("Usage: python -m webcheck grant-app-role ROLE", file=sys.stderr)
+        return 2
+    db = Database(url, pool_size=1)
+    try:
+        apply_app_role_grants(db.engine, args[0])
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    finally:
+        db.dispose()
+    print(f"Granted application access to role {args[0]} (audit_events: INSERT and SELECT only).")
     return 0
 
 

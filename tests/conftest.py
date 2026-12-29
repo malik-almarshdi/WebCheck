@@ -80,7 +80,7 @@ def db(database_url):
     database = Database(database_url)
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     with database.engine.begin() as c:
-        c.execute(text("SET LOCAL webcheck.audit_purge = 'on'"))     # audit_events is append-only otherwise
+        # the test role owns audit_events, the only role the append-only trigger lets purge it (R-06)
         c.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     yield database
     database.dispose()
@@ -98,3 +98,30 @@ def db_app(db, tmp_path):
     yield app
     app.extensions["webcheck_jobs"].shutdown(timeout=30)
     app.extensions["webcheck_db"].dispose()
+
+
+@pytest.fixture()
+def app_role_url(db):
+    """URL of a separate application role with the production grants (review R-06).
+
+    Set WEBCHECK_TEST_APP_DATABASE_URL (same database, another LOGIN role). If the role is
+    missing and the test role may create roles (CI's superuser), it is created here.
+    """
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+
+    from webcheck.db_roles import apply_app_role_grants
+    raw = os.environ.get("WEBCHECK_TEST_APP_DATABASE_URL")
+    if not raw:
+        if os.environ.get("WEBCHECK_DB_REQUIRED") == "1":
+            pytest.fail("WEBCHECK_DB_REQUIRED=1 but WEBCHECK_TEST_APP_DATABASE_URL is not set")
+        pytest.skip("needs WEBCHECK_TEST_APP_DATABASE_URL (a separate application role)")
+    app_url = make_url(raw).set(database=make_url(db.url).database)
+    role = app_url.username
+    with db.engine.begin() as c:
+        if not c.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}):
+            if c.scalar(text("SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user")):
+                password = (app_url.password or "").replace("'", "''")     # test-only credential
+                c.execute(text(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
+    apply_app_role_grants(db.engine, role)
+    return app_url.render_as_string(hide_password=False)

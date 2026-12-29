@@ -46,6 +46,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Review R-03: refuse rather than drop internal-target requests and approvals.
+    count = op.get_bind().scalar(sa.text("SELECT count(*) FROM internal_targets"))
+    if count:
+        raise RuntimeError(f"Refusing to downgrade: internal_targets holds {count} row(s) (internal-target requests and approvals), which this "
+                           "step would delete. Export them and remove them deliberately first.")
     op.drop_index('ix_internal_targets_status', table_name='internal_targets')
     op.drop_index('ix_internal_targets_project_host', table_name='internal_targets')
     op.drop_table('internal_targets')

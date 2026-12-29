@@ -52,6 +52,8 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       WEBCHECK_TEST_DATABASE_URL: postgresql://webcheck:webcheck-ci@127.0.0.1:5432/webcheck_test
+      # a separate application role for the audit-permission tests (R-06); the fixture creates it
+      WEBCHECK_TEST_APP_DATABASE_URL: postgresql://webcheck_app:webcheck-app-ci@127.0.0.1:5432/webcheck_test
       WEBCHECK_DB_REQUIRED: "1"          # a missing database fails the job instead of skipping
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -81,6 +83,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       WEBCHECK_TEST_DATABASE_URL: postgresql://webcheck:webcheck-ci@127.0.0.1:5432/webcheck_test
+      WEBCHECK_TEST_APP_DATABASE_URL: postgresql://webcheck_app:webcheck-app-ci@127.0.0.1:5432/webcheck_test
       WEBCHECK_DB_REQUIRED: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -119,6 +122,7 @@ jobs:
           WEBCHECK_E2E_REQUIRED: "1"     # a missing browser fails the job instead of skipping
           WEBCHECK_DB_REQUIRED: "1"
           WEBCHECK_TEST_DATABASE_URL: postgresql://webcheck:webcheck-ci@127.0.0.1:5432/webcheck_test
+          WEBCHECK_TEST_APP_DATABASE_URL: postgresql://webcheck_app:webcheck-app-ci@127.0.0.1:5432/webcheck_test
 
   audit:
     name: Dependency audit (pip-audit)

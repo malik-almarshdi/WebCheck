@@ -61,6 +61,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Review R-03: refuse rather than drop the security audit trail.
+    count = op.get_bind().scalar(sa.text("SELECT count(*) FROM audit_events"))
+    if count:
+        raise RuntimeError(f"Refusing to downgrade: audit_events holds {count} row(s) (the security audit trail), which this "
+                           "step would delete. Export them and remove them deliberately first.")
     op.execute("DROP TRIGGER audit_events_no_truncate ON audit_events")
     op.execute("DROP TRIGGER audit_events_no_update_delete ON audit_events")
     op.execute("DROP FUNCTION audit_events_append_only()")

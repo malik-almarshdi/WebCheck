@@ -93,6 +93,18 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         except BaseException:
             db.dispose()                            # do not leak pooled connections when refusing to start
             raise
+        try:                                        # R-06: the app role must not be able to alter the audit trail
+            risk = db.audit_tamper_risk()
+        except BaseException:
+            db.dispose()
+            raise
+        if risk:
+            msg = (f"Audit trail not protected: {risk}. Connect the app as a separate role with only INSERT and "
+                   "SELECT on audit_events: python -m webcheck grant-app-role <role> (see docs/SECURITY.md).")
+            if settings.is_production:
+                db.dispose()
+                raise DatabaseError(msg)
+            log.warning(msg, extra={"event": "audit_role_not_separated"})
         store = ScanStore(db)
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
@@ -450,6 +462,23 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         if request.path.startswith("/api/"):
             return api_error(str(e), 403)
         return render_template("403.html", message=str(e)), 403
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    @app.errorhandler(SQLAlchemyError)
+    @app.errorhandler(DatabaseError)
+    def database_unavailable(e):
+        """Database down or failing: fail closed with 503. Nobody is let in, nothing is half-done
+        on purpose, and a sign-out that could not reach the server keeps the cookie so it can be retried."""
+        log.error("database unavailable", extra={"event": "database_unavailable", "path": redact_path(request.path),
+                                                 "error": e.__class__.__name__})
+        msg = "WebCheck's database is temporarily unavailable. Please try again shortly."
+        if request.path.startswith("/api/"):
+            resp, status = api_error(msg, 503)
+        else:
+            resp, status = app.response_class(msg, mimetype="text/plain"), 503
+        resp.headers["Retry-After"] = "30"
+        return resp, status
 
     @app.errorhandler(404)
     def not_found(e):

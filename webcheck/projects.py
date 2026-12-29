@@ -134,7 +134,8 @@ class ProjectService:
         require(found[1], "project.rename")
         name = _clean_name(name)
         with self.db.session() as s:
-            row = s.get(Project, found[0].id)
+            row = s.get(Project, found[0].id, with_for_update=True)
+            self._require_locked(s, row.id, user_id, "project.rename")       # re-checked under the lock (R-02)
             old, row.name = row.name, name
             self._record(s, actor_id=user_id, action="project.rename", project_id=row.id,
                          target_type="project", target_id=str(row.id), details={"from": old, "to": name})
@@ -145,6 +146,25 @@ class ProjectService:
         rows = s.execute(select(ProjectMember.user_id, ProjectMember.role)
                          .where(ProjectMember.project_id == project_id).with_for_update()).all()
         return {uid: role for uid, role in rows}
+
+    @staticmethod
+    def _require_locked(s, project_id, actor_id, action: str, members: dict | None = None) -> str:
+        """The actor's role read inside the writing transaction, with their membership row locked.
+
+        Review R-02: checking the role before the transaction let an owner who was removed in the
+        meantime still change members. Here the check and the write see the same, locked state:
+        a concurrent removal either commits first (then the actor is no longer found) or waits.
+        """
+        if members is not None:
+            role = members.get(actor_id)
+        else:
+            role = s.scalar(select(ProjectMember.role).where(ProjectMember.project_id == project_id,
+                                                             ProjectMember.user_id == actor_id)
+                            .with_for_update(read=True))
+        if role is None:
+            raise LookupError("project not found")
+        require(role, action)
+        return role
 
     def add_member(self, actor_id, project_id, email, role) -> dict:
         found = self.get(actor_id, project_id)
@@ -163,6 +183,7 @@ class ProjectService:
                 raise ProjectError("There is no active account with this e-mail address. "
                                    "Ask an administrator to create it first.")
             members = self._locked_members(s, project.id)
+            self._require_locked(s, project.id, actor_id, "project.members.manage", members)
             if user.id in members:
                 raise ProjectError("This person is already a member. Change their role instead.")
             try:
@@ -187,6 +208,7 @@ class ProjectService:
         project = found[0]
         with self.db.session() as s:
             members = self._locked_members(s, project.id)
+            self._require_locked(s, project.id, actor_id, "project.members.manage", members)
             if mid not in members:
                 raise LookupError("member not found")
             old = members[mid]
@@ -213,6 +235,10 @@ class ProjectService:
             raise ProjectError("You cannot leave or remove people from a personal project.")
         with self.db.session() as s:
             members = self._locked_members(s, project.id)
+            if actor_id not in members:
+                raise LookupError("project not found")
+            if mid != actor_id:
+                self._require_locked(s, project.id, actor_id, "project.members.manage", members)
             if mid not in members:
                 raise LookupError("member not found")
             if members[mid] == "owner" and sum(1 for r in members.values() if r == "owner") == 1:

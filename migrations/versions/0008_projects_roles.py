@@ -68,8 +68,22 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Only safe while every website is still in its creator's personal project (as right after upgrade).
-    op.execute("DELETE FROM websites WHERE user_id IS NULL")
+    # Review R-03: never delete data to make a rollback fit. Refuse instead, and say what is in the way.
+    conn = op.get_bind()
+    problems = []
+    orphans = conn.scalar(sa.text("SELECT count(*) FROM websites WHERE user_id IS NULL"))
+    if orphans:
+        problems.append(f"{orphans} website(s) whose creator no longer exists (they and their scans would be lost)")
+    dups = conn.scalar(sa.text("SELECT count(*) FROM (SELECT user_id, normalized_url FROM websites "
+                               "GROUP BY user_id, normalized_url HAVING count(*) > 1) d"))
+    if dups:
+        problems.append(f"{dups} address(es) one user has in more than one project (0007 allows one per user)")
+    teams = conn.scalar(sa.text("SELECT count(*) FROM projects WHERE personal_owner_id IS NULL"))
+    if teams:
+        problems.append(f"{teams} team project(s) (their members would lose access to its websites)")
+    if problems:
+        raise RuntimeError("Refusing to downgrade below 0008 without losing data: " + "; ".join(problems)
+                           + ". Move or remove these deliberately first (and back up the database).")
     op.drop_constraint(op.f('fk_websites_user_id_users'), 'websites', type_='foreignkey')
     op.alter_column('websites', 'user_id', nullable=False)
     op.create_foreign_key(op.f('fk_websites_user_id_users'), 'websites', 'users', ['user_id'], ['id'],

@@ -123,6 +123,24 @@ class WebsiteService:
             return {r.website_id: r for r in rows}
 
     # -- writes -----------------------------------------------------------------------------
+    @staticmethod
+    def _lock_site(s, user_id, website_id, action: str) -> Website:
+        """The website row locked, after re-checking the user's role in this same transaction (R-02).
+
+        The membership row is read FOR SHARE, so a concurrent removal or demotion either commits
+        first (and the check fails) or waits until this write has committed.
+        """
+        row = s.get(Website, website_id, with_for_update=True)
+        if row is None:
+            raise LookupError("website not found")
+        role = s.scalar(select(ProjectMember.role).where(ProjectMember.project_id == row.project_id,
+                                                         ProjectMember.user_id == user_id)
+                        .with_for_update(read=True))
+        if role is None:
+            raise LookupError("website not found")
+        require(role, action)
+        return row
+
     def _resolve_project(self, s, user_id, project_id) -> uuid.UUID:
         if project_id is None:
             if self.projects is None:
@@ -130,7 +148,8 @@ class WebsiteService:
             return self.projects.ensure_personal(s, user_id)
         pid = _uuid(project_id)
         role = s.scalar(select(ProjectMember.role).where(ProjectMember.project_id == pid,
-                                                         ProjectMember.user_id == user_id)) if pid else None
+                                                         ProjectMember.user_id == user_id)
+                        .with_for_update(read=True)) if pid else None          # locked: R-02
         if role is None:
             raise LookupError("project not found")
         require(role, "website.create")
@@ -165,9 +184,7 @@ class WebsiteService:
         new_name = _clean_name(name if name is not None else site.name, new_url)
         try:
             with self.db.session() as s:
-                row = s.get(Website, site.id)
-                if row is None:
-                    raise LookupError("website not found")
+                row = self._lock_site(s, user_id, site.id, "website.update")
                 changes = {k: v for k, v in (("name", new_name), ("url", new_url))
                            if getattr(row, k) != v}
                 row.name, row.url, row.normalized_url = new_name, new_url, normalise_url(new_url)
@@ -191,9 +208,7 @@ class WebsiteService:
         if frequency not in MONITORING_FREQUENCIES:
             raise WebsiteError("Frequency must be 'daily' or 'weekly'.")
         with self.db.session() as s:
-            row = s.get(Website, site.id)
-            if row is None:
-                raise LookupError("website not found")
+            row = self._lock_site(s, user_id, site.id, "website.monitoring")
             turning_on = enabled and not row.monitoring_enabled
             changed_freq = frequency != row.monitoring_frequency
             changed = enabled != row.monitoring_enabled or changed_freq
@@ -221,8 +236,9 @@ class WebsiteService:
         except LookupError:
             return False
         with self.db.session() as s:
-            row = s.get(Website, site.id)
-            if row is None:
+            try:
+                row = self._lock_site(s, user_id, site.id, "website.delete")
+            except LookupError:
                 return False
             s.delete(row)                              # its scans and findings go with it (CASCADE)
             self._record(s, actor_id=user_id, action="website.delete", project_id=site.project_id,
@@ -249,7 +265,9 @@ def start_website_scan(jobs, site: Website, *, trigger: str = "manual", client: 
     ones do not, but both respect the per-website and server-wide limits. ``actor_id`` is who started
     it (recorded on the scan); callers check the ``scan.start`` permission first."""
     url = prepare_url(site.url)                         # re-checked at scan time: DNS may have changed
+    meta = {"user_id": actor_id or site.user_id, "website_id": site.id, "trigger": trigger, "owner_session": None}
+    if actor_id is not None:
+        meta["authorize"] = {"user_id": actor_id, "action": "scan.start"}   # re-checked in the INSERT (R-02)
     return jobs.start(url, f"site:{site.id}", options or ScanOptions(), client,
-                      meta={"user_id": actor_id or site.user_id, "website_id": site.id, "trigger": trigger,
-                            "owner_session": None},
+                      meta=meta,
                       rate_limited=(trigger == "manual"))

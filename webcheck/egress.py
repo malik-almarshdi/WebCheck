@@ -9,9 +9,11 @@ Default deny. ``decide()`` allows a connection only when:
    for exactly this host name, the port is one the approval lists, and
    *every* resolved address lies inside the approval's networks.
 
-Whatever is approved, these are never reachable (``NEVER_ALLOWED``): cloud
-metadata services, loopback, link-local, unspecified, multicast, broadcast
-and reserved ranges, including their IPv4-mapped, NAT64 and 6to4 forms.
+Whatever is approved, these are never reachable: the shared list in
+scanner/url_safety.py (``NEVER_ALLOWED_NETWORKS``, ``METADATA_HOSTNAMES``) that
+the HTTP scanner uses too: cloud metadata services (IPv4 and IPv6), loopback,
+link-local, unspecified, multicast, broadcast and reserved ranges, including
+their IPv4-mapped, NAT64 and 6to4 forms.
 
 ``WEBCHECK_DEV_ALLOW_HOSTS`` has no effect here: there is no development bypass.
 
@@ -19,7 +21,9 @@ Approvals (``TargetService``):
 
 * requested by a project admin, with a reason, specific networks (each at
   most a /24 in IPv4 or a /64 in IPv6, and only private ranges) and ports;
-* decided by a platform administrator who is **not** the requester;
+* decided by a platform administrator who is **not** the requester and **not
+  a member of the project** in any role (review R-04: one person may hold
+  several accounts), while the requester is still a project admin (R-05);
 * expire after at most MAX_APPROVAL_DAYS; revocable at any time;
 * every request and decision is audited.
 
@@ -42,10 +46,10 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
-from scanner.url_safety import (ALLOWED_PORTS, BLOCKED_HOSTNAMES, BLOCKED_SUFFIXES, embedded_ipv4,
-                                is_public_ip)
+from scanner.url_safety import (ALLOWED_PORTS, BLOCKED_HOSTNAMES, BLOCKED_SUFFIXES, NEVER_ALLOWED_NETWORKS,
+                                is_metadata_host, is_public_ip, never_allowed)
 from webcheck.models import InternalTarget, ProjectMember
-from webcheck.policy import Forbidden, platform_allows, require
+from webcheck.policy import Forbidden, allows, platform_allows, require
 
 log = logging.getLogger("webcheck.egress")
 
@@ -54,17 +58,8 @@ MAX_NETWORKS = 8
 MAX_PORTS = 8
 MIN_PREFIX = {4: 24, 6: 64}               # an approval may not cover more than a /24 (IPv4) or /64 (IPv6)
 
-# Never reachable, whatever is approved.
-NEVER_ALLOWED = tuple(ipaddress.ip_network(n) for n in (
-    "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",          # unspecified, loopback, link-local (incl. metadata)
-    "100.100.100.200/32",                                   # Alibaba Cloud metadata
-    "192.0.0.0/24",                                         # IETF protocol assignments (incl. Oracle 192.0.0.192)
-    "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",     # multicast, reserved, broadcast
-    "::/128", "::1/128", "fe80::/10", "ff00::/8",            # unspecified, loopback, link-local, multicast
-    "fd00:ec2::254/128",                                    # AWS metadata over IPv6
-))
-METADATA_HOSTNAMES = frozenset({"metadata", "metadata.google.internal", "metadata.goog", "instance-data",
-                                "instance-data.ec2.internal", "metadata.azure.com"})
+# Never reachable, whatever is approved: the ONE shared list in scanner/url_safety.py (review R-01).
+NEVER_ALLOWED = NEVER_ALLOWED_NETWORKS
 # ranges an internal approval may cover (RFC 1918, RFC 6598 shared space, IPv6 unique local)
 APPROVABLE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
                                                      "100.64.0.0/10", "fc00::/7"))
@@ -79,19 +74,6 @@ def _ip(addr: str):
         return ipaddress.ip_address(addr.split("%", 1)[0])
     except ValueError:
         return None
-
-
-def never_allowed(addr: str) -> bool:
-    """True for metadata, loopback, link-local and similar addresses (also inside IPv6 forms)."""
-    ip = _ip(addr)
-    if ip is None or "%" in addr:
-        return True
-    candidates = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        v4 = embedded_ipv4(ip)
-        if v4 is not None:
-            candidates.append(v4)
-    return any(c.version == n.version and c in n for c in candidates for n in NEVER_ALLOWED)
 
 
 @dataclass(frozen=True)
@@ -128,7 +110,7 @@ def decide(url: str, addresses: list[str] | tuple[str, ...], targets=(), now: da
     port = port if port is not None else (443 if scheme == "https" else 80)
     if not addresses:
         return _deny("the host did not resolve")
-    if host in METADATA_HOSTNAMES or host.endswith(".metadata.google.internal"):
+    if is_metadata_host(host):
         return _deny("cloud metadata services are never allowed")
     if any(never_allowed(a) for a in addresses):
         return _deny("metadata, loopback and link-local addresses are never allowed")
@@ -177,7 +159,7 @@ def validate_request(hostname, networks, ports, reason, days) -> tuple[str, list
         raise TargetError("Give the exact, fully qualified host name (no wildcards, ports or paths).")
     if _ip(host) is not None:
         raise TargetError("Give the host name, not an IP address.")
-    if host in METADATA_HOSTNAMES or host in BLOCKED_HOSTNAMES:
+    if is_metadata_host(host) or host in BLOCKED_HOSTNAMES or host.endswith(BLOCKED_SUFFIXES):
         raise TargetError("This host can never be approved.")
     if not isinstance(networks, list) or not 1 <= len(networks) <= MAX_NETWORKS:
         raise TargetError(f"List 1 to {MAX_NETWORKS} networks (CIDR), for example 10.20.30.0/26.")
@@ -215,8 +197,10 @@ class TargetService:
             self.audit.record(s, **kw)
 
     def _role(self, s, user_id, project_id):
+        """The user's role, read with their membership row locked (FOR SHARE) in this transaction (R-02)."""
         return s.scalar(select(ProjectMember.role).where(ProjectMember.project_id == project_id,
-                                                         ProjectMember.user_id == user_id))
+                                                         ProjectMember.user_id == user_id)
+                        .with_for_update(read=True))
 
     def request(self, user_id, project_id, hostname, networks, ports, reason, days) -> InternalTarget:
         pid = _uuid(project_id)
@@ -273,6 +257,17 @@ class TargetService:
                 raise TargetError(f"This request is already {t.status}.")
             if t.requested_by == admin.id:
                 raise Forbidden("Someone other than the requester must decide on an internal target.")
+            # Review R-04: the approver must be independent of the project. Account ids alone are not
+            # people: one person could request from a second account they made a project admin. So no
+            # member of the target's project, in any role, may decide on it.
+            if self._role(s, admin.id, t.project_id) is not None:
+                raise Forbidden("Members of this project cannot decide on its internal targets. "
+                                "Ask a platform administrator outside the project.")
+            # Review R-05: approve only while the requester is still an admin of the project.
+            if approve and (t.requested_by is None
+                            or not allows(self._role(s, t.requested_by, t.project_id), "target.request")):
+                raise TargetError("The requester is no longer an admin of this project. "
+                                  "Reject it and ask a current project admin to request it again.")
             now = _now()
             t.status, t.decided_by, t.decided_at = ("approved" if approve else "rejected"), admin.id, now
             if approve:

@@ -442,10 +442,10 @@ def test_create_user_command_makes_closed_registration_usable(db, monkeypatch, c
     assert AuthService(db, "x").authenticate("admin@example.com", "a-long-admin-password", "cli-test")
 
 
-def test_production_cookie_is_host_prefixed_and_locked_down(database_url, tmp_path):
+def test_production_cookie_is_host_prefixed_and_locked_down(app_role_url, tmp_path):
     from app import create_app
     from config import load_settings
-    a = create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": database_url, "WEBCHECK_REGISTRATION": "open"}),
+    a = create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": app_role_url, "WEBCHECK_REGISTRATION": "open"}),
                    start_background=False)
     try:
         c = a.test_client()

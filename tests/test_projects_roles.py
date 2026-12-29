@@ -266,17 +266,17 @@ def test_security_events_are_audited(app, db, site, script):
 
 
 def test_audit_trail_is_append_only(app, db, site):
+    """Nobody rewrites an event, not even the owner. Deleting is reserved for the owning (migration)
+    role, for retention; the application's own role is covered in test_review_round2.py (R-06)."""
     client_for(app, "ana@example.com")
     with db.engine.connect() as c:
-        for sql in ("UPDATE audit_events SET action = 'x'", "DELETE FROM audit_events", "TRUNCATE audit_events"):
-            with pytest.raises(DBAPIError, match="append-only"):
-                with c.begin():
-                    c.execute(text(sql))
-        with c.begin():                                   # even in purge mode, events cannot be rewritten
-            c.execute(text("SET LOCAL webcheck.audit_purge = 'on'"))
-            with pytest.raises(DBAPIError, match="append-only"):
-                with c.begin_nested():
-                    c.execute(text("UPDATE audit_events SET action = 'x'"))
+        with pytest.raises(DBAPIError, match="append-only"):
+            with c.begin():
+                c.execute(text("UPDATE audit_events SET action = 'x'"))
+        with pytest.raises(DBAPIError, match="append-only"):
+            with c.begin():
+                c.execute(text("SET LOCAL webcheck.audit_purge = 'on'"))   # the old flag means nothing now
+                c.execute(text("UPDATE audit_events SET action = 'x'"))
     with db.session() as s:
         assert s.scalar(select(func.count()).select_from(AuditEvent)) >= 1
 

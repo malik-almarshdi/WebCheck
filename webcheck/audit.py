@@ -21,6 +21,7 @@ How:
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 
 from sqlalchemy import select
@@ -31,7 +32,15 @@ from webcheck.models import AuditEvent
 log = logging.getLogger("webcheck.audit")
 
 MAX_STRING = 500
-SENSITIVE_KEYS = ("password", "secret", "token", "cookie", "credential", "authorization", "session")
+# whole words of a key (split on "_", "-", "." and case changes), not substrings: review R-07
+SENSITIVE_WORDS = frozenset({"password", "passwd", "secret", "token", "cookie", "credential", "credentials",
+                             "authorization", "session", "apikey", "key", "otp", "totp"})
+_KEY_WORDS = re.compile(r"[A-Za-z][a-z0-9]*|[0-9]+")
+
+
+def _sensitive(key: str) -> bool:
+    words = {w.lower() for w in _KEY_WORDS.findall(key or "")}
+    return bool(words & SENSITIVE_WORDS)
 
 
 def _request_context() -> tuple[str | None, str | None]:
@@ -56,7 +65,7 @@ def _signed_in_email(actor_id) -> str | None:
 
 def _clean(value, key: str = ""):
     """Copy of ``value`` that is safe to store: no secrets, URLs redacted, bounded size."""
-    if any(word in key.lower() for word in SENSITIVE_KEYS):
+    if _sensitive(key):
         return "[redacted]"
     if isinstance(value, dict):
         return {str(k)[:64]: _clean(v, str(k)) for k, v in list(value.items())[:50]}

@@ -111,5 +111,11 @@ class Database:
             raise DatabaseError(f"database schema is at revision {current or 'none'}, expected {head}. "
                                 "Run: python -m webcheck migrate")
 
+    def audit_tamper_risk(self) -> str | None:
+        """Why this connection could alter audit events, or None (review R-06; webcheck/db_roles.py)."""
+        from webcheck.db_roles import audit_tamper_risk
+        with self.engine.connect() as c:
+            return audit_tamper_risk(c)
+
     def dispose(self) -> None:
         self.engine.dispose()
