@@ -23,12 +23,41 @@ from test_review_round2 import team, uid
 ROOT = Path(__file__).resolve().parent.parent
 
 
-@pytest.fixture(autouse=True)
-def _client_tools():
-    if not (shutil.which("pg_dump") and shutil.which("pg_restore")):
+def _tool(name, major):
+    """The client tool of the server's major version (a newer pg_dump writes settings, such as
+    transaction_timeout in 17+, that an older server's restore rejects: docs/OPERATIONS.md)."""
+    matching = Path(f"/usr/lib/postgresql/{major}/bin/{name}")
+    return str(matching) if matching.exists() else shutil.which(name)
+
+
+def _major(url):
+    eng = create_engine(make_url(url).set(drivername="postgresql+psycopg"))
+    try:
+        with eng.connect() as c:
+            return int(c.scalar(text("SHOW server_version_num"))) // 10000
+    finally:
+        eng.dispose()
+
+
+def _tool_major(path):
+    out = subprocess.run([path, "--version"], capture_output=True, text=True).stdout
+    return int(out.split()[-1].split(".")[0])
+
+
+@pytest.fixture()
+def tools(db):
+    major = _major(db.url)
+    dump, restore = _tool("pg_dump", major), _tool("pg_restore", major)
+    problem = None
+    if not (dump and restore):
+        problem = "pg_dump/pg_restore are not installed"
+    elif _tool_major(restore) != major:
+        problem = f"pg_restore is version {_tool_major(restore)}, the server {major}: install postgresql-client-{major}"
+    if problem:
         if os.environ.get("WEBCHECK_DB_REQUIRED") == "1":      # CI: the drill must run, not skip
-            pytest.fail("WEBCHECK_DB_REQUIRED=1 but pg_dump/pg_restore are not installed")
-        pytest.skip("needs pg_dump and pg_restore (PostgreSQL client tools)")
+            pytest.fail(f"WEBCHECK_DB_REQUIRED=1 but {problem}")
+        pytest.skip(f"restore drill: {problem}")
+    return dump, restore
 
 
 def _pg_env(url):
@@ -92,18 +121,19 @@ def populated(db, tmp_path, site, app_role_url, worker_role_url):
             "app_url": app_role_url}
 
 
-def test_dump_restore_verify_drill(db, tmp_path, populated):
+def test_dump_restore_verify_drill(db, tmp_path, populated, tools):
+    pg_dump, pg_restore = tools
     src = make_url(db.url)
     dump = tmp_path / "webcheck.dump"
     target = src.database + "_restore_test"
-    r = subprocess.run(["pg_dump", "--format=custom", "--file", str(dump)], env=_pg_env(db.url),
+    r = subprocess.run([pg_dump, "--format=custom", "--file", str(dump)], env=_pg_env(db.url),
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
     _recreate(db.url, target)
     try:
         env = _pg_env(db.url)
         env["PGDATABASE"] = target
-        r = subprocess.run(["pg_restore", "--exit-on-error", "--single-transaction", "--dbname", target, str(dump)],
+        r = subprocess.run([pg_restore, "--exit-on-error", "--single-transaction", "--dbname", target, str(dump)],
                            env=env, capture_output=True, text=True, timeout=300)
         assert r.returncode == 0, r.stderr
         restored = src.set(database=target).render_as_string(hide_password=False)
@@ -147,7 +177,7 @@ def test_dump_restore_verify_drill(db, tmp_path, populated):
         _recreate(db.url, bad)
         try:
             env["PGDATABASE"] = bad
-            r = subprocess.run(["pg_restore", "--exit-on-error", "--single-transaction", "--no-acl",
+            r = subprocess.run([pg_restore, "--exit-on-error", "--single-transaction", "--no-acl",
                                 "--dbname", bad, str(dump)], env=env, capture_output=True, text=True, timeout=300)
             assert r.returncode == 0, r.stderr
             out = _verify(src.set(database=bad).render_as_string(hide_password=False),

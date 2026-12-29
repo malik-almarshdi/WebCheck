@@ -1,8 +1,14 @@
 # Operations runbook
 
 Backups, restores and the routine procedures for running WebCheck with PostgreSQL. It assumes
-PostgreSQL 16 and the client tools (`pg_dump`, `pg_restore`, `psql`) of the same or a newer major
-version. Commands use the libpq environment variables (`PGHOST`, `PGUSER`, `PGDATABASE`,
+PostgreSQL 16 and its client tools (`pg_dump`, `pg_restore`, `psql`).
+
+**Use the client tools of the target server's major version** (on Debian and Ubuntu,
+`/usr/lib/postgresql/16/bin/`, from `postgresql-client-16`). A newer `pg_dump` writes settings an
+older server rejects: a dump made with `pg_dump` 17 or later fails to restore into PostgreSQL 16
+with `unrecognized configuration parameter "transaction_timeout"`. The CI drill hit exactly this,
+because the runner's default `pg_dump` was newer than its PostgreSQL 16 service. Check with
+`pg_dump --version` before backing up. Commands use the libpq environment variables (`PGHOST`, `PGUSER`, `PGDATABASE`,
 `PGPASSWORD` or a `~/.pgpass` file) so that no password is typed on a command line.
 
 **Not decided yet, and not assumed here:** where WebCheck is hosted and which backup service is used
@@ -98,6 +104,7 @@ live database.
    ```sh
    createdb webcheck_restored
    sha256sum --check webcheck.dump.sha256
+   pg_restore --version                          # must match the server's major version
    pg_restore --exit-on-error --single-transaction --dbname=webcheck_restored webcheck-YYYYMMDDTHHMMZ.dump
    ```
    Do **not** add `--no-owner` or `--no-acl`: they drop the ownership and grants the security
