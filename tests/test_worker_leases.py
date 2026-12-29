@@ -68,7 +68,11 @@ def test_a_stalled_process_cannot_resume_or_overwrite_a_recovered_scan(db, monke
     assert scan.running.wait(10)
     # process A stalls: its heartbeat is 10 minutes old, so process B recovers the scan
     real_progress = a.job_progress
-    monkeypatch.setattr(a, "job_progress", lambda j: None)                  # stalled: no heartbeats
+    stalled = threading.Event()
+    monkeypatch.setattr(a, "job_progress", lambda j: stalled.set())         # stalled: no heartbeats
+    # The scan's progress loop is single-threaded: once the stub has run, no real heartbeat that started
+    # before the patch can still land after the row is aged below (that race made this test flaky).
+    assert stalled.wait(10)
     with db.session() as s:
         s.execute(update(Scan).values(heartbeat_at=text("now() - interval '10 minutes'")))
     assert b.recover_stale() == 1
