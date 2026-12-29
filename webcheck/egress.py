@@ -207,9 +207,14 @@ class TargetService:
 
     @staticmethod
     def _was_member(s, user_id, project_id) -> bool:
+        """N-02/N-10: ever a member? From project_membership_events (database trigger, append-only, outside
+        audit retention), with the audit trail as a second source for history recorded before P1."""
         from sqlalchemy import and_, or_
 
-        from webcheck.models import AuditEvent
+        from webcheck.models import AuditEvent, ProjectMembershipEvent
+        if s.scalar(select(ProjectMembershipEvent.id).where(ProjectMembershipEvent.project_id == project_id,
+                                                            ProjectMembershipEvent.user_id == user_id).limit(1)):
+            return True
         return s.scalar(select(AuditEvent.id).where(
             AuditEvent.project_id == project_id,
             or_(and_(AuditEvent.action.in_(("member.add", "member.role_change", "member.remove")),

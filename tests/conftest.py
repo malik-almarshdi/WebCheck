@@ -83,6 +83,8 @@ def db(database_url):
         # the test role owns audit_events, the only role the append-only trigger lets purge it (R-06)
         c.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     yield database
+    from webcheck.worker import stop_all
+    stop_all(timeout=30)                  # no embedded scan worker may outlive its test and claim the next one's
     database.dispose()
 
 
@@ -125,3 +127,29 @@ def app_role_url(db):
                 c.execute(text(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
     apply_app_role_grants(db.engine, role)
     return app_url.render_as_string(hide_password=False)
+
+
+@pytest.fixture()
+def worker_role_url(db, app_role_url):
+    """URL of a separate scan-worker role, registered as a system role for row-level security (P1).
+
+    Set WEBCHECK_TEST_WORKER_DATABASE_URL (same database, another LOGIN role); created here if the
+    test role may create roles (CI).
+    """
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+
+    from webcheck.db_roles import apply_worker_role_grants
+    raw = os.environ.get("WEBCHECK_TEST_WORKER_DATABASE_URL")
+    if not raw:
+        if os.environ.get("WEBCHECK_DB_REQUIRED") == "1":
+            pytest.fail("WEBCHECK_DB_REQUIRED=1 but WEBCHECK_TEST_WORKER_DATABASE_URL is not set")
+        pytest.skip("needs WEBCHECK_TEST_WORKER_DATABASE_URL (a separate worker role)")
+    url = make_url(raw).set(database=make_url(db.url).database)
+    with db.engine.begin() as c:
+        if not c.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": url.username}):
+            if c.scalar(text("SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user")):
+                password = (url.password or "").replace("'", "''")     # test-only credential
+                c.execute(text(f"CREATE ROLE \"{url.username}\" LOGIN PASSWORD '{password}'"))
+    apply_worker_role_grants(db.engine, url.username)
+    return url.render_as_string(hide_password=False)

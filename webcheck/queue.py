@@ -88,16 +88,20 @@ class ScanQueue:
     def max_active(self) -> int:
         return self._max_active
 
-    def _active(self, s, *where) -> int:
-        return s.scalar(select(func.count()).select_from(Scan).where(Scan.status.in_(ACTIVE_SCAN_STATUSES), *where))
+    @staticmethod
+    def _counts(s, owner_key=None, website_id=None):
+        """Server-wide active-scan counts (total, by owner, by website, queued) from a SECURITY DEFINER
+        function: under row-level security the web role only sees its own rows, but the limits are global."""
+        return s.execute(select(func.webcheck_scan_counts(owner_key, website_id).table_valued(
+            "total", "by_owner", "by_website", "queued"))).one()
 
     def active_count(self) -> int:
         with self.db.session() as s:
-            return self._active(s)
+            return int(self._counts(s).total)
 
     def pending_count(self) -> int:
         with self.db.session() as s:
-            return s.scalar(select(func.count()).select_from(Scan).where(Scan.status == "queued"))
+            return int(self._counts(s).queued)
 
     def active_ids(self) -> list[str]:
         with self.db.session() as s:
@@ -115,12 +119,13 @@ class ScanQueue:
             with self.db.session() as s:
                 s.execute(select(func.pg_advisory_xact_lock(QUEUE_LOCK_KEY)))      # starts take turns, briefly
                 self._authorize(s, meta)
-                if self._active(s, Scan.owner_key == owner):
+                counts = self._counts(s, owner, meta.get("website_id"))
+                if counts.by_owner:
                     raise JobLimitError("A scan is already running in this session. "
                                         "Wait for it to finish or cancel it.")
-                if meta.get("website_id") is not None and self._active(s, Scan.website_id == meta["website_id"]):
+                if meta.get("website_id") is not None and counts.by_website:
                     raise ScanAlreadyActive("A scan of this website is already running.")
-                active = self._active(s)
+                active = int(counts.total)
                 if active >= self.max_active:
                     log.warning("scan rejected: server busy", extra={"event": "scan_rejected_busy",
                                                                      "client": client_id, "active": active,

@@ -375,3 +375,35 @@ class ScanWorker(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("ix_scan_workers_seen", "last_seen_at"),)
+
+
+class SystemRole(Base):
+    """Database roles that row-level security treats as system (the scan workers). P1, F-11."""
+    __tablename__ = "webcheck_system_roles"
+
+    rolname: Mapped[str] = mapped_column(String(63), primary_key=True)
+
+
+MEMBERSHIP_EVENTS = ("add", "role_change", "remove")
+
+
+class ProjectMembershipEvent(Base):
+    """Every membership change, written by a database trigger on project_members (P1, N-10).
+
+    Append-only (UPDATE always refused; DELETE/TRUNCATE only by the owner role) and never part of
+    audit retention: the "never a member" rule for target approvals reads it (webcheck/egress.py).
+    """
+    __tablename__ = "project_membership_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    event: Mapped[str] = mapped_column(String(16))
+    role: Mapped[str | None] = mapped_column(String(16))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+    __table_args__ = (
+        CheckConstraint(_in("event", MEMBERSHIP_EVENTS), name="ck_project_membership_events_event"),
+        Index("ix_project_membership_events_project_user", "project_id", "user_id"),
+    )

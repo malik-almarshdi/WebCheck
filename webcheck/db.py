@@ -10,6 +10,7 @@ requests each use their own.
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import weakref
@@ -37,6 +38,48 @@ def _after_fork_in_child() -> None:
 
 if hasattr(os, "register_at_fork"):              # not on Windows (no fork there)
     os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
+# ---- who the database should think is asking (row-level security, P1 / F-11) -------------------
+# Set per request by webcheck/auth.py; applied at the start of every transaction with set_config(...,
+# true), so it can never leak into another transaction on the same pooled connection.
+_actor: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar("webcheck_db_actor", default=None)
+
+
+def set_actor(user_id=None, owner_session: str | None = None, platform_admin: bool = False):
+    """Make later sessions in this context act for this user (or anonymous browser session)."""
+    return _actor.set({"user_id": str(user_id) if user_id else "", "owner_session": owner_session or "",
+                       "platform_admin": "on" if platform_admin else ""})
+
+
+def reset_actor(token=None) -> None:
+    if token is not None:
+        _actor.reset(token)
+    else:
+        _actor.set(None)
+
+
+def current_actor() -> dict | None:
+    return _actor.get()
+
+
+@contextmanager
+def acting_as(user_id=None, owner_session: str | None = None, platform_admin: bool = False):
+    token = set_actor(user_id, owner_session, platform_admin)
+    try:
+        yield
+    finally:
+        _actor.reset(token)
+
+
+_SET_ACTOR = text("SELECT set_config('webcheck.user_id', :u, true), set_config('webcheck.owner_session', :o, true), "
+                  "set_config('webcheck.platform_admin', :p, true)")
+
+
+def apply_actor(session, user_id=None, owner_session: str | None = None, platform_admin: bool = False) -> None:
+    """Change the actor inside an open transaction (e.g. right after creating the user's account)."""
+    session.execute(_SET_ACTOR, {"u": str(user_id) if user_id else "", "o": owner_session or "",
+                                 "p": "on" if platform_admin else ""})
 
 
 class DatabaseError(RuntimeError):
@@ -81,6 +124,9 @@ class Database:
     def session(self) -> Iterator[Session]:
         s = self._sessions()
         try:
+            actor = _actor.get()
+            if actor is not None:                    # row-level security context for this transaction only
+                s.execute(_SET_ACTOR, {"u": actor["user_id"], "o": actor["owner_session"], "p": actor["platform_admin"]})
             yield s
             s.commit()
         except BaseException:
@@ -110,6 +156,12 @@ class Database:
         if current != head:
             raise DatabaseError(f"database schema is at revision {current or 'none'}, expected {head}. "
                                 "Run: python -m webcheck migrate")
+
+    def rls_risk(self) -> str | None:
+        """Why row-level security would not apply to this connection, or None (P1 / F-11)."""
+        from webcheck.db_roles import rls_risk
+        with self.engine.connect() as c:
+            return rls_risk(c)
 
     def audit_tamper_risk(self) -> str | None:
         """Why this connection could alter audit events, or None (review R-06; webcheck/db_roles.py)."""

@@ -48,6 +48,7 @@ class Settings:
     require_login: bool = False        # WEBCHECK_REQUIRE_LOGIN; on by default in production with a database
     embedded_workers: int = 3          # WEBCHECK_EMBEDDED_WORKERS: scan worker threads inside each web process
     max_active_scans: int = 13         # WEBCHECK_MAX_ACTIVE_SCANS: queued + running scans, server-wide
+    worker_database_url: str | None = field(default=None, repr=False)   # embedded workers' role (RLS system)
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -216,6 +217,7 @@ def load_settings(environ=None) -> Settings:
         registration_open=registration == "open",
         require_login=require_login,
         embedded_workers=embedded_workers,
+        worker_database_url=(environ.get("WEBCHECK_WORKER_DATABASE_URL") or "").strip() or None,
         max_active_scans=max_active_scans,
         warnings=tuple(warnings),
     )

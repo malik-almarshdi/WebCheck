@@ -11,6 +11,8 @@ Commands:
     revoke-admin EMAIL   remove platform administrator rights. Audited.
     worker [--threads N] run scan workers (default 3 threads) until SIGTERM: the separate
                          service that works the durable scan queue (docs/WORKER_ARCHITECTURE.md).
+    grant-worker-role ROLE  (owner's URL) the scan workers' role: the app grants, and listed as
+                         a system role that row-level security lets see every project's rows.
     grant-app-role ROLE  (run with the owner/migration role's URL) give the application's
                          database role what it needs, with only INSERT and SELECT on
                          audit_events. migrate re-applies it when WEBCHECK_APP_DB_ROLE is set.
@@ -37,8 +39,10 @@ def main(argv: list[str]) -> int:
     cfg = alembic_config(url)
     if cmd == "migrate":
         command.upgrade(cfg, argv[1] if len(argv) > 1 else "head")
-        if os.environ.get("WEBCHECK_APP_DB_ROLE"):
-            return _grant_app_role(url, [os.environ["WEBCHECK_APP_DB_ROLE"]])
+        if os.environ.get("WEBCHECK_APP_DB_ROLE") and _grant_app_role(url, [os.environ["WEBCHECK_APP_DB_ROLE"]]):
+            return 2
+        if os.environ.get("WEBCHECK_WORKER_DB_ROLE"):
+            return _grant_app_role(url, [os.environ["WEBCHECK_WORKER_DB_ROLE"]], worker=True)
         return 0
     if cmd == "worker":
         threads = 3
@@ -52,6 +56,8 @@ def main(argv: list[str]) -> int:
         return worker_main(threads)
     if cmd == "grant-app-role":
         return _grant_app_role(url, argv[1:])
+    if cmd == "grant-worker-role":
+        return _grant_app_role(url, argv[1:], worker=True)
     if cmd == "current":
         command.current(cfg)
         return 0
@@ -119,21 +125,22 @@ def _set_admin(url: str, args: list[str], value: bool) -> int:
     return 0
 
 
-def _grant_app_role(url: str, args: list[str]) -> int:
+def _grant_app_role(url: str, args: list[str], worker: bool = False) -> int:
     from webcheck.db import Database
-    from webcheck.db_roles import apply_app_role_grants
+    from webcheck.db_roles import apply_app_role_grants, apply_worker_role_grants
     if len(args) != 1:
-        print("Usage: python -m webcheck grant-app-role ROLE", file=sys.stderr)
+        print(f"Usage: python -m webcheck {'grant-worker-role' if worker else 'grant-app-role'} ROLE", file=sys.stderr)
         return 2
     db = Database(url, pool_size=1)
     try:
-        apply_app_role_grants(db.engine, args[0])
+        (apply_worker_role_grants if worker else apply_app_role_grants)(db.engine, args[0])
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     finally:
         db.dispose()
-    print(f"Granted application access to role {args[0]} (audit_events: INSERT and SELECT only).")
+    print(f"Granted {'scan-worker' if worker else 'application'} access to role {args[0]} "
+          "(audit_events: INSERT and SELECT only).")
     return 0
 
 

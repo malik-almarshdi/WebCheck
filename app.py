@@ -105,6 +105,14 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                 db.dispose()
                 raise DatabaseError(msg)
             log.warning(msg, extra={"event": "audit_role_not_separated"})
+        rls = db.rls_risk()                         # P1 (F-11): project isolation enforced by the database too
+        if rls:
+            msg = (f"Row-level security does not apply: {rls}. Run the web app as the application role "
+                   "(python -m webcheck grant-app-role) and the scan workers as a separate worker role.")
+            if settings.is_production:
+                db.dispose()
+                raise DatabaseError(msg)
+            log.warning(msg, extra={"event": "rls_not_enforced"})
         store = ScanStore(db)
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
@@ -144,14 +152,26 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         from webcheck.worker import WorkerPool
         jobs = ScanQueue(store.db, store, audit=app.extensions["webcheck_audit"],
                          max_active=settings.max_active_scans, secret=settings.secret_key)
-        jobs.pool = WorkerPool(store.db, store, jobs, settings.embedded_workers)
+        # Embedded workers do system work (every project's scans), which row-level security only allows a
+        # worker role: WEBCHECK_WORKER_DATABASE_URL gives them their own connection as that role.
+        worker_store = store
+        if settings.worker_database_url and settings.embedded_workers:
+            from webcheck.db import Database as _Db
+            from webcheck.store import ScanStore as _Store
+            worker_store = _Store(_Db(settings.worker_database_url))
+            worker_store.notifier = None              # set below, with the worker's database
+        jobs.pool = WorkerPool(worker_store.db, worker_store, jobs, settings.embedded_workers)
         app.extensions["webcheck_workers"] = jobs.pool
+        app.extensions["webcheck_worker_store"] = worker_store
+        if worker_store is not store:
+            worker_store.notifier = NotificationService(worker_store.db)
     app.extensions["webcheck_jobs"] = jobs
     if store is not None:
         maintenance = Maintenance(store, jobs, queue_mode=True)
         from webcheck.scheduler import Scheduler
-        scheduler = Scheduler(store.db, jobs)
-        maintenance.add_task("scheduler", scheduler.tick)
+        scheduler = Scheduler(worker_store.db, jobs)      # system work: as the worker role when configured
+        if settings.embedded_workers:                     # otherwise the worker service schedules
+            maintenance.add_task("scheduler", scheduler.tick)
         from webcheck.ratelimit import purge_old
         maintenance.add_task("purge_rate_limits", lambda: purge_old(store.db))
         maintenance.add_task("purge_sessions", app.extensions["webcheck_auth"].sessions.purge)
@@ -173,6 +193,10 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         if "sid" not in session:
             session["sid"] = uuid.uuid4().hex
             session.permanent = False
+            if store is not None:                   # RLS: later transactions act for this browser session
+                from webcheck.db import set_actor
+                user = g.get("user")
+                set_actor(user.id if user else None, session["sid"], bool(user and user.is_platform_admin))
         return session["sid"]
 
     def client_id() -> str:

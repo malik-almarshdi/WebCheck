@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import weakref
 
 from sqlalchemy import delete, func
 from sqlalchemy.dialects.postgresql import insert
@@ -42,6 +43,15 @@ STOP_GRACE_SECONDS = 60
 WORKER_SEEN_SECONDS = 120       # a pool not seen for this long counts as gone (health check)
 
 
+_pools: "weakref.WeakSet[WorkerPool]" = weakref.WeakSet()
+
+
+def stop_all(timeout: float = 10.0) -> None:
+    """Stop every worker pool in this process (tests: no pool outlives its test)."""
+    for pool in list(_pools):
+        pool.stop(timeout)
+
+
 class WorkerPool:
     def __init__(self, db, store, queue, threads: int, *, extra_tasks=()):
         self.db = db
@@ -56,6 +66,7 @@ class WorkerPool:
         self._house: threading.Thread | None = None
         if store.progress_seconds is None:
             store.progress_seconds = PROGRESS_SECONDS
+        _pools.add(self)
 
     # -- lifecycle --------------------------------------------------------------------------
     def start(self) -> "WorkerPool":
@@ -197,6 +208,21 @@ def live_workers(db) -> int:
                             .where(ScanWorker.last_seen_at > cutoff)) or 0)
 
 
+def worker_role_problem(db) -> str | None:
+    """The scan workers need a role that row-level security treats as system, and that cannot alter
+    the audit trail (P1, F-11 / R-06). None when the role is fine."""
+    from sqlalchemy import text
+    risk = db.audit_tamper_risk()
+    if risk:
+        return f"Audit trail not protected: {risk}. Run the worker as its own role (python -m webcheck grant-worker-role)."
+    with db.engine.connect() as c:
+        system = c.scalar(text("SELECT webcheck_is_system()"))
+    if not system:
+        return ("The worker's database role is not a system role, so row-level security hides the queue from it. "
+                "Register it with: python -m webcheck grant-worker-role <role> (owner's URL).")
+    return None
+
+
 def main(threads: int) -> int:
     """``python -m webcheck worker``: run a worker pool until SIGTERM or SIGINT."""
     import signal
@@ -217,6 +243,12 @@ def main(threads: int) -> int:
         return 2
     db = Database(settings.database_url, pool_size=max(2, threads + 2))
     db.check_schema()
+    problem = worker_role_problem(db)
+    if problem:
+        log.error(problem, extra={"event": "worker_role_unsafe"})
+        if settings.is_production:
+            db.dispose()
+            return 2
     store = ScanStore(db)
     store.notifier = NotificationService(db)
     queue = ScanQueue(db, store, audit=AuditLog(db), max_active=settings.max_active_scans,

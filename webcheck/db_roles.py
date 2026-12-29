@@ -32,7 +32,41 @@ def grant_statements(role: str) -> list[str]:
         f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON alembic_version FROM {q}",
         f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {q}",
         "REVOKE ALL ON FUNCTION audit_events_append_only() FROM PUBLIC",
+        # P1 (F-11, N-10): membership history and the system-role list are read-only for the app; the
+        # definer functions the row-level-security policies call must be executable
+        f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON project_membership_events, webcheck_system_roles FROM {q}",
+        f"GRANT EXECUTE ON FUNCTION webcheck_member_projects(), webcheck_project_is_empty(uuid), "
+        f"webcheck_scan_counts(text, uuid) TO {q}",
     ]
+
+
+def apply_worker_role_grants(engine, role: str) -> None:
+    """The scan workers' role: the app grants, plus listed as a system role for row-level security."""
+    apply_app_role_grants(engine, role)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO webcheck_system_roles (rolname) VALUES (:r) ON CONFLICT DO NOTHING"), {"r": role})
+
+
+def rls_risk(conn) -> str | None:
+    """Why row-level security would not restrict the connected role, or None if it does."""
+    row = conn.execute(text("""
+        SELECT r.rolsuper, r.rolbypassrls,
+               pg_has_role(current_user, (SELECT relowner FROM pg_class WHERE oid = 'websites'::regclass), 'MEMBER'),
+               EXISTS (SELECT 1 FROM webcheck_system_roles WHERE rolname = current_user)
+        FROM pg_roles r WHERE r.rolname = current_user
+    """)).first()
+    if row is None:
+        return "the connected role is unknown"
+    superuser, bypass, owner, system = row
+    if superuser:
+        return "the web application connects as a superuser"
+    if bypass:
+        return "the web application's role has BYPASSRLS"
+    if owner:
+        return "the web application connects as the tables' owner (the migration role), or a member of it"
+    if system:
+        return "the web application's role is registered as a system (worker) role"
+    return None
 
 
 def apply_app_role_grants(engine, role: str) -> None:
