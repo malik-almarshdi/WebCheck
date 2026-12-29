@@ -59,12 +59,20 @@ decision D-7.
 * Where a change is made, its event is written in the same transaction.
 * Details are sanitised: keys that look like secrets are replaced, URLs are stored with
   secrets redacted, strings are capped at 500 characters.
-* A trigger refuses UPDATE always, and DELETE and TRUNCATE unless the session sets
-  `webcheck.audit_purge = 'on'` (for retention purges, once D-4 is decided).
-* **Limit:** the trigger stops application bugs and mistakes, not someone with the
-  database owner's credentials. For tamper resistance, run the application as a database
-  role that has only `INSERT` and `SELECT` on `audit_events`, and ship events to an
-  external log store (depends on D-2).
+* **Separate database roles (review R-06).** A trigger (migration 0013) refuses UPDATE
+  always, and allows DELETE and TRUNCATE only for the role that owns `audit_events`: the
+  owner/migration role, used for retention purges once D-4 is decided. The application
+  connects as a **different role** with only `INSERT` and `SELECT` on `audit_events`; it
+  owns no table, trigger or function, so it cannot switch the protection off. Set up:
+  1. a database administrator creates the role: `CREATE ROLE webcheck_app LOGIN PASSWORD '...'`;
+  2. with the owner's URL: `python -m webcheck migrate` then `python -m webcheck grant-app-role webcheck_app`
+     (or set `WEBCHECK_APP_DB_ROLE=webcheck_app` and `migrate` re-applies the grants after every upgrade);
+  3. run the app with `WEBCHECK_DATABASE_URL` for `webcheck_app`.
+
+  **Production refuses to start** when the app's role is a superuser, owns `audit_events`,
+  or holds UPDATE, DELETE or TRUNCATE on it. Development and testing log a warning instead.
+* **Remaining limit:** whoever holds the owner's credentials can still purge or drop the
+  table. Shipping events to an external, write-once log store is the next step (D-2).
 
 ## Outbound connections
 
@@ -86,13 +94,20 @@ stay blocked.
   public address under the scanner's existing SSRF rules, or to an approved, unexpired
   internal target, matching its exact host name, an approved port, and with every resolved
   address inside the approved networks. Everything else is denied.
-* Never reachable, even by approval: cloud metadata (169.254.169.254, fd00:ec2::254,
-  100.100.100.200, metadata host names), loopback, link-local, unspecified, multicast,
-  broadcast and reserved ranges, also in IPv4-mapped, NAT64 and 6to4 forms.
+* Never reachable, even by approval: **one shared list** in `scanner/url_safety.py`
+  (`NEVER_ALLOWED_NETWORKS`, `METADATA_HOSTNAMES`, `is_metadata_host`), used by both the HTTP
+  scanner and `decide()` (review R-01): cloud metadata over IPv4 and IPv6 (169.254.169.254,
+  fd00:ec2::254 for AWS, fd20:ce::254 for Google Cloud, 100.100.100.200, 192.0.0.192, and the
+  metadata host names), loopback, link-local, unspecified, multicast, broadcast and reserved
+  ranges, also in IPv4-mapped, NAT64 and 6to4 forms. Requests whose networks overlap it are refused.
 * Internal targets (`internal_targets`): requested by a project admin (exact host name,
   private networks of at most /24 or /64, ports, reason, at most 90 days), and approved by
-  a platform administrator who is not the requester. Approvals expire and can be revoked.
-  Every step is audited. **Nothing is approved by default.**
+  a platform administrator who is **not the requester and not a member of the project in any
+  role** (review R-04: one person may hold several accounts, so membership, not the account
+  id, is what is checked), while the requester is still a project admin (R-05). Approvals
+  expire and can be revoked. Every step is audited. **Nothing is approved by default.**
+  Remaining: a person holding a platform-admin account and a separate, unrelated project
+  account is only stopped by account governance; SSO (D-1) ties accounts to people.
 * Tests: `tests/test_egress_targets.py`, including the "never reachable" probe suite.
 
 **Not built (depends on D-2, D-3, D-5):**
@@ -117,6 +132,24 @@ Not built in P0: nothing needs it until browser automation, which is out of scop
 design is envelope encryption (a per-secret data key, wrapped by a key held outside the
 database). The choice between an environment secret and a cloud KMS is decision D-3.
 Secrets must never appear in logs, audit details, reports, screenshots or traces.
+
+## Authorisation under concurrency (review R-02)
+
+Every write that depends on a role re-reads it inside the writing transaction: member
+changes from the locked member rows (FOR UPDATE), website writes and target requests from
+the membership row read FOR SHARE, scan starts inside the scan INSERT. A concurrent removal
+or demotion either commits first, and the write is refused, or waits for the write to commit.
+Tests: `tests/test_review_round2.py`.
+
+## Failure behaviour
+
+* **Database outage:** requests that need the database answer 503 with `Retry-After`; nobody
+  is signed in while it is down, and a sign-out that cannot reach the server says so (the
+  session is ended on the next successful sign-out). The anonymous scanner page still loads.
+* **Rollback (review R-03):** downgrades never delete data to fit. Below 0008 the downgrade
+  refuses while websites lack a creator, a user has one address in two projects, or team
+  projects exist; 0009 and 0010 refuse while the audit trail or target records hold rows.
+  Rolling back past 0009 would remove the audit trail, so export it first.
 
 ## Supply chain (F-15)
 

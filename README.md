@@ -222,6 +222,7 @@ Registration is **closed by default in production**. Create accounts from the se
 python -m webcheck create-user maryam@saha.example
 python -m webcheck grant-admin  security-lead@saha.example   # platform administrator (approves internal targets)
 python -m webcheck deactivate-user leaver@saha.example       # blocks sign-in and ends every session at once
+python -m webcheck grant-app-role webcheck_app               # with the owner's URL: the app role's grants
 ```
 
 All of these are recorded in the audit trail. Security model, browser isolation requirements and pending decisions: [docs/SECURITY.md](docs/SECURITY.md).
@@ -229,6 +230,7 @@ All of these are recorded in the audit trail. Security model, browser isolation 
 ### Deploying to production
 
 - **Install:** `python -m pip install --require-hashes -r requirements-lock.txt` (CPython 3.12): every package is pinned with its hashes.
+- **Two database roles:** run migrations as the owner, and the app as a separate role with `python -m webcheck grant-app-role <role>` (only INSERT and SELECT on the audit trail). Production refuses to start if the app's role could alter the audit trail ([docs/SECURITY.md](docs/SECURITY.md)).
 - **HTTPS:** serve WebCheck over HTTPS. In production the session cookie is `__Host-session`: Secure, HttpOnly, SameSite=Lax, valid only for this host. Sessions are kept on the server: one ends 7 days after sign-in or after 24 hours unused, and signing out ends it at once, even for a copied cookie.
 - **Reverse proxy:** behind one, set `WEBCHECK_TRUST_PROXY` to the number of proxies, and make sure WebCheck can't be reached directly. Otherwise every user shares the proxy's address for rate limits; WebCheck logs a warning when it sees forwarded headers without a trusted proxy.
 - **Sign-in required:** in production with a database, the scanner and its API need sign-in by default, like the rest of the platform. `WEBCHECK_REQUIRE_LOGIN=0` opens the scanner to visitors (with a start-up warning).
@@ -293,7 +295,7 @@ All of these are recorded in the audit trail. Security model, browser isolation 
 | `alerted_issues` | When each issue of a website was last alerted (no repeats within 7 days) |
 | `rate_limits` | Shared rate-limit counters (sliding window); keys are HMACs |
 
-The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0012`. Each can be downgraded, and a test checks that the models and migrations match.
+The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0013`. Each can be downgraded, and a test checks that the models and migrations match.
 
 ### Reliability
 

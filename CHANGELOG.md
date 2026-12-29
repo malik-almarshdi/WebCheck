@@ -2,7 +2,7 @@
 
 ## 2.0.0a2 – Saha QA Platform, P0 hardening (unreleased, branch `feature/saha-p0-hardening`)
 
-Foundations for an internal QA platform, from the implementation-readiness review. No authenticated browser automation yet. Migrations `0008`–`0012`. Upgrading signs everyone out once (sessions move to the server).
+Foundations for an internal QA platform, from the implementation-readiness review. No authenticated browser automation yet. Migrations `0008`–`0013`. Upgrading signs everyone out once (sessions move to the server).
 
 ### Security (High findings first)
 - **F-01 Projects and roles.** Websites and scans belong to projects; members are viewers, testers, admins or owners; one deny-by-default permission table (`webcheck/policy.py`). Each account gets a personal project, and existing websites move into it. Platform administrators are granted from the command line only. Alerts go to every member of the project.
@@ -22,8 +22,17 @@ Foundations for an internal QA platform, from the implementation-readiness revie
 - **F-09 groundwork** cancel through any process; design for the separate worker service in `docs/WORKER_ARCHITECTURE.md`.
 - **F-18** migrations take an advisory lock, so concurrent runs take turns.
 
+### Fixed after independent review (PR #2)
+- **R-01** Google Cloud's IPv6 metadata address `fd20:ce::254` could be approved; one shared never-allowed list now serves the scanner and the egress policy.
+- **R-02** roles are re-checked inside the locked writing transaction (members, websites, scan starts, targets).
+- **R-03** downgrades refuse instead of deleting websites, scans, audit events or target records.
+- **R-04/R-05** no member of a project may approve its internal targets; the requester must still be a project admin.
+- **R-06** only the audit table's owner may purge it (migration `0013`); the app runs as a separate role with INSERT and SELECT only (`grant-app-role`); production refuses to start otherwise.
+- **R-07** audit redaction matches whole key words; **R-12** a failed start update no longer cancels a scan.
+- Database outages answer 503 and never sign anyone in.
+
 ### Added
-- CLI: `grant-admin`, `revoke-admin`, `deactivate-user`, `activate-user`.
+- CLI: `grant-admin`, `revoke-admin`, `deactivate-user`, `activate-user`, `grant-app-role`.
 - JSON API for projects, members, project audit, internal targets, admin review and account sessions.
 - `docs/SECURITY.md` (security model, browser isolation requirements, pending decisions D-1 to D-8).
 
