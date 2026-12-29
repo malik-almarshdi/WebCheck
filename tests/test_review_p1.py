@@ -295,3 +295,92 @@ def test_scan_of_a_website_deleted_meanwhile_is_404(db, tmp_path, site, monkeypa
     finally:
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
         app.extensions["webcheck_db"].dispose()
+
+
+# ==== P1-4: a lease belongs to one claim, not to the whole worker process ================================
+def _queued_scan(db, sid):
+    with db.engine.begin() as c:
+        c.execute(text("insert into scans (id, url, status, owner_key, heartbeat_at) "
+                       "values (:i, 'https://e.com/', 'queued', :i, now())"), {"i": sid})
+
+
+def test_a_reclaimed_scan_cannot_be_saved_by_the_earlier_claim_of_the_same_process(db):
+    from types import SimpleNamespace
+
+    from webcheck.queue import claim_next
+    from webcheck.store import ScanStore
+    store = ScanStore(db)
+    sid = uuid.uuid4().hex
+    _queued_scan(db, sid)
+
+    def job(row, result):
+        j = jobs.ScanJob(row.url, sid, SimpleNamespace(__dict__={}), meta={"lease": row.lease_owner})
+        j.id, j.status, j.final_status, j.result = sid, "running", "completed", result
+        return j
+    first = claim_next(db, store.worker_id)
+    with db.engine.begin() as c:                      # requeued (as requeue_stale does), then claimed again
+        c.execute(text("update scans set status = 'queued', lease_owner = null where id = :i"), {"i": sid})
+    second = claim_next(db, store.worker_id)          # same process, another thread
+    assert first.lease_owner != second.lease_owner
+    store._save(job(first, None))                     # the stale thread finishes late: must not save
+    with db.engine.connect() as c:
+        assert c.scalar(text("select status from scans where id = :i"), {"i": sid}) == "running"
+    assert store.touch({sid: first.lease_owner})["cancel"] == []
+    with db.engine.connect() as c:                    # nor renew the newer claim's lease
+        assert c.scalar(text("select lease_owner from scans where id = :i"), {"i": sid}) == second.lease_owner
+    store._save(job(second, None))
+    with db.engine.connect() as c:
+        assert c.scalar(text("select status from scans where id = :i"), {"i": sid}) == "completed"
+
+
+# ==== stopping a worker hands its unfinished scans straight back ==========================================
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_stopping_a_worker_hands_back_unfinished_scans(db, monkeypatch, cancel_requested):
+    import threading
+
+    from webcheck.queue import ScanQueue
+    from webcheck.store import ScanStore
+    from webcheck.worker import WorkerPool
+    entered = threading.Event()
+
+    def slow(url, options, progress=None, cancel_event=None):
+        entered.set()
+        cancel_event.wait(30)                         # until told to stop
+        return {"cancelled": True, "summary": {}, "findings": [], "pages": [], "checks": [],
+                "availability": {"state": "available"}}
+    monkeypatch.setattr(jobs, "run_scan", slow)
+    store = ScanStore(db)
+    queue = ScanQueue(db, store)
+    pool = WorkerPool(db, store, queue, 1)
+    sid = uuid.uuid4().hex
+    _queued_scan(db, sid)
+    pool.start()
+    try:
+        assert entered.wait(20)
+        if cancel_requested:
+            with db.engine.begin() as c:
+                c.execute(text("update scans set cancel_requested_at = now() where id = :i"), {"i": sid})
+        pool.stop(timeout=0.2)                        # before the heartbeat sees a cancel (about a second)
+    finally:
+        pool.stop(timeout=5)
+    import time
+    time.sleep(0.5)                                   # the stopped thread's own save must have been skipped
+    with db.engine.connect() as c:
+        status, lease, attempts = c.execute(text("select status, lease_owner, attempts from scans where id = :i"),
+                                            {"i": sid}).one()
+    assert lease is None
+    assert (status, attempts) == (("cancelled", 0) if cancel_requested else ("queued", 0)), (status, attempts)
+
+
+def test_created_by_cannot_be_chosen_by_the_worker_role_either(db, worker_role_url):
+    victim = uuid.uuid4()
+    with db.engine.begin() as c:
+        c.execute(text("insert into users (id, email, password_hash) values (:i, 'v@example.com', 'x')"), {"i": victim})
+    eng = _engine(worker_role_url)
+    try:
+        with eng.begin() as c:                         # a system role with no request user
+            c.execute(text("insert into projects (name, created_by) values ('W', :v)"), {"v": victim})
+    finally:
+        eng.dispose()
+    with db.engine.connect() as c:
+        assert c.scalar(text("select created_by from projects where name = 'W'")) is None

@@ -233,7 +233,9 @@ Tests: `tests/test_review_round2.py`.
   deadlock: one waits for the other. Test: `tests/test_queue_p1.py`.
 * **Worker loss:** a killed worker's running scans are requeued once their lease is stale (5
   minutes), at most 3 attempts. A worker stopped with SIGTERM gives its scans up to 60 s, then
-  leaves the unfinished ones to the same recovery.
+  hands the unfinished ones straight back to the queue. Each lease names one claim
+  (`<worker>#<attempt>`), so a thread whose scan was requeued and claimed again, even within the
+  same process, can no longer renew or save it (P1-4).
 * **Rollback (review R-03):** downgrades never delete data to fit. Below 0008 the downgrade
   refuses while websites lack a creator, a user has one address in two projects, or team
   projects exist; 0009 and 0010 refuse while the audit trail or target records hold rows.
@@ -284,14 +286,14 @@ From the independent review of PR #2, tracked in
 | — | Info | The TRIGGER-privilege part of the production audit-role check has no test | **Fixed:** `tests/test_issue3_p1.py` |
 | — | Accepted risk | A fully separate second account can approve its holder's own target | **Open until D-1** (SSO binding accounts to people) |
 
-New in P1, open and accepted for now:
+New in P1 (P1-4 fixed; the rest open and accepted for now):
 
 | ID | Severity | Risk | Mitigation / plan |
 | --- | --- | --- | --- |
 | P1-1 | Low | RLS does not stop an attacker who controls the web role (it can set any request context) | Role grants still apply; production refuses a privileged web role; network-level isolation of the database (D-2) |
 | P1-2 | Low | The worker role sees every project's rows (it must, to run their scans) | Separate credentials; the web app never uses it; production refuses a worker role that can alter the audit trail |
 | P1-3 | Info | Restoring an older backup brings back revoked sessions, removed members and revoked approvals | Runbook step: re-apply security changes from the audit trail, or revoke all sessions (OPERATIONS.md §3) |
-| P1-4 | Low | A lease names the worker process, not the claim: if a scan is requeued and claimed again by another thread of the same process while the first thread is still running it (only possible after more than 15 s without progress), both could run it. Not reproduced in review | Per-claim lease token (planned) |
+| P1-4 | Low | A lease named the worker process, not the claim: a scan requeued and claimed again by another thread of the same process could be saved by both | **Fixed:** the lease is `<worker>#<attempt>`; `tests/test_review_p1.py` fails without it |
 | P1-5 | Info | A bodiless cross-site request carries no Content-Type, so the R-09 check does not see it; the Origin check and SameSite cookies still block it | None needed now |
 | P1-6 | Info | The N-04 trigger also sets `db_role` and `context_user_id` for the owner, so re-importing an archive with plain INSERTs loses the original values (pg_restore is unaffected: it creates triggers after loading data) | Import with the trigger disabled, as the owner |
 

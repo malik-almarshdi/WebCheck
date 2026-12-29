@@ -44,8 +44,9 @@ persisted). Everything below applies when `WEBCHECK_DATABASE_URL` is set.
 6. **Recover:** every 20 s each worker renews its leases, retries saves that failed, and puts back
    running scans whose heartbeat stopped more than 5 minutes ago, with a back-off of 15 s × attempts.
    After 3 attempts, or if a cancel was requested, the scan is marked failed instead. A worker
-   stopped with SIGTERM stops claiming, gives running scans up to 60 s to finish and exits;
-   unfinished ones are recovered as above (they are not released early).
+   stopped with SIGTERM stops claiming, gives running scans up to 60 s to finish, hands the rest
+   straight back to the queue (attempt not counted) and exits. Each lease names one claim,
+   `<worker>#<attempt>`, so an earlier claim of a requeued scan can never renew or save it.
 
 Workers register in `scan_workers` (id, host, threads, last seen); `/healthz` lists the live ones
 and warns when scans are queued but none is running.

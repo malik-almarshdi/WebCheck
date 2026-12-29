@@ -26,12 +26,12 @@ import threading
 import time
 import weakref
 
-from sqlalchemy import delete, func
+from sqlalchemy import case, delete, func, update
 from sqlalchemy.dialects.postgresql import insert
 
 import jobs as jobs_module
 from scanner import ScanOptions
-from webcheck.models import ScanWorker
+from webcheck.models import Scan, ScanWorker
 from webcheck.queue import claim_next
 
 log = logging.getLogger("webcheck.worker")
@@ -91,12 +91,13 @@ class WorkerPool:
         return sum(1 for t in self._threads if t.is_alive())
 
     def stop(self, timeout: float = STOP_GRACE_SECONDS) -> None:
-        """Stop claiming; wait up to ``timeout`` for running scans; unregister."""
+        """Stop claiming; wait up to ``timeout`` for running scans; hand back the rest; unregister."""
         self._stop.set()
         self.queue.wake.set()
         deadline = time.monotonic() + max(0.0, timeout)
         for t in self._threads + ([self._house] if self._house else []):
             t.join(max(0.0, deadline - time.monotonic()))
+        self._release_unfinished()
         try:
             with self.db.session() as s:
                 s.execute(delete(ScanWorker).where(ScanWorker.id == self.store.worker_id))
@@ -131,6 +132,7 @@ class WorkerPool:
                                   meta={"user_id": row.user_id, "website_id": row.website_id,
                                         "trigger": row.trigger, "owner_session": row.owner_session})
         job.id = row.id
+        job.meta["lease"] = row.lease_owner              # this claim's own lease (P1-4)
         job.status = "running"
         job.started = time.time()
         job.progress.update(row.progress or {})
@@ -161,6 +163,39 @@ class WorkerPool:
         log.info("scan finished", extra={"event": "scan_finished", "scan_id": job.id, "status": final,
                                          "duration_s": round(time.monotonic() - started, 2)})
 
+    def _release_unfinished(self) -> None:
+        """Scans still running after the grace period go straight back to the queue (P1-R08 follow-up).
+
+        The lease is released FIRST, so the stopping thread's own save (as "cancelled") no longer
+        matches and is skipped; then the thread is told to stop. Stopping is not the scan's fault, so the
+        attempt is given back. A scan someone asked to cancel is cancelled instead.
+        """
+        with self._lock:
+            jobs = dict(self._running)
+        if not jobs:
+            return
+        released = []
+        try:
+            with self.db.session() as s:
+                for scan_id, job in jobs.items():
+                    res = s.execute(update(Scan).where(Scan.id == scan_id, Scan.status.in_(("queued", "running")),
+                                                       self.store._held(job)).values(
+                        status=case((Scan.cancel_requested_at.is_not(None), "cancelled"), else_="queued"),
+                        finished_at=case((Scan.cancel_requested_at.is_not(None), func.now()), else_=None),
+                        lease_owner=None, heartbeat_at=None, available_at=func.now(),
+                        attempts=func.greatest(Scan.attempts - 1, 0),
+                        progress={"stage": "queued", "percent": 0, "message": "Waiting for a worker"}))
+                    if res.rowcount:
+                        released.append(scan_id)
+        except Exception:
+            log.exception("could not hand back unfinished scans; they are recovered when their lease is stale",
+                          extra={"event": "worker_release_failed"})
+        for job in jobs.values():
+            job.cancel_event.set()
+        if released:
+            log.info("unfinished scans handed back to the queue", extra={"event": "scans_released",
+                                                                         "count": len(released)})
+
     def running_ids(self) -> list[str]:
         with self._lock:
             return list(self._running)
@@ -176,9 +211,11 @@ class WorkerPool:
                 log.exception("worker housekeeping step failed", extra={"event": "housekeeping_error", "step": name})
 
     def _renew_leases(self) -> None:
-        result = self.store.touch(self.running_ids() + self.store.unsaved_ids()) or {}
         with self._lock:
             jobs = dict(self._running)
+        leases = {i: j.meta.get("lease") for i, j in jobs.items()}
+        leases.update(self.store.unsaved_leases())
+        result = self.store.touch(leases) or {}
         for scan_id in result.get("lost", []):
             if scan_id in jobs:
                 self.store._lease_lost(jobs[scan_id])

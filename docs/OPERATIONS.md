@@ -102,8 +102,8 @@ lease is stale, so it is requeued (attempt counted, at most 3) or marked failed.
 Restore into a **new, empty database**, check it, then switch the app to it. Never restore over the
 live database.
 
-1. Stop the scan workers (SIGTERM: they stop claiming and wait up to 60 s for running scans; any
-   still unfinished stay `running` until the restored database's workers requeue them) and put
+1. Stop the scan workers (SIGTERM: they stop claiming, wait up to 60 s for running scans and put any
+   still unfinished back in the queue) and put
    the web app in maintenance or stop it, so nothing writes to the old database meanwhile.
 2. Make sure the roles exist on the target server (from `roles.sql`, then set their passwords
    from your secret store). The grants in the dump refer to them by name.
@@ -159,9 +159,10 @@ does not measure how long a production-sized restore takes.
 
 **Deploying a new version.** Run `python -m webcheck migrate` once (concurrent runs wait for each
 other on an advisory lock), then restart the web app instances, then the workers. Send workers
-SIGTERM, not SIGKILL: they stop claiming, give running scans up to 60 s to finish, and exit. Scans
-that did not finish are not released: like a killed worker's, they are requeued once their lease is
-stale (5 minutes), and that counts as an attempt. Drain during quiet periods.
+SIGTERM, not SIGKILL: they stop claiming, give running scans up to 60 s to finish, put the rest
+straight back in the queue (without counting an attempt; a scan whose cancel was requested is
+cancelled) and exit. Another worker restarts those scans from the beginning. A killed worker's scans
+are requeued only once their lease is stale (5 minutes), and that counts as an attempt.
 
 **Scaling workers.** Start more `python -m webcheck worker` processes; each claims with
 `FOR UPDATE SKIP LOCKED`, so no scan runs twice. `WEBCHECK_MAX_ACTIVE_SCANS` caps queued and

@@ -39,7 +39,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from jobs import JobLimitError
@@ -147,8 +147,10 @@ class ScanStore:
             self._worker = (os.getpid(), wid)
         return wid
 
-    def _held(self):
-        return Scan.lease_owner == self.worker_id
+    def _held(self, job=None):
+        """The row is still this claim's: a queue claim's own lease (P1-4), else this process's."""
+        lease = job.meta.get("lease") if job is not None else None
+        return Scan.lease_owner == (lease or self.worker_id)
 
     # -- listener hooks (called by jobs.JobManager) ----------------------------------------
     def job_queued(self, job) -> None:
@@ -186,7 +188,7 @@ class ScanStore:
         with self._beats_lock:
             self._beats[job.id] = time.monotonic()
         with self.db.session() as s:
-            s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "queued", self._held()).values(
+            s.execute(update(Scan).where(Scan.id == job.id, Scan.status == "queued", self._held(job)).values(
                 status="running", started_at=_ts(job.started) or now, heartbeat_at=now,
                 progress=dict(job.progress)))
 
@@ -205,7 +207,7 @@ class ScanStore:
             # review R-12: "queued" too, so a scan whose job_started update failed (best-effort) is
             # marked running here instead of being taken for a lost lease and cancelled
             row = s.execute(update(Scan).where(Scan.id == job.id, Scan.status.in_(ACTIVE_SCAN_STATUSES),
-                                               self._held())
+                                               self._held(job))
                             .values(heartbeat_at=_now(), progress=progress, status="running",
                                     started_at=func.coalesce(Scan.started_at, _now()))
                             .returning(Scan.cancel_requested_at)).first()
@@ -245,6 +247,10 @@ class ScanStore:
     def unsaved_ids(self) -> list[str]:
         with self._unsaved_lock:
             return list(self._unsaved)
+
+    def unsaved_leases(self) -> dict:
+        with self._unsaved_lock:
+            return {i: job.meta.get("lease") for i, job in self._unsaved.items()}
 
     def retry_unsaved(self) -> int:
         with self._unsaved_lock:
@@ -293,7 +299,7 @@ class ScanStore:
                             .with_for_update(read=True, key_share=True)) is None:      # FOR KEY SHARE
                     log.info("website deleted; scan not saved", extra={"event": "scan_save_skipped", "scan_id": job.id})
                     return
-            res = s.execute(update(Scan).where(Scan.id == job.id, self._held()).values(**values))
+            res = s.execute(update(Scan).where(Scan.id == job.id, self._held(job)).values(**values))
             if not res.rowcount:      # deleted with its website, or recovered by another process (lease lost)
                 log.info("scan no longer held here; not saved", extra={"event": "scan_save_skipped",
                                                                        "scan_id": job.id})
@@ -363,17 +369,21 @@ class ScanStore:
             return list(s.scalars(select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.position)))
 
     # -- maintenance --------------------------------------------------------------------------
-    def touch(self, scan_ids: list[str]) -> dict:
+    def touch(self, scan_ids) -> dict:
         """Refresh the heartbeat of scans this process still holds (waiting or running).
 
+        ``scan_ids``: a list of ids (held by this process), or {id: lease} for queue claims (P1-4).
         Returns {"lost": ids no longer held here, "cancel": ids someone asked to cancel}.
         """
         out = {"lost": [], "cancel": []}
         if not scan_ids:
             return out
+        leases = dict(scan_ids) if isinstance(scan_ids, dict) else {i: None for i in scan_ids}
+        scan_ids = list(leases)
+        held_by = tuple_(Scan.id, Scan.lease_owner).in_([(i, lease or self.worker_id) for i, lease in leases.items()])
         with self.db.session() as s:
             rows = s.execute(update(Scan).where(Scan.id.in_(scan_ids), Scan.status.in_(ACTIVE_SCAN_STATUSES),
-                                                self._held())
+                                                held_by)
                              .values(heartbeat_at=_now()).returning(Scan.id, Scan.cancel_requested_at)).all()
             held = {r[0] for r in rows}
             out["cancel"] = [r[0] for r in rows if r[1] is not None]

@@ -32,6 +32,7 @@ Durable scan queue with separate workers, PostgreSQL row-level security, and the
 - **P1-R05** website create takes the project lock first (no deadlock with rename and add-member).
 - **P1-R06** only a project's creator may join it while it has no members (`projects.created_by`, `0018`).
 - **P1-R04/R07/R08** a deadlock test that can fail, a stricter `verify-db`, corrected docs.
+- **P1-4** each lease names one claim (`<worker>#<attempt>`), so an earlier claim of a requeued scan can no longer save it; a worker stopped with SIGTERM hands unfinished scans straight back to the queue.
 - Re-review: **V5** `created_by` is set by a trigger, never by a client (`0019`); **V6** documented; **V7** a scan of a website deleted meanwhile answers 404.
 
 ### Operations
