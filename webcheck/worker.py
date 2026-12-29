@@ -270,6 +270,11 @@ def worker_role_problem(db) -> str | None:
     if not system:
         return ("The worker's database role is not a system role, so row-level security hides the queue from it. "
                 "Register it with: python -m webcheck grant-worker-role <role> (owner's URL).")
+    # Final hardening: the complete privilege policy, including indirect role memberships
+    problems = db.privilege_problems("worker")
+    if problems:
+        return ("The worker's database role breaks the privilege policy: " + "; ".join(problems)
+                + ". Use a role made with python -m webcheck grant-worker-role and nothing else.")
     return None
 
 

@@ -154,13 +154,16 @@ def test_the_server_wide_cap_counts_every_project_under_rls(db, app_role_url, tm
 
 
 # ==== the role re-checks lock the membership row (FOR SHARE), so a demotion in progress is waited for ====
+# Deterministic (final hardening): no sleeps. The demotion's transaction stays open until PostgreSQL itself
+# reports the request's backend as blocked by it (pg_blocking_pids), which is the synchronisation barrier.
+# Without the row lock the request never blocks: it finishes on the old role and the test fails.
 def _demote_in_progress(db, pid, user_id):
-    """Start demoting a member to viewer and hold the transaction open; returns (connection, transaction)."""
+    """Start demoting a member to viewer and hold the transaction open; returns (connection, tx, backend pid)."""
     conn = db.engine.connect()
     tx = conn.begin()
     conn.execute(text("update project_members set role = 'viewer' where project_id = :p and user_id = :u"),
                  {"p": pid, "u": user_id})
-    return conn, tx
+    return conn, tx, conn.scalar(text("select pg_backend_pid()"))
 
 
 def _in_thread(fn):
@@ -170,18 +173,37 @@ def _in_thread(fn):
     return t, out
 
 
+def _wait_until_blocked_by(db, holder_pid, thread, timeout=20):
+    """Barrier: True once a backend waits on ``holder_pid``'s locks; False if ``thread`` ends first."""
+    monitor = db.engine.connect()
+    try:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if monitor.scalar(text("select exists (select 1 from pg_stat_activity "
+                                   "where :h = any(pg_blocking_pids(pid)))"), {"h": holder_pid}):
+                return True
+            monitor.rollback()                       # a fresh snapshot of pg_stat_activity each time
+            if not thread.is_alive():
+                return False
+            time.sleep(0.01)
+        raise AssertionError("the request neither blocked nor finished")
+    finally:
+        monitor.close()
+
+
 def test_enqueue_waits_for_a_demotion_in_progress(apps, db, site):  # noqa: F811
     from test_review_round2 import team, uid
     a = apps("a", WEBCHECK_EMBEDDED_WORKERS="0")
     pid, wid, c = team(a, db, site, **{"tess@example.com": "tester"})
-    conn, tx = _demote_in_progress(db, pid, uid(db, "tess@example.com"))
+    conn, tx, holder = _demote_in_progress(db, pid, uid(db, "tess@example.com"))
     try:
         t, out = _in_thread(lambda: c["tess@example.com"].post(f"/api/websites/{wid}/scan"))
-        time.sleep(1.0)                               # without FOR SHARE the start goes ahead on the old role
+        waited = _wait_until_blocked_by(db, holder, t)
         tx.commit()
     finally:
         conn.close()
     t.join(20)
+    assert waited, "the enqueue role re-check did not wait for the demotion in progress (no FOR SHARE)"
     assert out["r"].status_code == 403
     with db.engine.connect() as cc:
         assert cc.scalar(text("select count(*) from scans where website_id = :w"), {"w": wid}) == 0
@@ -192,14 +214,15 @@ def test_cancel_waits_for_a_demotion_in_progress(apps, db, site):  # noqa: F811
     a = apps("a", WEBCHECK_EMBEDDED_WORKERS="0")
     pid, wid, c = team(a, db, site, **{"tess@example.com": "tester"})
     sid = c["ana@example.com"].post(f"/api/websites/{wid}/scan").get_json()["scan"]["id"]
-    conn, tx = _demote_in_progress(db, pid, uid(db, "tess@example.com"))
+    conn, tx, holder = _demote_in_progress(db, pid, uid(db, "tess@example.com"))
     try:
         t, out = _in_thread(lambda: c["tess@example.com"].post(f"/api/scan/{sid}/cancel"))
-        time.sleep(1.0)
+        waited = _wait_until_blocked_by(db, holder, t)
         tx.commit()
     finally:
         conn.close()
     t.join(20)
+    assert waited, "the cancel role re-check did not wait for the demotion in progress (no FOR SHARE)"
     assert out["r"].status_code == 403
     assert _status(db, sid) == "queued"
 

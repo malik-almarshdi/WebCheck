@@ -172,5 +172,11 @@ class Database:
         with self.engine.connect() as c:
             return audit_tamper_risk(c)
 
+    def privilege_problems(self, kind: str) -> list[str]:
+        """The connected role against the complete privilege policy (webcheck/db_policy.py)."""
+        from webcheck.db_policy import privilege_problems
+        with self.engine.connect() as c:
+            return privilege_problems(c, kind)
+
     def dispose(self) -> None:
         self.engine.dispose()

@@ -628,15 +628,16 @@ def test_a_shadow_schema_cannot_bypass_rls_for_webcheck_connections(db, app_role
 
 def test_verify_db_fails_on_preset_role_settings(db):
     from webcheck.db_verify import verify
-    with db.engine.begin() as c:                      # any setting, e.g. a default for the owner role itself
-        c.execute(text("alter role current_user set lock_timeout = '1s'"))
+    name = make_url(db.url).database                  # scoped to this database: role settings are cluster-wide,
+    with db.engine.begin() as c:                      # and parallel suites on other databases must not interfere
+        c.execute(text(f'alter role current_user in database "{name}" set lock_timeout = \'1s\''))
     try:
         with db.engine.connect() as c:
             detail = [ch.detail for ch in verify(c)[0] if ch.name == "no database or role settings are preset for WebCheck"]
         assert detail and "lock_timeout" in detail[0] and "OID" not in detail[0]
     finally:
         with db.engine.begin() as c:
-            c.execute(text("alter role current_user reset lock_timeout"))
+            c.execute(text(f'alter role current_user in database "{name}" reset lock_timeout'))
 
 
 def test_verify_db_fails_on_a_database_search_path_setting(db):

@@ -284,6 +284,14 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
             checks.append(Check(f"application role {app_role} cannot create temporary tables", not temp,
                                 "re-run: python -m webcheck grant-app-role " + app_role if temp else ""))
 
+    # the complete privilege policy, the same one both start-up checks enforce (webcheck/db_policy.py)
+    from webcheck.db_policy import privilege_problems
+    for kind, r in (("app", app_role), ("worker", worker_role)):
+        if r:
+            found = privilege_problems(conn, kind, r)
+            checks.append(Check(f"{kind} role {r} meets the complete privilege policy (memberships included)",
+                                not found, "; ".join(found)))
+
     counts = {t: conn.scalar(text(f"SELECT count(*) FROM {t}")) for t in COUNTED}
     return checks, counts
 

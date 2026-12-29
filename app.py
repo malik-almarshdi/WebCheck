@@ -113,6 +113,15 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                 db.dispose()
                 raise DatabaseError(msg)
             log.warning(msg, extra={"event": "rls_not_enforced"})
+        # Final hardening: the complete privilege policy, including indirect role memberships
+        problems = db.privilege_problems("app")
+        if problems:
+            msg = ("The web app's database role breaks the privilege policy: " + "; ".join(problems)
+                   + ". Use a role made with python -m webcheck grant-app-role and nothing else (docs/SECURITY.md).")
+            if settings.is_production:
+                db.dispose()
+                raise DatabaseError(msg)
+            log.warning(msg, extra={"event": "app_role_policy"})
         store = ScanStore(db)
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
