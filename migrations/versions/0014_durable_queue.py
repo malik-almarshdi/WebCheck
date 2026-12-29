@@ -9,6 +9,8 @@ Revises: 0013
 Create Date: 2026-12-29
 """
 from alembic import op
+
+from webcheck.migration_preflight import preflight_downgrade, step_refusal
 import sqlalchemy as sa
 
 
@@ -38,11 +40,15 @@ def upgrade() -> None:
     op.create_index('ix_scan_workers_seen', 'scan_workers', ['last_seen_at'], unique=False)
 
 
+def downgrade_refusal(conn) -> str | None:
+    active = conn.scalar(sa.text("SELECT count(*) FROM scans WHERE status IN ('queued', 'running')"))
+    return (f"{active} scan(s) are queued or running in the durable queue (stop the workers and let them "
+            "finish, or cancel them)" if active else None)
+
+
 def downgrade() -> None:
-    active = op.get_bind().scalar(sa.text("SELECT count(*) FROM scans WHERE status IN ('queued', 'running')"))
-    if active:
-        raise RuntimeError(f"Refusing to downgrade: {active} scan(s) are queued or running in the durable queue. "
-                           "Stop the workers and let them finish (or cancel them) first.")
+    preflight_downgrade()
+    step_refusal(downgrade_refusal)
     op.drop_index('ix_scan_workers_seen', table_name='scan_workers')
     op.drop_table('scan_workers')
     op.drop_index('ix_scans_claim', table_name='scans', postgresql_where=sa.text("status = 'queued'"))

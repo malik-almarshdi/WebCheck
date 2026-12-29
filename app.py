@@ -286,6 +286,13 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             elif origin == "null":
                 log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": redact_path(request.path)})
                 return api_error("Cross-site request blocked.", 403)
+            # Review R-09: a cross-site HTML form (or a no-cors fetch) can only send these content types,
+            # with or without an Origin header. The JSON API accepts JSON or no body, never these.
+            if request.path.startswith("/api/") and request.mimetype in (
+                    "application/x-www-form-urlencoded", "multipart/form-data", "text/plain"):
+                log.warning("form-type request to the JSON API refused",
+                            extra={"event": "csrf_blocked", "path": redact_path(request.path)})
+                return api_error("Send JSON (Content-Type: application/json).", 415)
 
     @app.after_request
     def security_headers(resp):

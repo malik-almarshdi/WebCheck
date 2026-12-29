@@ -156,10 +156,21 @@ def _uuid(value):
         return None
 
 
+_LABEL = __import__("re").compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+APPROVABLE_PORTS = frozenset({80, 443, 8080, 8443})   # web ports only (review R-10); others need decision D-5
+
+
 def validate_request(hostname, networks, ports, reason, days) -> tuple[str, list[str], list[int], str, int]:
-    host = str(hostname or "").strip().lower().rstrip(".")
-    if not host or len(host) > 253 or any(c in host for c in "/:@*? \\") or "." not in host:
-        raise TargetError("Give the exact, fully qualified host name (no wildcards, ports or paths).")
+    raw = str(hostname or "").strip().lower().rstrip(".")
+    try:
+        host = raw.encode("idna").decode("ascii") if raw and not raw.isascii() else raw   # IDN -> punycode
+        if host != raw and host.encode("ascii").decode("idna") != raw:
+            host = ""                       # IDNA silently dropped or changed characters (e.g. zero-width)
+    except UnicodeError:
+        host = ""
+    if not host or len(host) > 253 or "." not in host or not all(_LABEL.match(p) for p in host.split(".")):
+        raise TargetError("Give the exact, fully qualified host name (letters, digits and hyphens in each "
+                          "label; no wildcards, ports or paths).")
     if _ip(host) is not None:
         raise TargetError("Give the host name, not an IP address.")
     if is_metadata_host(host) or host in BLOCKED_HOSTNAMES or host.endswith(BLOCKED_SUFFIXES):
@@ -182,6 +193,8 @@ def validate_request(hostname, networks, ports, reason, days) -> tuple[str, list
     if not isinstance(ports, list) or not 1 <= len(ports) <= MAX_PORTS or \
             not all(isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in ports):
         raise TargetError(f"List 1 to {MAX_PORTS} ports (numbers from 1 to 65535).")
+    if not set(ports) <= APPROVABLE_PORTS:
+        raise TargetError("Only web ports (80, 443, 8080, 8443) can be approved for internal targets.")
     reason = " ".join(str(reason or "").split())
     if len(reason) < 10 or len(reason) > 1000:
         raise TargetError("Explain in 10 to 1000 characters what will be tested and why.")
@@ -244,7 +257,7 @@ class TargetService:
             role = self._role(s, user_id, pid) if pid else None
             if role is None:
                 raise LookupError("project not found")
-            require(role, "project.view")
+            require(role, "target.request")             # review R-14: networks and reasons are for admins
             return list(s.scalars(select(InternalTarget).where(InternalTarget.project_id == pid)
                                   .order_by(InternalTarget.requested_at.desc())))
 

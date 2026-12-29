@@ -93,7 +93,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
-      - run: python -m pip install --require-hashes -r requirements-lock.txt
+      # Review R-13: production installs requirements-lock.txt (runtime only); this job needs the
+      # test tools too, from the test lock, whose runtime pins tests/test_locks.py keeps identical.
+      - run: python -m pip install --require-hashes -r requirements-test-lock.txt
+      - name: Production lock installs on its own (no test packages)
+        run: |
+          python -m venv /tmp/prod && /tmp/prod/bin/pip install -q --require-hashes -r requirements-lock.txt
+          ! /tmp/prod/bin/python -c "import pytest" 2>/dev/null
+      - name: Record the postgres service image digest (review R-13; to pin by digest)
+        run: docker image inspect --format '{{json .RepoDigests}}' postgres:16
       - run: python -m pytest -q -p no:cacheprovider
 
   e2e:
@@ -155,6 +163,7 @@ jobs:
         run: >-
           pip-audit -r requirements-lock.txt --require-hashes --progress-spinner off
           --ignore-vuln GHSA-rr9w-vmjp-9cg9 -f cyclonedx-json -o sbom.cdx.json
+      - run: pip-audit -r requirements-test-lock.txt --require-hashes --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: sbom-cyclonedx

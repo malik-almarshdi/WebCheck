@@ -293,6 +293,9 @@ class AuditEvent(Base):
     client: Mapped[str | None] = mapped_column(String(64))
     request_id: Mapped[str | None] = mapped_column(String(64))
     details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    # Set by the database (migration 0016, review N-04), never by the application:
+    db_role: Mapped[str | None] = mapped_column(String(63))
+    context_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
     __table_args__ = (
         CheckConstraint(_in("outcome", AUDIT_OUTCOMES), name="ck_audit_events_outcome"),

@@ -190,11 +190,12 @@ def test_request_approve_expire_revoke(app, db, monkeypatch):
     assert sec.post(f"/api/admin/targets/{tid}/approve").status_code == 409        # decided once
     [row] = targets.approved_for(pid)
     assert decide("https://staging.saha.example/", ["10.20.30.7"], [row]).allowed
-    assert tester.get(f"/api/projects/{pid}/targets").get_json()["targets"][0]["status"] == "approved"
+    assert ana.get(f"/api/projects/{pid}/targets").get_json()["targets"][0]["status"] == "approved"
+    assert tester.get(f"/api/projects/{pid}/targets").status_code == 403           # review R-14: admins only
     with db.session() as s:                                                         # expiry is enforced
         s.execute(text("update internal_targets set expires_at = now() - interval '1 second'"))
     assert targets.approved_for(pid) == []
-    assert tester.get(f"/api/projects/{pid}/targets").get_json()["targets"][0]["status"] == "expired"
+    assert ana.get(f"/api/projects/{pid}/targets").get_json()["targets"][0]["status"] == "expired"
     assert tester.post(f"/api/targets/{tid}/revoke").status_code == 403
     assert ana.post(f"/api/targets/{tid}/revoke").status_code == 200
     from test_projects_roles import _actions

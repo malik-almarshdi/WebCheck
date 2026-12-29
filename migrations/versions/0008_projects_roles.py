@@ -10,6 +10,8 @@ Revises: 0007
 Create Date: 2026-12-29
 """
 from alembic import op
+
+from webcheck.migration_preflight import preflight_downgrade, step_refusal
 import sqlalchemy as sa
 
 
@@ -67,9 +69,8 @@ def upgrade() -> None:
                           ondelete='SET NULL')
 
 
-def downgrade() -> None:
+def downgrade_refusal(conn) -> str | None:
     # Review R-03: never delete data to make a rollback fit. Refuse instead, and say what is in the way.
-    conn = op.get_bind()
     problems = []
     orphans = conn.scalar(sa.text("SELECT count(*) FROM websites WHERE user_id IS NULL"))
     if orphans:
@@ -81,9 +82,12 @@ def downgrade() -> None:
     teams = conn.scalar(sa.text("SELECT count(*) FROM projects WHERE personal_owner_id IS NULL"))
     if teams:
         problems.append(f"{teams} team project(s) (their members would lose access to its websites)")
-    if problems:
-        raise RuntimeError("Refusing to downgrade below 0008 without losing data: " + "; ".join(problems)
-                           + ". Move or remove these deliberately first (and back up the database).")
+    return ("below 0008 data would be lost: " + "; ".join(problems)) if problems else None
+
+
+def downgrade() -> None:
+    preflight_downgrade()                       # review N-05: every check on the way down, before any change
+    step_refusal(downgrade_refusal)
     op.drop_constraint(op.f('fk_websites_user_id_users'), 'websites', type_='foreignkey')
     op.alter_column('websites', 'user_id', nullable=False)
     op.create_foreign_key(op.f('fk_websites_user_id_users'), 'websites', 'users', ['user_id'], ['id'],

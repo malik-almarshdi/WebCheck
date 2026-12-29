@@ -22,6 +22,8 @@ Revises: 0014
 Create Date: 2026-12-29
 """
 from alembic import op
+
+from webcheck.migration_preflight import preflight_downgrade, step_refusal
 import sqlalchemy as sa
 
 
@@ -193,13 +195,17 @@ def upgrade() -> None:
             op.execute(sql)
 
 
-def downgrade() -> None:
-    # R-03 rule: refuse before changing anything if this would drop membership history beyond today's members
-    history = op.get_bind().scalar(sa.text(
+def downgrade_refusal(conn) -> str | None:
+    # R-03 rule: refuse if this would drop membership history beyond today's members
+    history = conn.scalar(sa.text(
         "SELECT count(*) FROM project_membership_events WHERE event <> 'add' OR actor_id IS NOT NULL"))
-    if history:
-        raise RuntimeError(f"Refusing to downgrade: project_membership_events holds {history} row(s) of membership "
-                           "history that the two-person approval rule depends on. Export it first.")
+    return (f"project_membership_events holds {history} row(s) of membership history that the two-person "
+            "approval rule depends on" if history else None)
+
+
+def downgrade() -> None:
+    preflight_downgrade()
+    step_refusal(downgrade_refusal)
     for table in RLS_TABLES:
         op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
         for (pol,) in op.get_bind().execute(sa.text("SELECT policyname FROM pg_policies WHERE tablename = :t"),
