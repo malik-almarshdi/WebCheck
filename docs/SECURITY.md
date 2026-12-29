@@ -71,8 +71,12 @@ decision D-7.
 
   **Production refuses to start** when the app's role is a superuser, owns `audit_events`,
   or holds UPDATE, DELETE or TRUNCATE on it. Development and testing log a warning instead.
-* **Remaining limit:** whoever holds the owner's credentials can still purge or drop the
-  table. Shipping events to an external, write-once log store is the next step (D-2).
+  The check also refuses a role that is a *member* of the owner role, even NOINHERIT (review
+  N-03), and one holding TRIGGER on the table.
+* **Remaining limits:** whoever holds the owner's credentials can still purge or drop the
+  table; and the app role can insert events with any `at` and actor fields (review N-04), so
+  those fields are the app's claims. Shipping events to an external, write-once log store, and
+  forcing `at = now()` in an insert trigger, are the next steps (D-2).
 
 ## Outbound connections
 
@@ -102,12 +106,18 @@ stay blocked.
   ranges, also in IPv4-mapped, NAT64 and 6to4 forms. Requests whose networks overlap it are refused.
 * Internal targets (`internal_targets`): requested by a project admin (exact host name,
   private networks of at most /24 or /64, ports, reason, at most 90 days), and approved by
-  a platform administrator who is **not the requester and not a member of the project in any
-  role** (review R-04: one person may hold several accounts, so membership, not the account
-  id, is what is checked), while the requester is still a project admin (R-05). Approvals
-  expire and can be revoked. Every step is audited. **Nothing is approved by default.**
-  Remaining: a person holding a platform-admin account and a separate, unrelated project
-  account is only stopped by account governance; SSO (D-1) ties accounts to people.
+  a platform administrator who is **not the requester and has never been a member of the
+  project in any role** (review R-04, N-02: one person may hold several accounts, or leave,
+  approve and rejoin; the membership history comes from the append-only audit trail), while the
+  requester is still a project admin (R-05). Approvals expire and can be revoked. Every step is
+  audited. **Nothing is approved by default.**
+
+  **Accepted risk until decision D-1 (identity provider):** one person holding a platform-admin
+  account *and* a completely separate account that requests from a project the admin account
+  never joined cannot be told apart from two people. Mitigations meanwhile: registration stays
+  closed in production, accounts are created by administrators (`create-user`), platform-admin
+  rights are granted from the command line and audited, and every approval records both
+  accounts. SSO that ties accounts to people (D-1) closes this.
 * Tests: `tests/test_egress_targets.py`, including the "never reachable" probe suite.
 
 **Not built (depends on D-2, D-3, D-5):**
@@ -149,7 +159,9 @@ Tests: `tests/test_review_round2.py`.
 * **Rollback (review R-03):** downgrades never delete data to fit. Below 0008 the downgrade
   refuses while websites lack a creator, a user has one address in two projects, or team
   projects exist; 0009 and 0010 refuse while the audit trail or target records hold rows.
-  Rolling back past 0009 would remove the audit trail, so export it first.
+  Rolling back past 0009 would remove the audit trail, so export it first. Known limit
+  (review N-05): the checks run step by step, so a refused rollback from head stops after the
+  later, harmless steps (0013 to 0011) have run; upgrade again to return to head.
 
 ## Supply chain (F-15)
 

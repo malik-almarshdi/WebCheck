@@ -447,7 +447,7 @@ def test_production_refuses_to_start_when_the_app_can_alter_the_audit_trail(db, 
     from app import create_app
     from config import load_settings
     from webcheck.db import DatabaseError
-    with pytest.raises(DatabaseError, match="Audit trail not protected.*owner of audit_events"):
+    with pytest.raises(DatabaseError, match="Audit trail not protected.*(owner of audit_events|superuser)"):
         create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": db.url}), start_background=False)
 
 
@@ -594,3 +594,96 @@ def test_shutdown_while_an_insert_is_in_flight(monkeypatch):
         time.sleep(0.01)
     assert job.status == "completed" and m.worker_count() <= 2
     m.shutdown(timeout=5)
+
+
+# ==== re-review findings N-01, N-02, N-06 ============================================================
+def test_rename_and_add_member_at_once_do_not_deadlock(app, db, site, monkeypatch):
+    """N-01: rename held the project FOR UPDATE and then wanted a member row, while add_member held the
+    member rows and its foreign-key check wanted KEY SHARE on the project: a deadlock."""
+    pid, _, c = team(app, db, site, **{"bob@example.com": "owner"})
+    client_for(app, "new@example.com")
+    svc = app.extensions["webcheck_projects"]
+    real = type(svc)._require_locked
+    in_rename = threading.Event()
+
+    def slow(s, project_id, actor_id, action, members=None):
+        if action == "project.rename":
+            in_rename.set()
+            time.sleep(1.0)                              # holding the project row lock
+        return real(s, project_id, actor_id, action, members)
+    monkeypatch.setattr(type(svc), "_require_locked", staticmethod(slow))
+    t, out = _run(lambda: svc.rename(uid(db, "ana@example.com"), pid, "Renamed"))
+    assert in_rename.wait(10)
+    added = svc.add_member(uid(db, "bob@example.com"), pid, "new@example.com", "viewer")
+    t.join(20)
+    assert "error" not in out, out
+    assert added["role"] == "viewer" and out["result"].name == "Renamed"
+
+
+def test_leave_approve_rejoin_is_refused(app, db, site, monkeypatch):
+    """N-02 (the reviewer's P3c): an owner who is a platform admin leaves, approves, and is re-added."""
+    pid, _, c = team(app, db, site, **{"bob@example.com": "owner"})
+    _grant(db, monkeypatch, "ana@example.com")
+    tid = c["bob@example.com"].post(f"/api/projects/{pid}/targets", json=TARGET).get_json()["target"]["id"]
+    ana = c["ana@example.com"]
+    assert ana.delete(f"/api/projects/{pid}/members/{uid(db, 'ana@example.com')}").status_code == 200
+    r = ana.post(f"/api/admin/targets/{tid}/approve")
+    assert r.status_code == 403 and "have been a member" in r.get_json()["error"]
+    assert ana.post(f"/api/admin/targets/{tid}/reject").status_code == 403
+
+
+def test_a_former_member_of_any_role_cannot_decide(app, db, site, monkeypatch):
+    pid, _, c = team(app, db, site, **{"sec@example.com": "viewer"})
+    _grant(db, monkeypatch, "sec@example.com")
+    c["ana@example.com"].delete(f"/api/projects/{pid}/members/{uid(db, 'sec@example.com')}")
+    tid = c["ana@example.com"].post(f"/api/projects/{pid}/targets", json=TARGET).get_json()["target"]["id"]
+    assert c["sec@example.com"].post(f"/api/admin/targets/{tid}/approve").status_code == 403
+
+
+@pytest.mark.parametrize("call", ["update", "set_monitoring", "delete"])
+def test_website_writes_recheck_the_role_after_a_concurrent_demotion(app, db, site, monkeypatch, call):
+    """N-06: demoted (not removed) to viewer between the early check and the write: refused."""
+    from webcheck.policy import Forbidden
+    pid, wid, c = team(app, db, site, **{"adam@example.com": "admin"})
+    svc = app.extensions["webcheck_websites"]
+    entered, release = threading.Event(), threading.Event()
+    _delay_after(monkeypatch, svc, "authorize", entered, release)
+    adam = uid(db, "adam@example.com")
+    fn = {"update": lambda: svc.update(adam, wid, name="Hijacked"),
+          "set_monitoring": lambda: svc.set_monitoring(adam, wid, True),
+          "delete": lambda: svc.delete(adam, wid)}[call]
+    t, out = _run(fn)
+    assert entered.wait(10)
+    monkeypatch.undo()
+    app.extensions["webcheck_projects"].change_role(uid(db, "ana@example.com"), pid, adam, "viewer")
+    release.set()
+    t.join(20)
+    assert isinstance(out.get("error"), Forbidden), out
+    with db.session() as s:
+        w = s.get(Website, wid)
+    assert w is not None and w.name != "Hijacked" and not w.monitoring_enabled
+
+
+def test_membership_in_the_owner_role_is_refused_in_production(db, app_role_url, tmp_path):
+    """N-03: a NOINHERIT member of the owner role has no table privileges of its own, but can SET ROLE
+    to the owner and purge. Production must refuse it like the owner itself."""
+    from sqlalchemy.engine import make_url
+
+    from app import create_app
+    from config import load_settings
+    from webcheck.db import DatabaseError
+    owner = make_url(db.url).username
+    role, password = "webcheck_noinherit", "webcheck-noinherit-dev"
+    with db.engine.begin() as c:
+        exists = c.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role})
+        if not exists and c.scalar(text("SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user")):
+            c.execute(text(f"CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}'"))
+            c.execute(text(f'GRANT "{owner}" TO {role}'))
+            exists = True
+    if not exists:
+        pytest.skip("needs a role that may create roles (CI) or a pre-created webcheck_noinherit role")
+    from webcheck.db_roles import apply_app_role_grants
+    apply_app_role_grants(db.engine, role)            # the normal app grants, plus the owner membership
+    url = make_url(app_role_url).set(username=role, password=password).render_as_string(hide_password=False)
+    with pytest.raises(DatabaseError, match="Audit trail not protected.*member of it"):
+        create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": url}), start_background=False)

@@ -49,21 +49,24 @@ def audit_tamper_risk(conn) -> str | None:
     """Why the connected role could alter or delete audit events, or None if it cannot."""
     row = conn.execute(text("""
         SELECT r.rolsuper,
-               pg_get_userbyid(c.relowner) = current_user,
+               pg_has_role(current_user, c.relowner, 'MEMBER'),
+               -- MEMBER also covers NOINHERIT membership: such a role can SET ROLE to the owner (review N-03)
                has_table_privilege(current_user, 'audit_events', 'UPDATE'),
                has_table_privilege(current_user, 'audit_events', 'DELETE'),
-               has_table_privilege(current_user, 'audit_events', 'TRUNCATE')
+               has_table_privilege(current_user, 'audit_events', 'TRUNCATE'),
+               has_table_privilege(current_user, 'audit_events', 'TRIGGER')
         FROM pg_class c, pg_roles r
         WHERE c.oid = 'audit_events'::regclass AND r.rolname = current_user
     """)).first()
     if row is None:
         return "the audit_events table is missing"
-    superuser, owner, can_update, can_delete, can_truncate = row
+    superuser, owner, can_update, can_delete, can_truncate, can_trigger = row
     if superuser:
         return "the application connects as a database superuser"
     if owner:
-        return "the application connects as the owner of audit_events (the migration role)"
-    granted = [n for n, v in (("UPDATE", can_update), ("DELETE", can_delete), ("TRUNCATE", can_truncate)) if v]
+        return "the application connects as the owner of audit_events (the migration role), or a member of it"
+    granted = [n for n, v in (("UPDATE", can_update), ("DELETE", can_delete), ("TRUNCATE", can_truncate),
+                              ("TRIGGER", can_trigger)) if v]
     if granted:
         return f"the application role has {', '.join(granted)} on audit_events"
     return None

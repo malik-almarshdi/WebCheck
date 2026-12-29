@@ -134,7 +134,9 @@ class ProjectService:
         require(found[1], "project.rename")
         name = _clean_name(name)
         with self.db.session() as s:
-            row = s.get(Project, found[0].id, with_for_update=True)
+            # FOR NO KEY UPDATE, not FOR UPDATE: a concurrent add_member's foreign-key check takes KEY SHARE
+            # on this row while holding the member locks; FOR UPDATE would deadlock with it (review N-01)
+            row = s.get(Project, found[0].id, with_for_update={"key_share": True})
             self._require_locked(s, row.id, user_id, "project.rename")       # re-checked under the lock (R-02)
             old, row.name = row.name, name
             self._record(s, actor_id=user_id, action="project.rename", project_id=row.id,

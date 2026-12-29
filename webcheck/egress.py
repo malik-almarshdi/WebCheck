@@ -21,9 +21,12 @@ Approvals (``TargetService``):
 
 * requested by a project admin, with a reason, specific networks (each at
   most a /24 in IPv4 or a /64 in IPv6, and only private ranges) and ports;
-* decided by a platform administrator who is **not** the requester and **not
-  a member of the project** in any role (review R-04: one person may hold
-  several accounts), while the requester is still a project admin (R-05);
+* decided by a platform administrator who is **not** the requester and has
+  **never been a member of the project** in any role (review R-04, N-02: one
+  person may hold several accounts, or leave and rejoin), while the requester
+  is still a project admin (R-05). A fully separate second account cannot be
+  told apart without identity binding (decision D-1): an accepted risk while
+  registration stays closed and accounts are created by administrators;
 * expire after at most MAX_APPROVAL_DAYS; revocable at any time;
 * every request and decision is audited.
 
@@ -202,6 +205,17 @@ class TargetService:
                                                          ProjectMember.user_id == user_id)
                         .with_for_update(read=True))
 
+    @staticmethod
+    def _was_member(s, user_id, project_id) -> bool:
+        from sqlalchemy import and_, or_
+
+        from webcheck.models import AuditEvent
+        return s.scalar(select(AuditEvent.id).where(
+            AuditEvent.project_id == project_id,
+            or_(and_(AuditEvent.action.in_(("member.add", "member.role_change", "member.remove")),
+                     AuditEvent.target_id == str(user_id)),
+                and_(AuditEvent.action == "project.create", AuditEvent.actor_id == user_id))).limit(1)) is not None
+
     def request(self, user_id, project_id, hostname, networks, ports, reason, days) -> InternalTarget:
         pid = _uuid(project_id)
         with self.db.session() as s:
@@ -263,6 +277,11 @@ class TargetService:
             if self._role(s, admin.id, t.project_id) is not None:
                 raise Forbidden("Members of this project cannot decide on its internal targets. "
                                 "Ask a platform administrator outside the project.")
+            # Review N-02: nor anyone who EVER was a member (leave, approve, rejoin). The membership history
+            # is the append-only audit trail: project.create (the creator) and member.add/role_change/remove.
+            if self._was_member(s, admin.id, t.project_id):
+                raise Forbidden("You have been a member of this project, so you cannot decide on its internal "
+                                "targets. Ask a platform administrator who never belonged to it.")
             # Review R-05: approve only while the requester is still an admin of the project.
             if approve and (t.requested_by is None
                             or not allows(self._role(s, t.requested_by, t.project_id), "target.request")):
