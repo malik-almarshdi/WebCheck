@@ -1,0 +1,241 @@
+"""Regression tests for the independent review of P1 (findings P1-R01 to P1-R03). Run as the real
+application and worker roles; each test fails without its fix.
+"""
+import logging
+import uuid
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+
+import jobs
+from test_history import Script
+from test_review_round2 import PROD
+from test_rls_p1 import _app, _engine, _register, rls_app  # noqa: F401  (fixture)
+
+
+# ==== P1-R01: temporary tables cannot shadow what triggers and definer functions use ==================
+@pytest.fixture()
+def temp_allowed(db, app_role_url):
+    """Grant TEMP back to the app role on purpose, to test the functions' own defence (search_path)."""
+    role = make_url(app_role_url).username
+    with db.engine.begin() as c:
+        c.execute(text(f'GRANT TEMPORARY ON DATABASE "{make_url(db.url).database}" TO "{role}"'))
+    yield role
+    with db.engine.begin() as c:
+        c.execute(text(f'REVOKE TEMPORARY ON DATABASE "{make_url(db.url).database}" FROM "{role}"'))
+
+
+def _owner_project(db, email="owner@example.com"):
+    with db.engine.begin() as c:
+        u = c.scalar(text("insert into users (email, password_hash) values (:e, 'x') returning id"), {"e": email})
+        p = c.scalar(text("insert into projects (name) values ('T') returning id"))
+        c.execute(text("insert into project_members (project_id, user_id, role) values (:p, :u, 'owner')"),
+                  {"p": p, "u": u})
+        eve = c.scalar(text("insert into users (email, password_hash) values ('eve@example.com', 'x') returning id"))
+    return u, p, eve
+
+
+def test_the_app_role_cannot_create_temporary_tables(db, app_role_url):
+    from webcheck.db_roles import apply_app_role_grants
+    with db.engine.begin() as c:                  # start from PostgreSQL's default: PUBLIC may create TEMP tables
+        c.execute(text(f'GRANT TEMPORARY ON DATABASE "{make_url(db.url).database}" TO PUBLIC'))
+    apply_app_role_grants(db.engine, make_url(app_role_url).username)
+    eng = _engine(app_role_url)
+    try:
+        with pytest.raises(DBAPIError, match="permission denied"):
+            with eng.begin() as c:
+                c.execute(text("create temporary table t (x int)"))
+    finally:
+        eng.dispose()
+
+
+def test_a_temporary_pg_class_cannot_backdate_audit_events(db, app_role_url, temp_allowed):
+    eng = _engine(app_role_url)
+    try:
+        with eng.begin() as c:
+            c.execute(text("create temporary table pg_class (oid oid, relowner oid)"))
+            c.execute(text("insert into pg_class values ('public.audit_events'::regclass, "
+                           "(select oid from pg_roles where rolname = current_user))"))
+            c.execute(text("insert into audit_events (at, action) values ('2020-01-01', 'r01.backdate')"))
+            at = c.scalar(text("select at from public.audit_events where action = 'r01.backdate'"))
+    finally:
+        eng.dispose()
+    assert at.year >= 2026                                    # the database's time, not the forged one
+
+
+def test_a_temporary_table_cannot_hide_membership_changes(db, app_role_url, temp_allowed):
+    owner, pid, eve = _owner_project(db)
+    owner_role = make_url(db.url).username
+    eng = _engine(app_role_url)
+    try:
+        with eng.begin() as c:
+            c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(owner)})
+            c.execute(text("create temporary table project_membership_events "
+                           "(like public.project_membership_events including defaults)"))
+            c.execute(text(f'grant all on pg_temp.project_membership_events to "{owner_role}"'))
+            c.execute(text("insert into project_members (project_id, user_id, role) values (:p, :e, 'viewer')"),
+                      {"p": pid, "e": eve})
+            c.execute(text("delete from project_members where user_id = :e"), {"e": eve})
+    finally:
+        eng.dispose()
+    with db.engine.connect() as c:
+        events = c.execute(text("select event from project_membership_events where user_id = :e order by id"),
+                           {"e": eve}).scalars().all()
+    assert events == ["add", "remove"]                        # recorded in the real history
+
+
+def test_a_temporary_table_cannot_make_the_app_role_a_system_role(db, app_role_url, temp_allowed):
+    eng = _engine(app_role_url)
+    try:
+        with eng.begin() as c:
+            c.execute(text("create temporary table webcheck_system_roles (rolname varchar(63))"))
+            c.execute(text("insert into webcheck_system_roles values (current_user)"))
+            assert c.scalar(text("select webcheck_is_system()")) is False
+    finally:
+        eng.dispose()
+
+
+def test_verify_db_checks_function_search_paths_and_temp(db, app_role_url, worker_role_url):
+    from webcheck.db_verify import verify
+    app_role, worker = make_url(app_role_url).username, make_url(worker_role_url).username
+    with db.engine.connect() as c:
+        checks, _ = verify(c, app_role=app_role, worker_role=worker)
+    assert all(ch.ok for ch in checks), [(ch.name, ch.detail) for ch in checks if not ch.ok]
+    with db.engine.begin() as c:
+        c.execute(text("alter function webcheck_is_system() reset search_path"))
+        c.execute(text(f'grant temporary on database "{make_url(db.url).database}" to "{app_role}"'))
+    try:
+        with db.engine.connect() as c:
+            failed = {ch.name for ch in verify(c, app_role=app_role, worker_role=worker)[0] if not ch.ok}
+        assert any("search_path" in n for n in failed) and any("temporary" in n for n in failed), failed
+    finally:
+        with db.engine.begin() as c:
+            c.execute(text("alter function webcheck_is_system() set search_path = pg_catalog, public, pg_temp"))
+            c.execute(text(f'revoke temporary on database "{make_url(db.url).database}" from "{app_role}"'))
+
+
+# ==== P1-R02: embedded workers recover and schedule as the worker role ================================
+def test_embedded_workers_recover_stale_scans_under_rls(rls_app, db):  # noqa: F811 (fixture)
+    sid = uuid.uuid4().hex
+    with db.engine.begin() as c:
+        c.execute(text("insert into scans (id, url, status, heartbeat_at, lease_owner, attempts, owner_key) "
+                       "values (:i, 'https://e.com/', 'running', now() - interval '10 minutes', 'gone:1:x', 1, "
+                       "'r02')"), {"i": sid})
+    pool = rls_app.extensions["webcheck_workers"]
+    assert pool.queue.requeue_stale()["requeued"] == 1
+    with db.engine.connect() as c:
+        assert c.scalar(text("select status from scans where id = :i"), {"i": sid}) in ("queued", "running",
+                                                                                         "completed", "failed")
+        assert c.scalar(text("select attempts from scans where id = :i"), {"i": sid}) >= 1
+
+
+def test_embedded_scheduler_queues_scheduled_scans_under_rls(rls_app, db, site):  # noqa: F811 (fixture)
+    ana = _register(rls_app, "ana@example.com")
+    wid = ana.post("/api/websites", json={"url": site + "/"}).get_json()["website"]["id"]
+    with db.engine.begin() as c:
+        c.execute(text("update websites set monitoring_enabled = true, monitoring_frequency = 'daily', "
+                       "next_scan_at = now() - interval '1 minute' where id = :w"), {"w": wid})
+    jobs.run_scan.queue.append(([], "available"))
+    rls_app.extensions["webcheck_scheduler"].tick()
+    with db.engine.connect() as c:
+        n = c.scalar(text("select count(*) from scans where website_id = :w and trigger = 'scheduled'"), {"w": wid})
+        nxt = c.scalar(text("select next_scan_at > now() from websites where id = :w"), {"w": wid})
+    assert n == 1 and nxt
+
+
+# ==== P1-R03: embedded workers that cannot see the queue are refused or reported =========================
+def test_embedded_workers_on_the_app_role_are_reported(db, app_role_url, tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(jobs, "run_scan", Script())
+    with caplog.at_level(logging.WARNING):
+        a = _app(app_role_url, tmp_path, "blind", WEBCHECK_EMBEDDED_WORKERS="2")
+    try:
+        assert any(getattr(r, "event", "") == "embedded_workers_blind" for r in caplog.records)
+        body = a.test_client().get("/healthz").get_json()
+        assert "cannot see the queue" in body.get("warning", "")
+    finally:
+        a.extensions["webcheck_jobs"].shutdown(timeout=10)
+        a.extensions["webcheck_db"].dispose()
+
+
+def test_production_refuses_embedded_workers_on_the_app_role(db, app_role_url):
+    from app import create_app
+    from config import load_settings
+    from webcheck.db import DatabaseError
+    with pytest.raises(DatabaseError, match="Embedded scan workers cannot work the queue"):
+        create_app(load_settings({**PROD, "WEBCHECK_DATABASE_URL": app_role_url, "WEBCHECK_SECURE_COOKIES": "1",
+                                  "WEBCHECK_EMBEDDED_WORKERS": "2"}), start_background=False)
+
+
+# ==== P1-R05: website create, project rename and add-member take the same lock order ======================
+def test_create_rename_and_add_member_do_not_deadlock(db, tmp_path, site, monkeypatch):
+    import threading
+    import time
+
+    from test_auth import make_app
+    from test_review_round2 import team
+    monkeypatch.setattr(jobs, "run_scan", Script())
+    app = make_app(db, tmp_path)
+    try:
+        pid, _, c = team(app, db, site)
+        emails = [f"m{i}@example.com" for i in range(48)]
+        with db.engine.begin() as conn:                  # sign-ups are rate limited; add the users directly
+            for e in emails:
+                conn.execute(text("insert into users (email, password_hash) values (:e, 'x')"), {"e": e})
+        ana = c["ana@example.com"]
+
+        def deadlocks():
+            time.sleep(1.5)
+            with db.engine.connect() as conn:
+                conn.execute(text("select pg_stat_clear_snapshot()"))
+                return conn.scalar(text("select deadlocks from pg_stat_database where datname = current_database()"))
+        before = deadlocks()
+        codes, lock = [], threading.Lock()
+
+        def work(kind, i):
+            cl = app.test_client()
+            cl.set_cookie("session", ana.get_cookie("session").value)          # the same signed-in user
+            if kind == "create":
+                r = cl.post("/api/websites", json={"url": site + f"/w{i}", "project_id": pid})
+            elif kind == "rename":
+                r = cl.patch(f"/api/projects/{pid}", json={"name": f"Team {i}"})
+            else:
+                r = cl.post(f"/api/projects/{pid}/members", json={"email": emails[i], "role": "viewer"})
+            with lock:
+                codes.append((kind, r.status_code))
+        for burst in range(4):                           # several bursts: a lock-order bug shows up in most runs
+            threads = [threading.Thread(target=work, args=(k, burst * 12 + i))
+                       for i in range(12) for k in ("create", "rename", "add")]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+        assert not [x for x in codes if x[1] >= 500], codes
+        assert deadlocks() == before
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()
+
+
+# ==== P1-R06: only a project's creator may become the first member of an empty project ===================
+def test_an_orphaned_project_cannot_be_claimed_by_a_stranger(rls_app, db, app_role_url):  # noqa: F811 (fixture)
+    ana = _register(rls_app, "ana@example.com")
+    pid = ana.post("/api/projects", json={"name": "Team"}).get_json()["project"]["id"]   # creating still works
+    with db.engine.begin() as c:
+        creator = c.scalar(text("select created_by from projects where id = :p"), {"p": pid})
+        assert creator == c.scalar(text("select id from users where email = 'ana@example.com'"))
+        c.execute(text("delete from project_members where project_id = :p"), {"p": pid})   # orphaned
+        eve = c.scalar(text("insert into users (email, password_hash) values ('eve@example.com', 'x') returning id"))
+    eng = _engine(app_role_url)
+    try:
+        with eng.begin() as c:
+            c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(eve)})
+            assert c.scalar(text("select count(*) from projects where id = :p"), {"p": pid}) == 0
+        with pytest.raises(DBAPIError, match="row-level security"):
+            with eng.begin() as c:
+                c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(eve)})
+                c.execute(text("insert into project_members (project_id, user_id, role) values (:p, :e, 'owner')"),
+                          {"p": pid, "e": eve})
+    finally:
+        eng.dispose()

@@ -66,6 +66,17 @@ alerted_issues, internal_targets and project_membership_events.
   projects, while the same bug leaks with the owner role (the baseline); raw SQL as the app role
   sees, changes and inserts only the actor's rows, and nothing without an actor; the app role
   cannot register itself as a system role or rewrite the membership history.
+* **Isolation, not roles.** The policies separate projects: they decide which projects' rows a
+  user's requests can reach. Roles within a project (viewer, tester, admin, owner) are enforced by
+  the application (`webcheck/policy.py`, re-checked inside each writing transaction), not by the
+  policies: at the database level any member's request may change the project's rows. A project
+  with no members can be seen and joined only by the user who created it, during creation
+  (`projects.created_by`, migration 0018, review P1-R06); orphaned and existing projects cannot be
+  claimed.
+* **Functions.** Every trigger and SECURITY DEFINER function runs with
+  `search_path = pg_catalog, public, pg_temp`, and `grant-app-role` revokes TEMPORARY on the
+  database from PUBLIC, so no temporary table can shadow what they read or write (review P1-R01,
+  migration 0017). `verify-db` checks both.
 * **Limit.** RLS catches query bugs in the application. It does not stop an attacker who controls
   the web role's connection, who can set any request context; it limits that attacker to the
   web role's grants (no UPDATE or DELETE on the audit trail, no system role).
@@ -123,8 +134,11 @@ decision D-7.
 * **Server-set fields (review N-04, migration 0016).** A BEFORE INSERT trigger sets `at = now()`
   for every role but the table owner (so the app cannot backdate events; operators importing an
   archive run as the owner), and records `db_role` (the PostgreSQL role that wrote the row) and
-  `context_user_id` (the user the request was acting for, from the RLS context). An `actor_id`
-  that differs from `context_user_id` was written by the application, not by that user.
+  `context_user_id` (the user the request was acting for, from the RLS context). The functions
+  behind these triggers pin their `search_path`, and the app role may not create temporary tables,
+  so the trigger cannot be fooled by a shadowing table (independent review of P1, P1-R01; migration
+  0017). The time and `db_role` are the database's; `actor_id`, details and the context are the
+  application's claims (a compromised web role controls them).
 * **Remaining limits:** whoever holds the owner's credentials can still purge or drop the table;
   `actor_id`, `details` and the request context are still set by the app, so a compromised app
   role can write misleading events (with the right time). A hash chain or an external, write-once
@@ -218,7 +232,8 @@ Tests: `tests/test_review_round2.py`.
   website (FOR KEY SHARE) before the scan row, the same order a delete takes, so the two no longer
   deadlock: one waits for the other. Test: `tests/test_queue_p1.py`.
 * **Worker loss:** a killed worker's running scans are requeued once their lease is stale (5
-  minutes), at most 3 attempts; a stopped worker (SIGTERM) releases them at once.
+  minutes), at most 3 attempts. A worker stopped with SIGTERM gives its scans up to 60 s, then
+  leaves the unfinished ones to the same recovery.
 * **Rollback (review R-03):** downgrades never delete data to fit. Below 0008 the downgrade
   refuses while websites lack a creator, a user has one address in two projects, or team
   projects exist; 0009 and 0010 refuse while the audit trail or target records hold rows.
@@ -276,6 +291,22 @@ New in P1, open and accepted for now:
 | P1-1 | Low | RLS does not stop an attacker who controls the web role (it can set any request context) | Role grants still apply; production refuses a privileged web role; network-level isolation of the database (D-2) |
 | P1-2 | Low | The worker role sees every project's rows (it must, to run their scans) | Separate credentials; the web app never uses it; production refuses a worker role that can alter the audit trail |
 | P1-3 | Info | Restoring an older backup brings back revoked sessions, removed members and revoked approvals | Runbook step: re-apply security changes from the audit trail, or revoke all sessions (OPERATIONS.md §3) |
+| P1-4 | Low | A lease names the worker process, not the claim: if a scan is requeued and claimed again by another thread of the same process while the first thread is still running it (only possible after more than 15 s without progress), both could run it. Not reproduced in review | Per-claim lease token (planned) |
+| P1-5 | Info | A bodiless cross-site request carries no Content-Type, so the R-09 check does not see it; the Origin check and SameSite cookies still block it | None needed now |
+| P1-6 | Info | The N-04 trigger also sets `db_role` and `context_user_id` for the owner, so re-importing an archive with plain INSERTs loses the original values (pg_restore is unaffected: it creates triggers after loading data) | Import with the trigger disabled, as the owner |
+
+Independent review of P1 (findings P1-R01 to P1-R08):
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| P1-R01 | Medium | Temporary tables could shadow the tables trigger and definer functions use (backdated audit events, unrecorded membership changes, wider RLS, system role) | **Fixed:** pinned search_path (0017), TEMP revoked, verify-db checks; `tests/test_review_p1.py` |
+| P1-R02 | Medium | Embedded workers under RLS never recovered stale scans and the embedded scheduler never queued scans | **Fixed:** both use a queue on the worker role's connection |
+| P1-R03 | Medium | Embedded workers on the app role ran nothing, silently | **Fixed:** refused in production, warned otherwise, reported by `/healthz` |
+| P1-R04 | Low | The N-09 test could not fail | **Fixed:** checks PostgreSQL's deadlock count and the alert path; fails 3/3 without the lock |
+| P1-R05 | Low | Website create, project rename and add-member could deadlock | **Fixed:** project row locked first; test fails 5/5 without it |
+| P1-R06 | Low | RLS does not encode roles; an empty project was open to any signed-in user | **Fixed** (empty projects) and **documented** (roles are the application's, above) |
+| P1-R07 | Low | `verify-db` missed NOINHERIT members of the owner and some grants | **Fixed:** MEMBER check, history and system-role grants, TEMP, function search paths |
+| P1-R08 | Low | Docs overstated SIGTERM handling and audit attribution | **Fixed** wording (OPERATIONS.md, SECURITY.md, WORKER_ARCHITECTURE.md, README) |
 
 ## Gate before authenticated browser testing
 

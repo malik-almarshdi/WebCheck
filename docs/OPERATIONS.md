@@ -4,7 +4,8 @@ Backups, restores and the routine procedures for running WebCheck with PostgreSQ
 PostgreSQL 16 and its client tools (`pg_dump`, `pg_restore`, `psql`).
 
 **Use the client tools of the target server's major version** (on Debian and Ubuntu,
-`/usr/lib/postgresql/16/bin/`, from `postgresql-client-16`). A newer `pg_dump` writes settings an
+`/usr/lib/postgresql/16/bin/`, from `postgresql-client-16`, or the tools inside the `postgres:16`
+image, as CI does). A newer `pg_dump` writes settings an
 older server rejects: a dump made with `pg_dump` 17 or later fails to restore into PostgreSQL 16
 with `unrecognized configuration parameter "transaction_timeout"`. The CI drill hit exactly this,
 because the runner's default `pg_dump` was newer than its PostgreSQL 16 service. Check with
@@ -96,7 +97,8 @@ lease is stale, so it is requeued (attempt counted, at most 3) or marked failed.
 Restore into a **new, empty database**, check it, then switch the app to it. Never restore over the
 live database.
 
-1. Stop the scan workers (SIGTERM; they finish the current step and release their leases) and put
+1. Stop the scan workers (SIGTERM: they stop claiming and wait up to 60 s for running scans; any
+   still unfinished stay `running` until the restored database's workers requeue them) and put
    the web app in maintenance or stop it, so nothing writes to the old database meanwhile.
 2. Make sure the roles exist on the target server (from `roles.sql`, then set their passwords
    from your secret store). The grants in the dump refer to them by name.
@@ -109,7 +111,9 @@ live database.
    ```
    Do **not** add `--no-owner` or `--no-acl`: they drop the ownership and grants the security
    model depends on (verify-db fails such a restore, step 5).
-4. Bring the schema up to date and re-apply the role grants (both are safe to repeat):
+4. Bring the schema up to date and re-apply the role grants (both are safe to repeat). This step is
+   required: a plain dump does not carry database-level privileges, so straight after `pg_restore`
+   every role may create temporary tables again, and verify-db reports that as FAIL.
    ```sh
    export WEBCHECK_DATABASE_URL=postgresql://<owner>@<host>/webcheck_restored
    WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker python -m webcheck migrate
@@ -150,8 +154,9 @@ does not measure how long a production-sized restore takes.
 
 **Deploying a new version.** Run `python -m webcheck migrate` once (concurrent runs wait for each
 other on an advisory lock), then restart the web app instances, then the workers. Send workers
-SIGTERM, not SIGKILL: they stop claiming, finish or release their scans and exit. A killed worker's
-scans are requeued once their lease is stale (5 minutes).
+SIGTERM, not SIGKILL: they stop claiming, give running scans up to 60 s to finish, and exit. Scans
+that did not finish are not released: like a killed worker's, they are requeued once their lease is
+stale (5 minutes), and that counts as an attempt. Drain during quiet periods.
 
 **Scaling workers.** Start more `python -m webcheck worker` processes; each claims with
 `FOR UPDATE SKIP LOCKED`, so no scan runs twice. `WEBCHECK_MAX_ACTIVE_SCANS` caps queued and
@@ -169,8 +174,10 @@ history, active scans and others), nothing is changed and all the reasons are li
 **After restoring or migrating, and monthly:** `python -m webcheck verify-db`.
 
 **Suspected compromise of the application role.** Rotate its password and `WEBCHECK_SECRET_KEY`
-(signs everyone out), revoke all sessions (§3), and review the audit trail: each event records
-`db_role` and `context_user_id` as the database saw them, so an `actor_id` that does not match
-`context_user_id` was written by the application, not by the user it names. Row-level security
+(signs everyone out), revoke all sessions (§3), and review the audit trail. Each event records
+`db_role` (which database role wrote it: this one the attacker cannot choose) and `context_user_id`
+(the request context). Events written by the compromised role during the incident may be forged in
+their `actor_id`, details and context, though not in their time or `db_role`; treat them as
+claims, and check them against the web server's access logs. Row-level security
 limits what a buggy query can read; it does not stop an attacker who controls the role, who can
 choose its own request context.

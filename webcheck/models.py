@@ -79,6 +79,8 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(100))
     personal_owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # who created it (set by the database from the request context; migration 0018, review P1-R06)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), server_default=text("webcheck_uid()"))
 
     __table_args__ = (
         Index("uq_projects_personal_owner", "personal_owner_id", unique=True,

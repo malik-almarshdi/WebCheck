@@ -59,10 +59,15 @@ jobs:
       WEBCHECK_DB_REQUIRED: "1"          # a missing database fails the job instead of skipping
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - name: PostgreSQL 16 client tools (the restore drill needs the server's major version)
+      - name: PostgreSQL 16 client tools from the pinned image (the restore drill needs the server's version)
         run: |
-          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q postgresql-client-16 > /dev/null
-          /usr/lib/postgresql/16/bin/pg_restore --version
+          mkdir -p /tmp/pgbin
+          for t in pg_dump pg_restore; do
+            printf '#!/bin/sh\nexec docker run --rm --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -v /tmp:/tmp postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084 %s "$@"\n' "$t" > /tmp/pgbin/$t
+            chmod +x /tmp/pgbin/$t
+          done
+          /tmp/pgbin/pg_restore --version
+          echo "WEBCHECK_TEST_PG_BIN=/tmp/pgbin" >> "$GITHUB_ENV"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -94,10 +99,15 @@ jobs:
       WEBCHECK_DB_REQUIRED: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - name: PostgreSQL 16 client tools (the restore drill needs the server's major version)
+      - name: PostgreSQL 16 client tools from the pinned image (the restore drill needs the server's version)
         run: |
-          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q postgresql-client-16 > /dev/null
-          /usr/lib/postgresql/16/bin/pg_restore --version
+          mkdir -p /tmp/pgbin
+          for t in pg_dump pg_restore; do
+            printf '#!/bin/sh\nexec docker run --rm --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -v /tmp:/tmp postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084 %s "$@"\n' "$t" > /tmp/pgbin/$t
+            chmod +x /tmp/pgbin/$t
+          done
+          /tmp/pgbin/pg_restore --version
+          echo "WEBCHECK_TEST_PG_BIN=/tmp/pgbin" >> "$GITHUB_ENV"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"

@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 def _tool(name, major):
     """The client tool of the server's major version (a newer pg_dump writes settings, such as
     transaction_timeout in 17+, that an older server's restore rejects: docs/OPERATIONS.md)."""
+    configured = os.environ.get("WEBCHECK_TEST_PG_BIN")          # CI: wrappers around the postgres image
+    if configured:
+        return str(Path(configured) / name)
     matching = Path(f"/usr/lib/postgresql/{major}/bin/{name}")
     return str(matching) if matching.exists() else shutil.which(name)
 
@@ -88,6 +91,14 @@ def _drop(url, name):
     eng = _admin(url)
     try:
         with eng.connect() as c:
+            # closed connections' server processes exit asynchronously, and a non-superuser may not
+            # terminate another role's: wait for them instead of relying on FORCE
+            import time
+            end = time.time() + 10
+            while time.time() < end and c.scalar(text(
+                    "select count(*) from pg_stat_activity where datname = :d and usename <> current_user"),
+                    {"d": name}):
+                time.sleep(0.1)
             c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     finally:
         eng.dispose()
@@ -139,6 +150,15 @@ def test_dump_restore_verify_drill(db, tmp_path, populated, tools):
         restored = src.set(database=target).render_as_string(hide_password=False)
 
         before = _verify(db.url, populated["app"], populated["worker"])
+        # straight after pg_restore: database-level privileges are not in a plain dump, so PUBLIC has
+        # TEMP again (P1-R01); verify-db must say so, and runbook step 4 (migrate) fixes it
+        fresh = _verify(restored, populated["app"], populated["worker"])
+        assert fresh.returncode == 1 and "FAIL  application role" in fresh.stdout and "temporary" in fresh.stdout
+        step4 = subprocess.run([sys.executable, "-m", "webcheck", "migrate"], cwd=ROOT, timeout=120,
+                               env=dict(os.environ, WEBCHECK_DATABASE_URL=restored,
+                                        WEBCHECK_APP_DB_ROLE=populated["app"], WEBCHECK_WORKER_DB_ROLE=populated["worker"]),
+                               capture_output=True, text=True)
+        assert step4.returncode == 0, step4.stderr
         after = _verify(restored, populated["app"], populated["worker"])
         assert after.returncode == 0, after.stdout + after.stderr
         assert "FAIL" not in after.stdout

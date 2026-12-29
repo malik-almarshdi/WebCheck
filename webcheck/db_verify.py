@@ -21,7 +21,13 @@ TRIGGERS = {
     "project_membership_events": ("project_membership_events_no_update_delete",
                                   "project_membership_events_no_truncate"),
 }
+PINNED_FUNCTIONS = ("audit_events_append_only", "audit_events_server_fields", "project_membership_events_append_only",
+                    "project_membership_record", "webcheck_uid", "webcheck_is_system", "webcheck_is_platform_admin",
+                    "webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
+                    "webcheck_project_claimable")
+SAFE_PATH = "search_path=pg_catalog, public, pg_temp"
 DEFINER_FUNCTIONS = ("webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
+                     "webcheck_project_claimable",
                      "project_membership_record")
 COUNTED = ("users", "projects", "project_members", "websites", "scans", "findings", "audit_events",
            "project_membership_events", "internal_targets")
@@ -72,6 +78,13 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
     checks.append(Check("SECURITY DEFINER functions present", not missing,
                         "missing: " + ", ".join(missing) if missing else f"{len(definers)} functions"))
 
+    configs = dict(conn.execute(text("SELECT proname, proconfig FROM pg_proc WHERE proname = ANY(:f)"),
+                                {"f": list(PINNED_FUNCTIONS)}).all())
+    unpinned = [f for f in PINNED_FUNCTIONS if SAFE_PATH not in (configs.get(f) or [])]
+    checks.append(Check("every trigger and definer function pins its search_path (temporary schema last)",
+                        not unpinned, "not pinned: " + ", ".join(unpinned) if unpinned
+                        else f"{len(PINNED_FUNCTIONS)} functions"))
+
     system = [r for (r,) in conn.execute(text("SELECT rolname FROM webcheck_system_roles"))]
     existing = {r for (r,) in conn.execute(text("SELECT rolname FROM pg_roles"))}
     gone = [r for r in system if r not in existing]
@@ -89,8 +102,8 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
         if r is None:
             checks.append(Check(f"application role {app_role} exists", False, "create it, then grant-app-role"))
         else:
-            owner = conn.scalar(text("SELECT pg_has_role(:r, relowner, 'USAGE') FROM pg_class "
-                                     "WHERE oid = 'audit_events'::regclass"), {"r": app_role})
+            owner = conn.scalar(text("SELECT pg_has_role(:r, relowner, 'MEMBER') FROM pg_class "
+                                     "WHERE oid = 'audit_events'::regclass"), {"r": app_role})   # MEMBER: also NOINHERIT
             problems = [p for p, v in (("superuser", r[0]), ("BYPASSRLS", r[1]), ("owner of the tables", owner),
                                        ("registered as a system role", app_role in system)) if v]
             checks.append(Check(f"application role {app_role} is subject to row-level security", not problems,
@@ -102,6 +115,15 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
                                    "NOT has_table_privilege(:r, 'audit_events', 'TRIGGER')"), {"r": app_role})
             checks.append(Check(f"application role {app_role} may only add and read audit events", bool(ins),
                                 "" if ins else "re-run: python -m webcheck grant-app-role " + app_role))
+            writable = [f"{t} {p}" for t in ("project_membership_events", "webcheck_system_roles")
+                        for p in ("INSERT", "UPDATE", "DELETE", "TRUNCATE")
+                        if conn.scalar(text("SELECT has_table_privilege(:r, :t, :p)"), {"r": app_role, "t": t, "p": p})]
+            checks.append(Check(f"application role {app_role} cannot change membership history or system roles",
+                                not writable, ", ".join(writable)))
+            temp = conn.scalar(text("SELECT has_database_privilege(:r, current_database(), 'TEMPORARY')"),
+                               {"r": app_role})
+            checks.append(Check(f"application role {app_role} cannot create temporary tables", not temp,
+                                "re-run: python -m webcheck grant-app-role " + app_role if temp else ""))
 
     counts = {t: conn.scalar(text(f"SELECT count(*) FROM {t}")) for t in COUNTED}
     return checks, counts

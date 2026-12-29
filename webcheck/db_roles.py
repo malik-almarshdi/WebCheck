@@ -36,7 +36,15 @@ def grant_statements(role: str) -> list[str]:
         # definer functions the row-level-security policies call must be executable
         f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON project_membership_events, webcheck_system_roles FROM {q}",
         f"GRANT EXECUTE ON FUNCTION webcheck_member_projects(), webcheck_project_is_empty(uuid), "
-        f"webcheck_scan_counts(text, uuid) TO {q}",
+        f"webcheck_scan_counts(text, uuid), webcheck_project_claimable(uuid) TO {q}",
+        # P1-R01: no temporary tables for the app and worker roles (a temporary table can shadow the
+        # tables a function reads; the functions also pin their search_path, migration 0017). TEMP is a
+        # PUBLIC default, so it is revoked from PUBLIC and kept for the owner running this.
+        "DO $$ BEGIN "
+        "EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database()); "
+        f"EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM {q}', current_database()); "
+        "EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO CURRENT_USER', current_database()); "
+        "END $$",
     ]
 
 

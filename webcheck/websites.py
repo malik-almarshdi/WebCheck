@@ -147,6 +147,10 @@ class WebsiteService:
                 raise WebsiteError("No project given.")
             return self.projects.ensure_personal(s, user_id)
         pid = _uuid(project_id)
+        # Review P1-R05: the project row first, then the member row: the order project rename takes. Taking
+        # the member lock first made a three-way deadlock with rename and add-member.
+        if pid and s.scalar(select(Project.id).where(Project.id == pid).with_for_update(key_share=True)) is None:
+            raise LookupError("project not found")
         role = s.scalar(select(ProjectMember.role).where(ProjectMember.project_id == pid,
                                                          ProjectMember.user_id == user_id)
                         .with_for_update(read=True)) if pid else None          # locked: R-02

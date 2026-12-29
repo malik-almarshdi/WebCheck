@@ -305,13 +305,13 @@ All of these are recorded in the audit trail. Security model, browser isolation 
 | `project_membership_events` | Append-only history of membership changes (the two-person approval rule reads it) |
 | `webcheck_system_roles` | Database roles row-level security treats as system roles (the scan workers) |
 
-The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0016`. Each can be downgraded; a downgrade that would lose data refuses before changing anything, and a test checks that the models and migrations match. Row-level security on every project table (migration `0015`) makes PostgreSQL enforce project isolation too ([docs/SECURITY.md](docs/SECURITY.md)).
+The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0018`. Each can be downgraded; a downgrade that would lose data refuses before changing anything, and a test checks that the models and migrations match. Row-level security on every project table (migration `0015`) makes PostgreSQL enforce project isolation too ([docs/SECURITY.md](docs/SECURITY.md)).
 
 ### Reliability
 
 - **Saved before shown as finished.** A finished scan is saved before it's shown as finished, so a scan that reads "completed" is already stored. A database error when a scan starts refuses the start with HTTP 503 and leaves nothing behind. An error while saving, scoring or alerting is logged and never breaks the scan itself.
 - **Durable queue.** A started scan is a `queued` row in PostgreSQL, so restarting the web app or a worker loses nothing. Workers claim scans with `FOR UPDATE SKIP LOCKED` (manual before scheduled), so no scan runs twice.
-- **Crashes and restarts.** The worker running a scan keeps a heartbeat and a lease on it. A scan whose heartbeat stops for 5 minutes goes back to the queue, and fails after 3 attempts. A worker that stalled and wakes up after that stops its scan and never overwrites the recovered result. SIGTERM stops a worker cleanly.
+- **Crashes and restarts.** The worker running a scan keeps a heartbeat and a lease on it. A scan whose heartbeat stops for 5 minutes goes back to the queue, and fails after 3 attempts. A worker that stalled and wakes up after that stops its scan and never overwrites the recovered result. SIGTERM stops a worker cleanly: it stops claiming and gives running scans up to 60 s; unfinished ones are requeued once stale.
 - **Cancel** reaches a scan on any worker within about a second; a queued scan is cancelled at once.
 - **No deadlock between deleting a website and saving its scan** (both lock the website first).
 - **Timeouts.** Database sessions use `lock_timeout = 10s` and `statement_timeout = 60s`, so a lock conflict or a runaway query raises an error instead of hanging.
@@ -322,7 +322,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 797 tests, all passing
+### Automated tests: 808 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -334,13 +334,13 @@ Version 2.0.0a3 was tested on each Python version in its own virtual environment
 
 | Python | Result |
 |---|---|
-| 3.10 | 788 passed, 2 skipped |
-| 3.11 | 788 passed, 2 skipped |
-| 3.12 | 788 passed, 2 skipped |
-| 3.13 | 797 passed (browser tests included) |
-| 3.14 | 788 passed, 2 skipped |
+| 3.10 | 799 passed, 2 skipped |
+| 3.11 | 799 passed, 2 skipped |
+| 3.12 | 799 passed, 2 skipped |
+| 3.13 | 808 passed (browser tests included) |
+| 3.14 | 799 passed, 2 skipped |
 
-The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **797 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
+The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **808 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
 
 P0 regression tests (each reproduces a confirmed issue or pins a new control):
 `test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),
@@ -349,7 +349,7 @@ P0 regression tests (each reproduces a confirmed issue or pins a new control):
 development bypass, concurrent migrations).
 
 P1 tests: `test_queue_p1.py` (durable queue across processes and real worker processes: SIGTERM, SIGKILL recovery, caps, cancel, N-09 deadlock),
-`test_rls_p1.py` (row-level security as the real roles, with the application's project filters removed), `test_issue3_p1.py` (the issue #3 findings),
+`test_rls_p1.py` (row-level security as the real roles, with the application's project filters removed), `test_issue3_p1.py` (the issue #3 findings), `test_review_p1.py` (the independent review of P1),
 `test_restore_drill.py` (dump, restore, `verify-db`), `test_locks.py` (production and test locks agree).
 
 ### Browser tests: 9/9 passed

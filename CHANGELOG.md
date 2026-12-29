@@ -2,7 +2,7 @@
 
 ## 2.0.0a3 – Saha QA Platform, P1 platform foundations (unreleased, branch `feature/p1-platform-foundations`)
 
-Durable scan queue with separate workers, PostgreSQL row-level security, and the remaining Low and Informational findings from the P0 review ([issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3)). Migrations `0014`–`0016`. Still no browser automation; no internal target may be approved or connected.
+Durable scan queue with separate workers, PostgreSQL row-level security, and the remaining Low and Informational findings from the P0 review ([issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3)). Migrations `0014`–`0018`. Still no browser automation; no internal target may be approved or connected.
 
 ### Upgrading
 - Run `python -m webcheck migrate` with the owner role. `0014` refuses to run its downgrade while scans are queued or running.
@@ -25,6 +25,13 @@ Durable scan queue with separate workers, PostgreSQL row-level security, and the
 - **R-08** removed members no longer see the project's alerts. **R-09** the JSON API refuses form-type bodies (415). **R-10** internal-target host names are validated (LDH, IDN as punycode) and only web ports accepted. **R-14** target listing is admin-only. **N-08** Azure WireServer `168.63.129.16` is never allowed.
 - **R-13** runtime-only production lock, separate test lock, CI records the postgres image digest.
 - **N-05** a refused downgrade changes nothing and lists every reason.
+
+### Fixed after the independent review of P1
+- **P1-R01** functions pin `search_path` (temporary schema last, `0017`) and the app role may not create temporary tables, so a temporary table can no longer shadow what triggers and definer functions use.
+- **P1-R02/R03** embedded workers recover and schedule as the worker role; embedded workers that cannot see the queue are refused in production and reported by `/healthz`.
+- **P1-R05** website create takes the project lock first (no deadlock with rename and add-member).
+- **P1-R06** only a project's creator may join it while it has no members (`projects.created_by`, `0018`).
+- **P1-R04/R07/R08** a deadlock test that can fail, a stricter `verify-db`, corrected docs.
 
 ### Operations
 - `docs/OPERATIONS.md`: backups (`pg_dump`, point-in-time recovery), restore procedure, what restoring an older copy brings back, routine procedures.

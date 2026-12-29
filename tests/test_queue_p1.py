@@ -304,6 +304,12 @@ def test_deleting_a_website_while_its_scan_is_saved_does_not_deadlock(apps, db, 
         real_after(session, scan_id)
         saved.set()
     monkeypatch.setattr(store, "after_finish", slow_after)
+    def deadlocks():                                          # PostgreSQL's own count for this database
+        time.sleep(1.5)                                       # statistics are flushed within about a second
+        with db.engine.connect() as conn:
+            conn.execute(text("select pg_stat_clear_snapshot()"))
+            return conn.scalar(text("select deadlocks from pg_stat_database where datname = current_database()"))
+    before = deadlocks()
     deletes = []
     for i in range(3):
         wid = c.post("/api/websites", json={"url": site + f"/d{i}"}).get_json()["website"]["id"]
@@ -315,7 +321,12 @@ def test_deleting_a_website_while_its_scan_is_saved_does_not_deadlock(apps, db, 
         deletes.append(c.delete(f"/api/websites/{wid}").status_code)
         assert saved.wait(20)
     assert deletes == [200, 200, 200]
-    assert not [r for r in caplog.records if "deadlock" in r.getMessage().lower()]
+    # Review P1-R04: the losing side may be the alerts, logged as notify_failed with the error attached,
+    # so look at the event, the exception and the database's counter, not only the message.
+    lost = [r for r in caplog.records if getattr(r, "event", "") == "notify_failed"
+            or "deadlock" in (r.getMessage() + str(r.exc_info or "") + (r.exc_text or "")).lower()]
+    assert not lost, [r.getMessage() for r in lost]
+    assert deadlocks() == before
 
 
 # ---- health -------------------------------------------------------------------------------------

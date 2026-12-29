@@ -160,16 +160,38 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             from webcheck.store import ScanStore as _Store
             worker_store = _Store(_Db(settings.worker_database_url))
             worker_store.notifier = None              # set below, with the worker's database
-        jobs.pool = WorkerPool(worker_store.db, worker_store, jobs, settings.embedded_workers)
+        # Review P1-R02: the pool's recovery (requeue_stale) and the scheduler's enqueues are system work
+        # too, so they go through a queue on the worker's connection, not the web role's. It shares the
+        # web queue's wake event, so a scan started on a page is claimed at once.
+        worker_queue = jobs
+        if worker_store is not store:
+            worker_queue = ScanQueue(worker_store.db, worker_store, audit=AuditLog(worker_store.db),
+                                     max_active=settings.max_active_scans, secret=settings.secret_key)
+            worker_queue.wake = jobs.wake
+        jobs.pool = WorkerPool(worker_store.db, worker_store, worker_queue, settings.embedded_workers)
+        worker_queue.pool = jobs.pool
         app.extensions["webcheck_workers"] = jobs.pool
         app.extensions["webcheck_worker_store"] = worker_store
+        app.extensions["webcheck_worker_queue"] = worker_queue
         if worker_store is not store:
             worker_store.notifier = NotificationService(worker_store.db)
+        # Review P1-R03: embedded workers on a role that row-level security restricts see no queue at all.
+        jobs.pool.blind = False
+        if settings.embedded_workers and worker_store.db.rls_risk() is None:
+            from webcheck.worker import worker_role_problem
+            problem = worker_role_problem(worker_store.db)
+            if problem:
+                msg = (f"Embedded scan workers cannot work the queue: {problem} Set WEBCHECK_WORKER_DATABASE_URL "
+                       "to the worker role, or WEBCHECK_EMBEDDED_WORKERS=0 and run python -m webcheck worker.")
+                if settings.is_production:
+                    raise DatabaseError(msg)
+                log.warning(msg, extra={"event": "embedded_workers_blind"})
+                jobs.pool.blind = True
     app.extensions["webcheck_jobs"] = jobs
     if store is not None:
         maintenance = Maintenance(store, jobs, queue_mode=True)
         from webcheck.scheduler import Scheduler
-        scheduler = Scheduler(worker_store.db, jobs)      # system work: as the worker role when configured
+        scheduler = Scheduler(worker_store.db, app.extensions["webcheck_worker_queue"])   # as the worker role
         if settings.embedded_workers:                     # otherwise the worker service schedules
             maintenance.add_task("scheduler", scheduler.tick)
         from webcheck.ratelimit import purge_old
@@ -350,7 +372,11 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             try:
                 body["workers"] = live_workers(store.db)
                 body["queued"] = jobs.pending_count()
-                if body["queued"] and not body["workers"]:
+                pool = getattr(jobs, "pool", None)
+                if pool is not None and getattr(pool, "blind", False):      # review P1-R03
+                    body["warning"] = ("This process's embedded scan workers cannot see the queue (their database "
+                                       "role is not a worker role).")
+                elif body["queued"] and not body["workers"]:
                     body["warning"] = "Scans are queued but no scan worker is running."
             except Exception:
                 body["workers"] = None
