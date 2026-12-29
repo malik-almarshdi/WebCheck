@@ -135,10 +135,11 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
     # at another function all switch the protections off while keeping the name).
     # Final re-check: also no WHEN condition, no UPDATE OF column list, no arguments, and the function in
     # public (where its body is fingerprinted above); catalog fields, the same on every PostgreSQL version.
-    found = {(t, n): (f, int(ty), e, fns == "public" and not has_when and not cols and nargs == 0)
-             for t, n, f, ty, e, fns, has_when, cols, nargs in conn.execute(text(
+    found = {(t, n): (f, int(ty), e, fns == "public" and not has_when and not cols and nargs == 0 and plain)
+             for t, n, f, ty, e, fns, has_when, cols, nargs, plain in conn.execute(text(
         "SELECT c.relname, g.tgname, p.proname, g.tgtype, g.tgenabled, p.pronamespace::regnamespace::text, "
-        "g.tgqual IS NOT NULL, cardinality(g.tgattr::int2[]) > 0, g.tgnargs FROM pg_trigger g "
+        "g.tgqual IS NOT NULL, cardinality(g.tgattr::int2[]) > 0, g.tgnargs, "
+        "g.tgconstraint = 0 AND NOT g.tgdeferrable FROM pg_trigger g "
         "JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_proc p ON p.oid = g.tgfoid "
         "WHERE NOT g.tgisinternal AND c.relnamespace = 'public'::regnamespace")).all()}
     bad = []
@@ -153,6 +154,28 @@ def verify(conn, *, app_role: str | None = None, worker_role: str | None = None)
     bad += [f"{t}.{n} unexpected" for t, n in sorted(set(found) - set(TRIGGER_DEFS))]
     checks.append(Check("append-only and server-field triggers exactly as created, and enabled", not bad,
                         "; ".join(bad) if bad else f"{len(TRIGGER_DEFS)} triggers"))
+
+    # Final review: other ways to bypass triggers and policies while all of the above still match.
+    rules = [f"{t}.{r}" for t, r in conn.execute(text(
+        "SELECT c.relname, r.rulename FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class "
+        "WHERE c.relnamespace = 'public'::regnamespace AND r.rulename <> '_RETURN' ORDER BY 1, 2"))]
+    checks.append(Check("no rewrite rules on WebCheck tables", not rules,
+                        "rules (they can silently drop or redirect writes): " + ", ".join(rules) if rules else ""))
+    children = [f"{c} inherits {p}" for c, p in conn.execute(text(
+        "SELECT i.inhrelid::regclass::text, i.inhparent::regclass::text FROM pg_inherits i "
+        "JOIN pg_class p ON p.oid = i.inhparent WHERE p.relnamespace = 'public'::regnamespace ORDER BY 1"))]
+    checks.append(Check("no tables inherit from WebCheck tables", not children,
+                        "child tables (their rows show in the parent without its triggers): " + ", ".join(children)
+                        if children else ""))
+    foreign = [n for (n,) in conn.execute(text(
+        "SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') "
+        "AND c.relowner <> (SELECT relowner FROM pg_class WHERE oid = 'audit_events'::regclass) "
+        "UNION ALL SELECT p.proname || '()' FROM pg_proc p WHERE p.proname = ANY(:f) "
+        "AND p.pronamespace = 'public'::regnamespace "
+        "AND p.proowner <> (SELECT relowner FROM pg_class WHERE oid = 'audit_events'::regclass) ORDER BY 1"),
+        {"f": list(FUNCTION_SHA256)})]
+    checks.append(Check("every WebCheck table and protected function belongs to the owner role", not foreign,
+                        "owned by another role: " + ", ".join(foreign) if foreign else ""))
 
     definers = {n for (n,) in conn.execute(text(
         "SELECT proname FROM pg_proc WHERE prosecdef AND proname = ANY(:f)"), {"f": list(DEFINER_FUNCTIONS)})}

@@ -534,6 +534,14 @@ def test_a_member_of_a_system_role_is_not_a_safe_web_role(db, worker_role_url):
      "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; DROP TRIGGER audit_events_server_fields ON audit_events; "
      "CREATE TRIGGER audit_events_server_fields BEFORE INSERT ON audit_events FOR EACH ROW "
      "EXECUTE FUNCTION zz_evil.audit_events_server_fields()", "triggers exactly"),
+    # final review: rules, inheritance, deferred constraint triggers
+    ("CREATE RULE zz_drop AS ON INSERT TO audit_events DO INSTEAD NOTHING", "rewrite rules"),
+    ("CREATE RULE zz_drop AS ON INSERT TO project_membership_events DO INSTEAD NOTHING", "rewrite rules"),
+    ("CREATE RULE zz_noop AS ON UPDATE TO audit_events DO INSTEAD NOTHING", "rewrite rules"),
+    ("CREATE TABLE zz_audit_child () INHERITS (audit_events)", "inherit"),
+    ("DROP TRIGGER project_members_history ON project_members; CREATE CONSTRAINT TRIGGER project_members_history "
+     "AFTER INSERT OR UPDATE OR DELETE ON project_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+     "EXECUTE FUNCTION project_membership_record()", "triggers exactly"),
 ])
 def test_verify_db_detects_tampering(db, tamper, expected):
     from webcheck.db_verify import verify
