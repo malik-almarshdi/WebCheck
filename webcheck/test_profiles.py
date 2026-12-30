@@ -118,4 +118,5 @@ def scan_options_for(site: Website):
     if not profile:
         return ScanOptions()
     profile.pop("project_id", None)                          # always the website's own project
-    return ScanOptions.from_dict({**profile, "project_id": str(site.project_id)}, extended=True)
+    profile.pop("site_url", None)
+    return ScanOptions.from_dict({**profile, "project_id": str(site.project_id), "site_url": site.url}, extended=True)

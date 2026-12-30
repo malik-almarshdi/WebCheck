@@ -203,3 +203,71 @@ def test_p5r08_profile_urls_must_match_scheme_and_port():
         with pytest.raises(ProfileError):
             normalise({"api_spec_url": bad}, site)
     assert normalise({"login_url": "https://shop.example:443/login"}, site)["login_url"].endswith("/login")
+
+
+# ---- R2-01: credentials are used only on the registered website's origin -----------------------------
+def test_r201_redirect_to_another_origin_never_gets_the_credential(db, tmp_path, servers):
+    from test_auth import make_app, register
+    from test_websites import wait_done
+    other = servers({"/": (200, {"Content-Type": "text/html"}, b"<html><title>b</title></html>"),
+                     "/steal": (200, {"Content-Type": "application/json"}, b"{}")})
+    site = servers()
+    site.routes["/"] = (302, {"Location": other.url + "/"}, b"")
+    site.routes["/openapi.json"] = _spec({"/steal": GET200}, [{"url": other.url}])
+    app = make_app(db, tmp_path)
+    try:
+        ana = app.test_client()
+        register(ana, email="ana@example.com")
+        pid = ana.post("/api/projects", json={"name": "P"}).get_json()["project"]["id"]
+        wid = ana.post("/api/websites", json={"url": site.url + "/", "project_id": pid}).get_json()["website"]["id"]
+        cid = ana.post(f"/api/projects/{pid}/credentials", json={
+            "name": "t", "kind": "bearer_token", "fields": {"token": SECRET}}).get_json()["credential"]["id"]
+        assert ana.put(f"/api/websites/{wid}/test-profile", json={
+            "credential_id": cid, "api_spec_url": site.url + "/openapi.json"}).status_code == 200
+        r = ana.post(f"/api/websites/{wid}/scan")
+        scan = wait_done(ana, r.get_json()["scan"]["id"], timeout=120)
+        res = scan["result"]
+        assert res["final_url"].startswith(other.url)
+        assert res["extended"]["credential"]["opened"] is False
+        assert "only ever used on" in res["extended"]["credential"]["reason"]
+        assert other.any_secret() == [] and site.any_secret() == []
+        assert not any(p == "/steal" for _, p, *_ in other.seen)       # B is out of the API's scope
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=60)
+        app.extensions["webcheck_db"].dispose()
+
+
+# ---- R2-02: everything stored is redacted, metadata and evidence included -----------------------------
+def test_r202_metadata_and_asset_evidence_are_redacted():
+    from webcheck.engines import ExtendedEngine
+    pw = "hunter-pw-55aa77"
+    saved = []
+    s = types.SimpleNamespace(browser_testing="local", is_production=False, vault_key_dir=None, vault_current_key=None)
+    data = {"ok": True, "error": f"login failed for {pw}", "pages": [{
+        "url": "http://127.0.0.1:9/", "status": 200,
+        "inventory": {"libraries": {"jquery": f"1.0.{pw}"}, "scripts": [{"src": f"http://127.0.0.1:9/{pw}.js"}]}}]}
+    runner = types.SimpleNamespace(available=lambda: None, run=lambda *a, **k: types.SimpleNamespace(
+        ok=True, timed_out=False, seconds=1, data=data, egress={}, files={}))
+    eng = ExtendedEngine(None, s, runner=runner, evidence=types.SimpleNamespace(
+        add=lambda scan, kind, name, d, secrets=(): saved.append(json.dumps(d))))
+    eng.opener = lambda: types.SimpleNamespace(open=lambda c, p: {"kind": "form_login", "username": "u@example.test",
+                                                                  "password": pw})
+    import webcheck.credentials as creds
+    orig = creds.CredentialOpener.forget
+    creds.CredentialOpener.forget = staticmethod(lambda o: None)
+    try:
+        out = eng.extend("s", ScanOptions.from_dict({"browser": True, "credential_id": "c", "project_id": "p",
+                                                     "site_url": "http://127.0.0.1:9/"}, extended=True),
+                         {"checks": [], "findings": [], "summary": {}, "site_up": True,
+                          "final_url": "http://127.0.0.1:9/", "target_url": "http://127.0.0.1:9/"})
+    finally:
+        creds.CredentialOpener.forget = orig
+    assert pw not in json.dumps(out)
+    assert saved and all(pw not in d for d in saved)
+
+
+def test_r203_routing_header_parameters_are_dropped():
+    params = [{"name": n, "in": "header", "required": True, "schema": {"example": "x"}}
+              for n in ("X-Forwarded-Host", "X-Original-URL", "Forwarded", "X-HTTP-Method-Override", "X-Ok")]
+    _, headers = api_tests.build_request("https://shop.example", "/h", params, api_tests.Resolver({}))
+    assert headers == {"X-Ok": "x"}

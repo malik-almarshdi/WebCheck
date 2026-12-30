@@ -171,6 +171,7 @@ def build_request(base: str, path: str, params: list[dict], resolve, override: d
         elif where == "query" and (p.get("required") or p.get("name") in override):
             query.append(f"{quote(p['name'])}={quote(str(value))}")
         elif where == "header" and p.get("required") and str(p.get("name", "")).lower() not in FORBIDDEN_HEADERS \
+                and not str(p.get("name", "")).lower().startswith("x-forwarded-") \
                 and str(p.get("name", "")).isascii() and str(p.get("name", "")).replace("-", "").isalnum():
             headers[p["name"]] = str(value)
     url = base + url_path + (("?" + "&".join(query)) if query else "")
@@ -205,7 +206,10 @@ def origin_of(url: str) -> tuple[str, str, int]:
 
 
 FORBIDDEN_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te",
-                     "trailer", "proxy-authorization", "proxy-connection", "authorization", "cookie", "expect"}
+                     "trailer", "proxy-authorization", "proxy-connection", "authorization", "cookie", "expect",
+                     # routing hints that can steer a reverse proxy to another backend (review R2-03)
+                     "forwarded", "x-original-url", "x-rewrite-url", "x-host", "x-real-ip", "x-http-method-override",
+                     "x-http-method", "x-method-override"}
 
 
 def safe_path(path) -> bool:

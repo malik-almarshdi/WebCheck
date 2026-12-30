@@ -482,6 +482,9 @@ Independent review of Phases 5–9 (all confirmed findings fixed, each with a re
 | P5R-06 | Low | Credential values echoed by a page could appear in the stored result | The whole result is redacted with the credential values before it is saved |
 | P5R-07 | Low | Anonymous users could turn on probes against any site | Fixed with P5R-01 |
 | P5R-08 | Info | Profile URLs were compared by host only | Same origin required (scheme, host, port), no user names |
+| R2-01 | Medium (re-review) | The authorised origin was taken from where the home page redirected to, so a site redirecting to another origin got the credential scoped to that origin | The authorised origin is the registered website's (read from the website row by the worker). If the scan ends up on another origin, the credential is not opened and the report says why; browser pages and API calls stay on the registered origin |
+| R2-02 | Low (re-review) | Scan metadata and the asset evidence were stored before or without redaction | The whole final result (keys too) and every evidence item are redacted with the credential values |
+| R2-03 | Info (re-review) | Routing header parameters (`X-Forwarded-*`, `X-Original-URL`, `Forwarded`, method overrides) were passed through | Dropped |
 
 Remaining risks (Phases 5–9):
 

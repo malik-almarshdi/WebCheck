@@ -47,6 +47,7 @@ class ScanOptions:
     restricted_paths: tuple = ()     # paths this credential must NOT reach (access control)
     allow_unsafe_api: bool = False   # POST/PUT/PATCH/DELETE allowed (admin-authorised, audited)
     security_probes: bool = False    # extended HTTP security checks + safe probes (test profiles turn it on)
+    site_url: str | None = None      # the registered website: the only origin credentials are used on
 
     @classmethod
     def from_dict(cls, data: dict | None, *, extended: bool = False) -> "ScanOptions":
@@ -64,7 +65,7 @@ class ScanOptions:
         values["check_external_images"] = data.get("check_external_images") is True
         if not extended:
             return cls(**values)
-        for key in ("project_id", "credential_id", "login_url", "api_spec_url"):
+        for key in ("project_id", "credential_id", "login_url", "api_spec_url", "site_url"):
             v = data.get(key)
             values[key] = v if isinstance(v, str) and 0 < len(v) <= 2048 else None
         for key in ("browser", "allow_unsafe_api"):
