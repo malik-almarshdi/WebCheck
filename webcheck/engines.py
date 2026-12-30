@@ -172,7 +172,7 @@ class ExtendedEngine:
         pages = [p["url"] for p in result.get("pages", []) if isinstance(p, dict) and p.get("url")
                  and origin_of(p["url"]) == origin_of(origin)][:options.max_pages]      # R2-01
         start = [origin + "/"] + [u for u in pages if u.rstrip("/") != origin]       # signed in, start at home
-        job = {"pages": start, "crawl": True, "responsive": True,
+        job = {"pages": start, "crawl": True, "responsive": True, "probe_inputs": bool(options.security_probes),
                "max_pages": min(40, max(options.max_pages, 30)), "page_timeout_ms": 15000,
                "total_seconds": 150, "screenshots": True, "html": True, "secrets": [],
                "target_origin": origin, "login_url": options.login_url,
@@ -185,7 +185,7 @@ class ExtendedEngine:
                            "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None}
         resp = bc.responsive(data)
         checks += [bc.navigation(data), bc.console(data), bc.network(data), *bc.forms(data),
-                   *([resp] if resp else []),
+                   *([resp] if resp else []), *bc.input_probes(data),
                    *bc.authentication(data, origin + "/", opened and opened.get("kind")),
                    *bc.access_control(data, origin + "/", options.login_url)]
         self._save_browser_evidence(scan_id, data, rr, secrets)

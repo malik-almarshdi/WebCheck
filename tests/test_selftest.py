@@ -164,7 +164,9 @@ def test_st05_webcheck_pages_declare_their_canonical_url(db, tmp_path):
     app = make_app(db, tmp_path)
     try:
         html = app.test_client().get("/login?next=/overview").get_data(as_text=True)
-        assert '<link rel="canonical" href="http://localhost/login">' in html
+        assert '<link rel="canonical" href="/login">' in html       # relative: no Host header in it (SR-10)
+        evil = app.test_client().get("/login", headers={"Host": "evil.example"}).get_data(as_text=True)
+        assert "evil.example" not in evil
     finally:
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
         app.extensions["webcheck_db"].dispose()
@@ -184,6 +186,24 @@ def test_st06_project_page_fits_a_phone(db, tmp_path):
         for table_id in ("credentialsTable",):
             i = html.index(f'id="{table_id}"')
             assert html.rfind('<div class="table-responsive">', 0, i) > html.rfind("</div>", 0, i), table_id
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()
+
+
+def test_sr05_every_json_get_route_is_in_the_api_document(db, tmp_path):
+    """Review SR-05: the document must not drift from the routes (each GET /api route described or excluded)."""
+    from test_auth import make_app
+    from webcheck.openapi import NOT_DESCRIBED
+    app = make_app(db, tmp_path)
+    try:
+        doc = app.test_client().get("/api/openapi.json").get_json()
+        routes = {r.rule.replace("<", "{").replace(">", "}") for r in app.url_map.iter_rules()
+                  if "GET" in r.methods and r.rule.startswith("/api/")}
+        missing = routes - set(doc["paths"]) - set(NOT_DESCRIBED)
+        stale = set(doc["paths"]) - routes - {"/healthz"}
+        assert not missing and not stale, (missing, stale)
+        assert doc["components"]["securitySchemes"]["session"]["name"] == app.config["SESSION_COOKIE_NAME"]
     finally:
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
         app.extensions["webcheck_db"].dispose()

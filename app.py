@@ -373,7 +373,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         if settings.secure_cookies:
             # served over HTTPS (production default): tell browsers to never use plain HTTP
             resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        if request.path.startswith("/api/"):
+        if request.path.startswith("/api/") or (g.get("user") is not None and not request.path.startswith("/static/")):
+            # signed-in pages hold project data: never kept by browsers or shared caches (review SR-12)
             resp.headers.setdefault("Cache-Control", "no-store")
         rid = g.get("request_id")
         if rid:
@@ -408,7 +409,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         from webcheck.openapi import document
         if store is None:
             abort(404)                          # without the platform there is no such API
-        return jsonify(document("/", anonymous_scans=not settings.require_login))
+        return jsonify(document("/", anonymous_scans=not settings.require_login,
+                                cookie_name=app.config["SESSION_COOKIE_NAME"]))
 
     @app.get("/healthz")
     def health():

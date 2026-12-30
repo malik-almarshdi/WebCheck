@@ -325,3 +325,72 @@ def test_sign_in_name_is_blacked_out_not_withheld(demo, monkeypatch):
         assert img.getpixel((20, 230)) == (255, 255, 255)               # the rest of the page is not
     finally:
         s.shutdown()
+
+
+def test_sr06_signed_in_crawl_caps_kinds_inspects_sign_in_and_probes_inputs():
+    """Review SR-06/SR-03: through the real child: the crawl visits at most two pages of one kind, the sign-in
+    page's form is recorded, and signed-in GET parameters are probed (reflection and database errors)."""
+    import html as _html
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlsplit
+    hits = []
+
+    class H(BaseHTTPRequestHandler):
+        def _send(h, body, status=200, headers=()):
+            data = body.encode()
+            h.send_response(status)
+            h.send_header("Content-Type", "text/html")
+            for k, v in headers:
+                h.send_header(k, v)
+            h.send_header("Content-Length", str(len(data)))
+            h.end_headers()
+            h.wfile.write(data)
+
+        def do_GET(h):
+            u = urlsplit(h.path)
+            hits.append(u.path)
+            q = parse_qs(u.query).get("q", [""])[0]
+            if u.path == "/login":
+                return h._send("<form method=post action=/login><input name=email aria-label=e>"
+                               "<input name=password type=password aria-label=p><button type=submit>Go</button></form>")
+            if u.path == "/":
+                links = "".join(f"<a href='/item/{n}'>{n}</a>" for n in range(10))
+                return h._send(f"<html><body>{links}<a href='/find?q=x'>find</a><a href='/safe?q=x'>safe</a>"
+                               "<a href='/files/a/download'>file</a></body></html>")
+            if u.path == "/find":
+                err = "<pre>sqlite3.OperationalError: unrecognized token</pre>" if "'" in q else ""
+                return h._send(f"<html><body>Results for {q}{err}</body></html>")                  # planted
+            if u.path == "/safe":
+                return h._send(f"<html><body>Results for {_html.escape(q)}</body></html>")          # encoded
+            return h._send("<html><body>item</body></html>")
+
+        def do_POST(h):
+            h.rfile.read(int(h.headers.get("Content-Length", 0)))
+            h.send_response(302)
+            h.send_header("Location", "/")
+            h.send_header("Set-Cookie", "sid=1; HttpOnly")
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+
+        def log_message(h, *a):
+            pass
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        origin = f"http://127.0.0.1:{s.server_port}"
+        policy = EgressPolicy(scope=("127.0.0.1",), dev_loopback={"127.0.0.1": {s.server_port}}, production=False)
+        rr = BrowserRunner().run({"pages": [origin + "/"], "target_origin": origin, "crawl": True,
+                                  "probe_inputs": True, "max_pages": 30, "screenshots": False,
+                                  "login_url": origin + "/login"},
+                                 policy, secret_input={"kind": "form_login", "username": "qa@example.test",
+                                                       "password": "pw-123456789", "login_url": origin + "/login"})
+        assert rr.ok, rr.stderr
+        visited = [p["url"] for p in rr.data["pages"]]
+        assert sum("/item/" in u for u in visited) == 2, visited                # two of ten pages of one kind
+        assert not any("download" in u for u in visited)
+        assert rr.data["login"]["inventory"]["forms"], rr.data["login"]
+        probes = {(urlsplit(p["url"]).path, p["kind"]): p.get("hit") for p in rr.data["input_probes"]}
+        assert probes[("/find", "reflection")] and probes[("/find", "sql")]
+        assert probes[("/safe", "reflection")] is False and probes[("/safe", "sql")] is False
+    finally:
+        s.shutdown()

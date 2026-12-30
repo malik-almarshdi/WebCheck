@@ -17,9 +17,13 @@ SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
 def _matches(f: dict, rule) -> bool:
-    check, issue, url = rule
+    """rule: [check_id or "*", issue-type substring, URL substring, optional evidence substring]."""
+    check, issue, url = rule[:3]
+    proof = rule[3] if len(rule) > 3 else ""
+    where = (f.get("url") or "") + " " + " ".join(str(loc.get("page", "")) for loc in f.get("locations") or [])
+    text = f"{f.get('evidence') or ''} {f.get('description') or ''}"
     return ((check == "*" or f.get("check_id") == check) and issue.lower() in (f.get("issue_type") or "").lower()
-            and url in (f.get("url") or "") + " " + " ".join(str(loc.get("page", "")) for loc in f.get("locations") or []))
+            and url in where and proof.lower() in text.lower())
 
 
 def score(vuln: dict, fixed: dict, truth: dict) -> dict:
@@ -42,6 +46,9 @@ def score(vuln: dict, fixed: dict, truth: dict) -> dict:
     explained = lambda f: any(_matches(f, r) for r in env_rules)      # noqa: E731
     fps = [{"check_id": f["check_id"], "issue_type": f["issue_type"], "severity": f["severity"], "url": f["url"],
             "description": f.get("description", "")[:200]} for f in ff if not explained(f)]
+    rules = [r for d in truth["defects"] for r in d["expect"]] + env_rules
+    unexpected = [{"check_id": f["check_id"], "issue_type": f["issue_type"], "severity": f["severity"],
+                   "url": f["url"]} for f in vf if not any(_matches(f, r) for r in rules)]
     in_scope = [r for r in rows if r["in_scope"]]
     tp = sum(r["detected"] for r in in_scope)
     return {
@@ -53,9 +60,19 @@ def score(vuln: dict, fixed: dict, truth: dict) -> dict:
         "severity_within_one": sum(1 for r in in_scope if r["severity_delta"] is not None
                                    and abs(r["severity_delta"]) <= 1),
         "false_positives_on_fixed_twin": len(fps), "false_positive_findings": fps,
+        "unexpected_findings_on_vulnerable": unexpected,
         "findings_vulnerable": len(vf), "findings_fixed": len(ff),
         "defects": rows,
     }
+
+
+def _merge(paths: str) -> dict:
+    """Comma-separated result files of one target (e.g. its site scan and its API scan) as one result."""
+    out = {"findings": []}
+    for p in paths.split(","):
+        with open(p, encoding="utf-8") as f:
+            out["findings"] += json.load(f).get("findings", [])
+    return out
 
 
 def main(argv=None) -> int:
@@ -66,10 +83,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     with open(os.path.join(os.path.dirname(__file__), "ground_truth.json"), encoding="utf-8") as f:
         truth = json.load(f)
-    with open(a.vulnerable, encoding="utf-8") as f:
-        vuln = json.load(f)
-    with open(a.fixed, encoding="utf-8") as f:
-        fixed = json.load(f)
+    vuln, fixed = _merge(a.vulnerable), _merge(a.fixed)
     out = score(vuln, fixed, truth)
     text = json.dumps(out, indent=2)
     if a.out:

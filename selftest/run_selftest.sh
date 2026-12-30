@@ -28,6 +28,7 @@ for key in ("WEBCHECK_DATABASE_URL", "WEBCHECK_APP_DATABASE_URL", "WEBCHECK_WORK
 PYCHECK
 RUN="$(mktemp -d)"; mkdir -p "$OUT"
 export WEBCHECK_DEMO_PASSWORD="demo-$($PY -c 'import secrets; print(secrets.token_hex(6))')"
+export WEBCHECK_DEMO_API_TOKEN="demo-api-$($PY -c 'import secrets; print(secrets.token_hex(8))')"
 export WEBCHECK_SECRET_KEY="$($PY -c 'import secrets; print(secrets.token_hex(32))')"
 export WEBCHECK_DEV_ALLOW_HOSTS=127.0.0.1 WEBCHECK_EMBEDDED_WORKERS=0 WEBCHECK_VAULT_KEY_DIR="$RUN/vault"
 export WEBCHECK_BROWSER_TESTING=local WEBCHECK_ORG_NAME="WebCheck self-test (synthetic data)"
@@ -40,11 +41,22 @@ chmod 755 "$RUN" "$RUN/vault"; chmod 644 "$RUN"/vault/*.pub
 pids=(); cleanup() { kill "${pids[@]}" 2>/dev/null || true; rm -rf "$RUN"; }; trap cleanup EXIT
 $PY demo/demo_app.py --port 8801 >"$RUN/vuln.log" 2>&1 & pids+=($!)
 WEBCHECK_DEMO_FIXES=all $PY demo/demo_app.py --port 8802 >"$RUN/fixed.log" 2>&1 & pids+=($!)
+if [ -f selftest/blind/blind_app.py ]; then      # the independent (blind) benchmark, if present
+  export BLIND_PASSWORD="blind-$($PY -c 'import secrets; print(secrets.token_hex(6))')"
+  export BLIND_API_TOKEN="blind-api-$($PY -c 'import secrets; print(secrets.token_hex(8))')"
+  export WEBCHECK_BLIND_URL=http://127.0.0.1:8803
+  export WEBCHECK_BLIND_USER="$($PY -c "import json; print(json.load(open('selftest/blind/ground_truth.json'))['credentials']['email'])")"
+  $PY selftest/blind/blind_app.py --port 8803 >"$RUN/blind.log" 2>&1 & pids+=($!)
+fi
 WEBCHECK_DATABASE_URL="$WEBCHECK_APP_DATABASE_URL" $PY app.py >"$OUT/web-$ROUND.log" 2>&1 & pids+=($!)
 WEBCHECK_DATABASE_URL="$WEBCHECK_WORKER_DATABASE_URL" $PY -m webcheck worker --threads 2 >"$OUT/worker-$ROUND.log" 2>&1 & pids+=($!)
 for _ in $(seq 1 30); do curl -sf --noproxy '*' http://127.0.0.1:5000/healthz >/dev/null && break; sleep 1; done
 $PY selftest/run_selftest.py --out "$OUT" --round "$ROUND"
-$PY selftest/score.py "$OUT/round$ROUND/results/shop_vulnerable.json" "$OUT/round$ROUND/results/shop_fixed.json" \
+R="$OUT/round$ROUND/results"
+$PY selftest/score.py "$R/shop_vulnerable.json,$R/shop_api_vulnerable.json" "$R/shop_fixed.json,$R/shop_api_fixed.json" \
     --out "$OUT/round$ROUND/benchmark-score.json" >/dev/null
+if [ -f "$R/blind_app.json" ]; then
+  $PY selftest/score_blind.py "$R/blind_app.json,$R/blind_api_app.json" --out "$OUT/round$ROUND/blind-score.json" >/dev/null
+fi
 echo "Results in $OUT/round$ROUND (benchmark score: benchmark-score.json)."
 if [ -n "${KEEP_RUNNING:-}" ]; then echo "Still running; Ctrl+C stops."; wait; fi

@@ -256,6 +256,8 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
                             continue
                         kinds[kind] = kinds.get(kind, 0) + 1
                         queue.append(link.split("#", 1)[0])
+            if job.get("probe_inputs") and job.get("target_origin") and time.monotonic() < deadline:
+                result["input_probes"] = _probe_inputs(context, result["pages"], job, deadline)
             if job.get("restricted_paths") and job.get("target_origin"):
                 result["restricted"] = [_restricted(context, job, p) for p in job["restricted_paths"][:20]]
             result["cookies"] = [{"name": c["name"][:80], "domain": c["domain"][:200], "path": c["path"][:200],
@@ -278,7 +280,7 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
     return 0
 
 
-SKIP_LINK = re.compile(r"(log-?out|sign-?out|delete|remove|destroy|revoke|deactivate|unsubscribe|reset)", re.I)
+SKIP_LINK = re.compile(r"(log-?out|sign-?out|delete|remove|destroy|revoke|deactivate|unsubscribe|reset|download)", re.I)
 SKIP_EXT = re.compile(r"\.(pdf|zip|gz|tar|png|jpe?g|gif|svg|webp|ico|css|js|json|xml|txt|csv|xlsx?|docx?)(\?|$)", re.I)
 
 
@@ -341,6 +343,9 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
         if job.get("screenshots", True):
             rec.update(_screenshot(page, i, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - recorded per page
+        if "Download is starting" in str(exc):                 # a file link, not a page: downloads are refused
+            rec["download"] = True
+            return rec
         rec["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:300] if str(exc) else ''}"
     finally:
         page.close()
@@ -442,6 +447,68 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     except Exception as exc:                                   # noqa: BLE001 - reported
         out["ok"] = False
         out["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
+    finally:
+        page.close()
+    return out
+
+
+DB_ERRORS = re.compile(r"(SQL syntax.*MySQL|Warning.*mysql_|PostgreSQL.*ERROR|ERROR:\s+syntax error at or near|"
+                       r"unterminated quoted string|SQLite3?::|sqlite3\.OperationalError|ORA-\d{5}|"
+                       r"Microsoft OLE DB Provider for SQL Server|Unclosed quotation mark|SQLSTATE\[)", re.I)
+
+
+def _probe_targets(pages: list, origin: str) -> list[tuple[str, str]]:
+    """(url, parameter) pairs from the signed-in pages: their own query parameters and their GET forms' fields."""
+    from urllib.parse import parse_qsl, urlsplit
+    out, kinds = [], set()
+    for p in pages:
+        url = p.get("final_url") or p.get("url") or ""
+        if _origin(url) != origin.lower():
+            continue
+        for name, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)[:3]:
+            key = (_pattern(url), name)
+            if key not in kinds:
+                kinds.add(key)
+                out.append((url, name))
+        for form in ((p.get("inventory") or {}).get("forms") or [])[:5]:
+            if form.get("method") != "get" or _origin(form.get("action") or url) != origin.lower():
+                continue
+            for i in (form.get("inputs") or [])[:3]:
+                if i.get("name") and i.get("type") in ("text", "search", "email", "url", "number", "textarea", ""):
+                    key = (_pattern(form.get("action") or url), i["name"])
+                    if key not in kinds:
+                        kinds.add(key)
+                        out.append((form.get("action") or url, i["name"]))
+    return [(u, n) for u, n in out if not SKIP_LINK.search(u)][:12]
+
+
+def _probe_inputs(context, pages: list, job: dict, deadline: float) -> list[dict]:
+    """Harmless markers in signed-in pages' GET parameters (review SR-03): HTML metacharacters that must come back
+    encoded, and one quote that must not produce a database error. Only GET navigations, like the crawl."""
+    import secrets as _s
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    out = []
+    page = context.new_page()
+    try:
+        for url, name in _probe_targets(pages, job["target_origin"]):
+            if time.monotonic() > deadline:
+                break
+            p = urlsplit(url)
+            params = dict(parse_qsl(p.query, keep_blank_values=True))
+            tok = "wc" + _s.token_hex(4)
+            for kind, value in (("reflection", f'{tok}"><{tok}>'), ("sql", (params.get(name) or "1") + "'")):
+                probe = urlunsplit((p.scheme, p.netloc, p.path or "/", urlencode({**params, name: value}), ""))
+                rec = {"url": url, "param": name, "kind": kind}
+                try:
+                    page.goto(probe, wait_until="load")
+                    if kind == "reflection":
+                        rec["hit"] = bool(page.evaluate("(t) => !!document.querySelector(t)", tok))
+                    else:
+                        m = DB_ERRORS.search(page.content()[:200_000])
+                        rec["hit"], rec["evidence"] = bool(m), (m.group(0)[:120] if m else None)
+                except Exception as exc:                       # noqa: BLE001 - recorded
+                    rec["error"] = exc.__class__.__name__
+                out.append(rec)
     finally:
         page.close()
     return out

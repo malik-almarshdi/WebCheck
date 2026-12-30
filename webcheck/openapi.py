@@ -70,6 +70,7 @@ _P = {
     "scan_id": {"name": "scan_id", "in": "path", "required": True, "schema": {"type": "string",
                                                                               "pattern": "^[0-9a-f]{32}$"}},
     "limit": {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 1}},
+    "evidence_id": {"name": "evidence_id", "in": "path", "required": True, "schema": {"type": "integer"}},
 }
 _DENIED = {"401": {"description": "Not signed in", "content": {"application/json": {"schema": _ref("Error")}}},
            "404": {"description": "Not found or not visible to this account",
@@ -89,7 +90,12 @@ def _get(summary, schema, params=(), forbidden=False, tag="api"):
 ANONYMOUS_SCAN_PATHS = ("/api/scans", "/api/scan/{scan_id}", "/api/scan/{scan_id}/evidence")
 
 
-def document(server_url: str = "/", anonymous_scans: bool = False) -> dict:
+# GET routes deliberately not described (not JSON): the route-coverage test keeps this list honest
+NOT_DESCRIBED = {"/api/openapi.json": "this document", "/api/scan/{scan_id}/report.pdf": "a PDF file",
+                 "/api/evidence/{evidence_id}/download": "a file download (sandboxed attachment)"}
+
+
+def document(server_url: str = "/", anonymous_scans: bool = False, cookie_name: str = "session") -> dict:
     """``anonymous_scans``: this instance lets visitors who are not signed in run quick scans
     (WEBCHECK_REQUIRE_LOGIN=0); then the scan endpoints answer them too, with their own scans only."""
     paths = {
@@ -121,6 +127,13 @@ def document(server_url: str = "/", anonymous_scans: bool = False) -> dict:
         "/api/scans": _get("Recent scans", _ok(scans=_arr("ScanSummary"))),
         "/api/scan/{scan_id}": _get("One scan with its result", _ok(scan=_ref("ScanSummary")), ["scan_id"]),
         "/api/scan/{scan_id}/evidence": _get("Evidence of a scan", _ok(evidence=_arr("Evidence")), ["scan_id"]),
+        "/api/evidence/{evidence_id}": _get("One evidence item (metadata)", _ok(evidence=_ref("Evidence")),
+                                            ["evidence_id"]),
+        "/api/websites/{website_id}/scans/{scan_id}/changes": _get(
+            "Changes compared with the previous scan", _ok(changes=_obj(
+                ["scan_id", "counts"], scan_id=S, previous_scan_id=NS, counts=OBJ, new={"type": "array", "items": OBJ},
+                resolved={"type": "array", "items": OBJ}, recurring={"type": "array", "items": OBJ})),
+            ["website_id", "scan_id"]),
         "/api/notifications": _get("Notifications", _obj(["ok", "unread", "notifications"], ok=B, unread=INT,
                                                          notifications={"type": "array", "items": OBJ})),
         "/api/dashboard": _get("Dashboard summary", _obj(["ok", "summary", "websites"], ok=B, summary=OBJ,
@@ -151,7 +164,7 @@ def document(server_url: str = "/", anonymous_scans: bool = False) -> dict:
                                 "session except /healthz. Data-changing operations are not listed."},
         "servers": [{"url": server_url}],
         "components": {"schemas": SCHEMAS, "securitySchemes": {
-            "session": {"type": "apiKey", "in": "cookie", "name": "session"}}},
+            "session": {"type": "apiKey", "in": "cookie", "name": cookie_name}}},
         "security": [{"session": []}],
         "paths": paths,
     }

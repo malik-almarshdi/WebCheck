@@ -218,6 +218,36 @@ def safe_path(path) -> bool:
         and all(c.isprintable() and not c.isspace() for c in path)
 
 
+def _shape(v, depth=0):
+    """A JSON value's structure, ignoring values that change between requests (ids, times): keys and types."""
+    if depth > 6:
+        return "…"
+    if isinstance(v, dict):
+        return {k: _shape(x, depth + 1) for k, x in sorted(v.items())}
+    if isinstance(v, list):
+        return ["non-empty", _shape(v[0], depth + 1)] if v else ["empty"]
+    return type(v).__name__
+
+
+def _same_data(anon: bytes | None, authed: bytes | None) -> bool:
+    """Review SR-07: the anonymous answer exposes the protected data if it has the same non-empty content, or (for
+    JSON) the same structure with the same non-empty collections; a timestamp or request id must not hide it."""
+    a, b = (anon or b"").strip(), (authed or b"").strip()
+    if not b.strip(b"[]{} \n"):
+        return False
+    if a == b:
+        return True
+    try:
+        ja, jb = json.loads(a), json.loads(b)
+    except ValueError:
+        return False
+
+    def has_data(v):
+        return bool(v) if isinstance(v, list) else any(has_data(x) for x in v.values()) if isinstance(v, dict) \
+            else v not in (None, "", 0, False)
+    return _shape(ja) == _shape(jb) and has_data(ja)
+
+
 def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | None = None,
                   allow_unsafe: bool = False, stop=None, anon_client=None,
                   examples: dict | None = None) -> tuple[list[CheckResult], dict]:
@@ -343,7 +373,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         if secured and not optional and method in SAFE and res.status_code < 400:
             anon, _ = call(method, url, extra)
             if anon.error is None and anon.status_code is not None and anon.status_code < 400:
-                same = (anon.body or b"") == (res.body or b"") and bool((res.body or b"").strip(b"[]{} \n"))
+                same = _same_data(anon.body, res.body)
                 if same:
                     auth.append(Finding(
                         "api_auth", "Protected operation answers without credentials", "API", HIGH, url,

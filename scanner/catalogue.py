@@ -39,6 +39,8 @@ CATALOGUE = {
     "xss_indicators": ("Reflected input (XSS indicators)", "Security", PARTIAL, "A03 Injection", "V5.3"),
     "sqli_indicators": ("Database error disclosure (SQL injection indicators)", "Security", PARTIAL,
                         "A03 Injection", "V5.3"),
+    "xss_signed_in": ("Reflected input on signed-in pages", "Security", PARTIAL, "A03 Injection", "V5.3"),
+    "sqli_signed_in": ("Database errors on signed-in pages", "Security", PARTIAL, "A03 Injection", "V5.3"),
     # browser (Phase 5)
     "browser_console": ("Browser console errors", "Functional", AUTOMATED, "", ""),
     "browser_network": ("Failed and broken page resources", "Functional", AUTOMATED, "", ""),

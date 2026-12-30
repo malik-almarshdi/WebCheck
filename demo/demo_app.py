@@ -35,6 +35,8 @@ FIXES = {d: ("all" in _fixed or d in _fixed) for d in DEFECTS}
 
 DEMO_USER = "demo@example.test"
 DEMO_PASSWORD = os.environ.get("WEBCHECK_DEMO_PASSWORD") or "demo-" + secrets.token_hex(6)
+API_TOKEN = os.environ.get("WEBCHECK_DEMO_API_TOKEN") or "demo-api-" + secrets.token_hex(8)
+CSRF_TOKENS: set[str] = set()        # issued tokens (fixed version: every POST form must return one)
 SESSIONS: dict[str, dict] = {}
 ITEMS = [{"id": 1, "name": "Sample widget", "price": 9.5}, {"id": 2, "name": "Sample gadget", "price": 12.0}]
 ORDERS = {1: {"order": 1, "owner": DEMO_USER, "total": 21.5},
@@ -74,8 +76,16 @@ def current_user():
 
 
 def csrf_field() -> str:
-    return f'<input type="hidden" name="csrf_token" value="{secrets.token_urlsafe(16)}">' \
-        if FIXES["csrf_missing"] else ""
+    if not FIXES["csrf_missing"]:
+        return ""
+    tok = secrets.token_urlsafe(16)
+    CSRF_TOKENS.add(tok)
+    return f'<input type="hidden" name="csrf_token" value="{tok}">'
+
+
+def csrf_ok() -> bool:
+    """Fixed version only: the token must be one the shop issued (review SR-02: a token never checked is no fix)."""
+    return not FIXES["csrf_missing"] or request.form.get("csrf_token") in CSRF_TOKENS
 
 
 @app.after_request
@@ -124,7 +134,8 @@ def product_png():
 @app.get("/")
 def home():
     return page("Demo Shop", '<p>Welcome to the demonstration shop.</p><img src="/static/logo.png" alt="Logo">'
-                '<p><a href="/products">Browse products</a></p>', current_user())
+                '<p><a href="/products">Browse products</a> · <a href="/go?next=/products">Continue shopping</a></p>',
+                current_user())
 
 
 @app.get("/products")
@@ -179,6 +190,8 @@ def contact():
 
 @app.post("/contact")
 def contact_post():
+    if not csrf_ok():
+        abort(403)
     return page("Thanks", "<p>Message received (not stored).</p>", current_user())
 
 
@@ -200,6 +213,8 @@ def login_page():
 
 @app.post("/login")
 def login():
+    if not csrf_ok():
+        abort(403)
     if request.form.get("email") == DEMO_USER and request.form.get("password") == DEMO_PASSWORD:
         sid = secrets.token_hex(16)
         SESSIONS[sid] = {"email": DEMO_USER, "admin": False}
@@ -267,7 +282,8 @@ OPENAPI = {
 
 
 def _bearer_ok() -> bool:
-    return request.headers.get("Authorization", "").startswith("Bearer ")
+    """The exact token (review SR-02: the fixed version accepted any "Bearer …")."""
+    return secrets.compare_digest(request.headers.get("Authorization", ""), f"Bearer {API_TOKEN}")
 
 
 @app.get("/api/openapi.json")

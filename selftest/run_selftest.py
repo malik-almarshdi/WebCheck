@@ -116,7 +116,7 @@ def script_checks(c, outsider, pid, qpid, qsite):
     # role escalation
     me = c["tester"]
     code, _ = me.api("PATCH", f"/api/projects/{pid}/members/{c['ids']['tester']}", json={"role": "owner"})
-    rec("Authorization", "Tester cannot promote themselves", code in (403, 400), f"HTTP {code}")
+    rec("Authorization", "Tester cannot promote themselves", code == 403, f"HTTP {code}")
     code, _ = c["viewer"].api("PUT", f"/api/websites/{c['ids']['site_viewer']}/test-profile", json={"browser": True})
     rec("Authorization", "Viewer cannot change a test profile", code == 403, f"HTTP {code}")
     code, _ = c["tester"].api("POST", f"/api/projects/{pid}/credentials",
@@ -130,6 +130,10 @@ def script_checks(c, outsider, pid, qpid, qsite):
         code, _ = c["owner"].api("GET", path)
         rec("Tenant isolation", f"Owner of another project gets 404 for {path.split('/')[2]}…", code == 404,
             f"{path}: HTTP {code}")
+    for path in (f"/api/projects/{qpid}", f"/api/websites/{qsite}", f"/projects/{qpid}"):
+        code = c["admin"].s.get(WC + path, timeout=30, allow_redirects=False).status_code
+        rec("Tenant isolation", f"A project admin (not a platform administrator) gets 404 for {path}", code == 404,
+            f"HTTP {code}")
     code, _ = outsider.api("GET", f"/api/projects/{pid}")
     rec("Tenant isolation", "Outsider cannot see the self-test project", code == 404, f"HTTP {code}")
     code, _ = outsider.api("PATCH", f"/api/websites/{c['ids']['site_viewer']}", json={"name": "pwned"})
@@ -162,13 +166,16 @@ def script_checks(c, outsider, pid, qpid, qsite):
         "; ".join(leaks) or "6 endpoints checked")
     # sign-out ends the session at once (server-side sessions)
     t = Client(c["viewer"].email).login()
-    before = t.s.get(WC + "/api/projects").status_code
+    cookie = t.cookie_before
+
+    def replay():
+        r = requests.get(WC + "/api/projects", cookies={"session": cookie}, timeout=30, allow_redirects=False)
+        return r.status_code
+    before = replay()                                   # the very cookie, replayed on its own, works now …
     t.s.post(WC + "/logout", data={"csrf_token": t.csrf("/overview")}, timeout=30)
-    replay = requests.get(WC + "/api/projects", cookies={"session": t.cookie_before}, timeout=30) \
-        if getattr(t, "cookie_before", None) else None
-    rec("Session", "Signed-in API works before sign-out", before == 200, f"HTTP {before}")
-    rec("Session", "The old session cookie is refused after sign-out",
-        replay is not None and replay.status_code in (401, 302), f"HTTP {replay.status_code if replay else '—'}")
+    after = replay()                                    # … and not after sign-out
+    rec("Session", "A replayed session cookie works before sign-out", before == 200, f"HTTP {before}")
+    rec("Session", "The same cookie is refused after sign-out", after in (401, 302), f"HTTP {after}")
     return out
 
 
@@ -237,30 +244,50 @@ def main(argv=None) -> int:
             "browser": True, "security_probes": True, "credential_id": cid, "login_url": WC + "/login",
             "restricted_paths": restricted[r][:20]})
     c["ids"]["site_viewer"] = sites["ui_viewer"]
+    api_creds = {}
     for r in ("tester", "viewer"):
         api_client = Client(c[r].email).login()           # a session of its own for the API engine
         cookie = api_client.s.cookies.get("session") or api_client.s.cookies.get("__Host-session")
-        cid = cred(f"WebCheck {r} API session", "cookie", {"name": "session", "value": cookie})
+        api_creds[r] = cred(f"WebCheck {r} API session", "cookie", {"name": "session", "value": cookie})
         sites[f"api_{r}"] = site(f"WebCheck API as {r}", f"{WC}/api/openapi.json?as={r}", {
-            "security_probes": False, "credential_id": cid, "api_spec_url": WC + "/api/openapi.json",
-            "api_examples": {"project_id": pid, "website_id": sites["ui_viewer"], "scan_id": qscan,
-                             "limit": "5"}})
-    for label, base in (("vulnerable", VULN), ("fixed", FIXED)):
-        cid = cred(f"Shop {label} login", "form_login", {"username": "demo@example.test", "password": demo_pw,
-                                                          "login_url": base + "/login",
-                                                          "success_selector": "#welcome"})
-        sites[f"shop_{label}"] = site(f"Benchmark shop ({label})", base + "/", {
-            "browser": True, "security_probes": True, "credential_id": cid, "login_url": base + "/login",
-            "restricted_paths": ["/admin"], "api_spec_url": base + "/api/openapi.json"})
+            "security_probes": False, "credential_id": api_creds[r], "api_spec_url": WC + "/api/openapi.json"})
 
-    print("3. scans (WebCheck scanning WebCheck and the benchmark)", flush=True)
-    started = {k: owner.api("POST", f"/api/websites/{w}/scan", 202)[1]["scan"]["id"] for k, w in sites.items()}
+    def first_evidence_id():
+        _, ev = owner.api("GET", f"/api/scan/{results['shop_vulnerable']['scan_id']}/evidence", 200)
+        return ev["evidence"][0]["id"] if ev.get("evidence") else 1
+    targets = [("shop", "vulnerable", VULN), ("shop", "fixed", FIXED)]
+    if os.environ.get("WEBCHECK_BLIND_URL"):
+        targets.append(("blind", "app", os.environ["WEBCHECK_BLIND_URL"]))
+    bench = {}
+    for kind, label, base in targets:
+        if kind == "shop":
+            user, pw_, token = "demo@example.test", demo_pw, os.environ["WEBCHECK_DEMO_API_TOKEN"]
+        else:
+            user, pw_, token = (os.environ["WEBCHECK_BLIND_USER"], os.environ["BLIND_PASSWORD"],
+                                os.environ["BLIND_API_TOKEN"])
+        cid = cred(f"{kind} {label} login", "form_login", {"username": user, "password": pw_,
+                                                            "login_url": base + "/login"})
+        bench[f"{kind}_{label}"] = site(f"Benchmark {kind} ({label})", base + "/", {
+            "browser": True, "security_probes": True, "credential_id": cid, "login_url": base + "/login",
+            "restricted_paths": ["/admin"] if kind == "shop" else
+            [p for p in os.environ.get("WEBCHECK_BLIND_RESTRICTED", "").split(",") if p]})
+        tid = cred(f"{kind} {label} API token", "bearer_token", {"token": token})
+        bench[f"{kind}_api_{label}"] = site(f"Benchmark {kind} API ({label})", base + "/api/openapi.json", {
+            "security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json"})
+
     results = {}
-    for k, sid in started.items():
+
+    def run_scans(group, label):
+        print(f"3{label}. scans: {', '.join(group)}", flush=True)
+        started = {k: owner.api("POST", f"/api/websites/{w}/scan", 202)[1]["scan"]["id"] for k, w in group.items()}
+        for k, sid in started.items():
+            collect(k, sid, group[k])
+
+    def collect(k, sid, wid):
         scan = wait(owner, sid, k)
         _, full = owner.api("GET", f"/api/scan/{sid}")
         res = full["scan"].get("result") or {}
-        results[k] = {"scan_id": sid, "status": scan["status"], "website_id": sites[k]}
+        results[k] = {"scan_id": sid, "status": scan["status"], "website_id": wid}
         with open(os.path.join(out, "results", f"{k}.json"), "w", encoding="utf-8") as f:
             json.dump(res, f, indent=1)
         _, ev = owner.api("GET", f"/api/scan/{sid}/evidence")
@@ -271,6 +298,18 @@ def main(argv=None) -> int:
             with open(os.path.join(out, "reports", f"{k}.{name}"), "wb") as f:
                 f.write(r.content)
             results[k][f"report_{name}"] = r.status_code
+
+    # benchmark first, so WebCheck's own pages have scan results, reports and evidence to show when it crawls itself
+    run_scans(bench, "a")
+    ui = {k: v for k, v in sites.items() if k.startswith("ui_")}
+    run_scans(ui, "b")
+    for r in ("tester", "viewer"):                      # real ids of this project's scan with evidence (SR-05)
+        owner.api("PUT", f"/api/websites/{sites[f'api_{r}']}/test-profile", 200, json={
+            "security_probes": False, "credential_id": api_creds[r], "api_spec_url": WC + "/api/openapi.json",
+            "api_examples": {"project_id": pid, "website_id": bench["shop_vulnerable"],
+                             "scan_id": results["shop_vulnerable"]["scan_id"], "limit": "5",
+                             "evidence_id": str(first_evidence_id())}})
+    run_scans({k: v for k, v in sites.items() if k.startswith("api_")}, "c")
     print("4. script checks", flush=True)
     checks = script_checks(c, outsider, pid, qpid, qsite)
     summary = {"round": a.round, "project_id": pid, "other_tenant": {"project": qpid, "website": qsite,

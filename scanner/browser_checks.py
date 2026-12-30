@@ -189,23 +189,36 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
     rows = [r for r in (data.get("restricted") or []) if isinstance(r, dict)]
     if not rows:
         return []
-    f = []
+    f, inconclusive = [], []
     for r in rows:
         path = _s(r.get("path"), 300)
         status, final = r.get("status"), _s(r.get("final_url"), 500)
         if r.get("error") or not isinstance(status, int):
+            inconclusive.append(path)                      # review SR-04: never silently counted as denied
             continue
+        # denied = an error status, or sent somewhere else (typically the sign-in page). A password field on the
+        # page itself is not a denial: a settings page can contain one (review SR-04)
         redirected_away = urlsplit(final).path.rstrip("/") != urlsplit(target.rstrip("/") + path).path.rstrip("/")
-        denied = status in (401, 403, 404) or r.get("password_field") or redirected_away or \
-            (login_url and final.startswith(login_url))
-        if not denied and status < 400:
+        denied = status in (401, 403, 404) or redirected_away
+        if not denied and 400 <= status:
+            inconclusive.append(path)
+        elif not denied:
             f.append(Finding("access_control", "Restricted page reachable with this role", "Security", HIGH,
                              target.rstrip("/") + path,
                              f"{path} is listed as off-limits for this credential but answered {status} with content.",
                              "Enforce the role check on the server for this page.",
                              evidence=f"HTTP {status}; text starts: {_s(r.get('text'), 120)!r}"))
-    return [CheckResult("access_control", "Role-specific access", "Security", status_from_findings(f),
-                        f"{len(rows)} restricted path(s) tried with this credential", f)]
+    if inconclusive:
+        f.append(Finding("access_control", "Restricted pages could not be checked", "Security", INFO, target,
+                         f"{len(inconclusive)} restricted path(s) gave an error or an unexpected answer, so access "
+                         "could not be decided: " + ", ".join(inconclusive[:5]),
+                         "Check these paths manually.", evidence=", ".join(inconclusive[:10])))
+    status = status_from_findings(f)
+    if inconclusive and status == "passed":
+        status = "warning"
+    return [CheckResult("access_control", "Role-specific access", "Security", status,
+                        f"{len(rows) - len(inconclusive)} of {len(rows)} restricted path(s) decided with this credential",
+                        f)]
 
 
 def responsive(data: dict) -> CheckResult | None:
@@ -220,3 +233,28 @@ def responsive(data: dict) -> CheckResult | None:
          for p in pages if p["mobile_overflow"] > 2]
     return CheckResult("responsive_layout", "Responsive layout (phone width)", "Functional", status_from_findings(f),
                        f"{len(pages)} page(s) checked at 390 px", f)
+
+
+def input_probes(data: dict) -> list[CheckResult]:
+    """Markers sent into signed-in pages' GET parameters by the browser (the HTTP probes cover public pages)."""
+    rows = [r for r in (data.get("input_probes") or []) if isinstance(r, dict)]
+    if not rows:
+        return []
+    xss = [Finding("xss_signed_in", "Input reflected without HTML encoding (signed-in page)", "Security", HIGH,
+                   _s(r.get("url"), 500), f"The parameter '{_s(r.get('param'), 60)}' was reflected into a signed-in "
+                   "page as markup (a harmless marker element appeared in the page). Script injection is likely; "
+                   "confirm manually.", "Encode output for its context and validate input.",
+                   evidence=f"parameter {_s(r.get('param'), 60)}", locations=[{"page": _s(r.get("url"), 500),
+                                                                             "where": f"query parameter {_s(r.get('param'), 60)}"}])
+           for r in rows if r.get("kind") == "reflection" and r.get("hit")]
+    sql = [Finding("sqli_signed_in", "Database error after a quote (signed-in page)", "Security", HIGH,
+                   _s(r.get("url"), 500), f"Adding a quote to '{_s(r.get('param'), 60)}' produced a database error on "
+                   "a signed-in page, a common sign of SQL injection. Confirm manually.",
+                   "Use parameterised queries and never show database errors.", evidence=_s(r.get("evidence"), 120))
+           for r in rows if r.get("kind") == "sql" and r.get("hit")]
+    n_x = sum(1 for r in rows if r.get("kind") == "reflection" and not r.get("error"))
+    n_s = sum(1 for r in rows if r.get("kind") == "sql" and not r.get("error"))
+    return [CheckResult("xss_signed_in", "Reflected input on signed-in pages", "Security", status_from_findings(xss),
+                        f"{n_x} parameter(s) probed in the browser", xss),
+            CheckResult("sqli_signed_in", "Database errors on signed-in pages", "Security", status_from_findings(sql),
+                        f"{n_s} parameter(s) probed in the browser", sql)]
