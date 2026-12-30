@@ -271,3 +271,24 @@ def test_r203_routing_header_parameters_are_dropped():
               for n in ("X-Forwarded-Host", "X-Original-URL", "Forwarded", "X-HTTP-Method-Override", "X-Ok")]
     _, headers = api_tests.build_request("https://shop.example", "/h", params, api_tests.Resolver({}))
     assert headers == {"X-Ok": "x"}
+
+
+def test_r301_changing_the_website_origin_clears_profile_urls(db, tmp_path, servers):
+    from test_auth import make_app, register
+    a, b = servers(), servers()
+    app = make_app(db, tmp_path)
+    try:
+        ana = app.test_client()
+        register(ana, email="ana@example.com")
+        pid = ana.post("/api/projects", json={"name": "P"}).get_json()["project"]["id"]
+        wid = ana.post("/api/websites", json={"url": a.url + "/", "project_id": pid}).get_json()["website"]["id"]
+        ana.put(f"/api/websites/{wid}/test-profile", json={"api_spec_url": a.url + "/o.json", "browser": True,
+                                                           "login_url": a.url + "/login"})
+        ana.patch(f"/api/websites/{wid}", json={"url": a.url + "/other-path"})          # same origin: kept
+        assert ana.get(f"/api/websites/{wid}/test-profile").get_json()["profile"]["api_spec_url"]
+        assert ana.patch(f"/api/websites/{wid}", json={"url": b.url + "/"}).status_code == 200
+        profile = ana.get(f"/api/websites/{wid}/test-profile").get_json()["profile"]
+        assert "api_spec_url" not in profile and "login_url" not in profile and profile["browser"] is True
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=60)
+        app.extensions["webcheck_db"].dispose()

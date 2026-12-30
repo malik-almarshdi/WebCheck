@@ -191,6 +191,15 @@ class WebsiteService:
                 row = self._lock_site(s, user_id, site.id, "website.update")
                 changes = {k: v for k, v in (("name", new_name), ("url", new_url))
                            if getattr(row, k) != v}
+                if row.test_profile and row.url != new_url:
+                    # review R3-01: URLs in the test profile belonged to the old address; a new origin needs
+                    # them set again (an old API document must not drive credentialed calls to the new one)
+                    from scanner.api_tests import origin_of
+                    if origin_of(row.url) != origin_of(new_url):
+                        kept = {k: v for k, v in row.test_profile.items() if k not in ("api_spec_url", "login_url")}
+                        if kept != row.test_profile:
+                            changes["test_profile"] = "sign-in and API document URLs cleared (new origin)"
+                            row.test_profile = kept
                 row.name, row.url, row.normalized_url = new_name, new_url, normalise_url(new_url)
                 row.updated_at = datetime.now(timezone.utc)
                 if changes:
