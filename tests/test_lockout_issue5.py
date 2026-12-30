@@ -527,10 +527,12 @@ def test_real_and_unknown_failures_run_the_same_statements(app, db):
     engine = app.extensions["webcheck_db"].engine
 
     def statements(email):
-        seen = []
+        import threading
+        seen, me = [], threading.get_ident()
 
         def record(conn, cursor, statement, *a):
-            seen.append(statement.split()[0].upper())
+            if threading.get_ident() == me:             # not the app's background worker threads
+                seen.append(" ".join(statement.split()[:4]).upper())
         event.listen(engine, "before_cursor_execute", record)
         try:
             with pytest.raises(auth_mod.AuthError):
