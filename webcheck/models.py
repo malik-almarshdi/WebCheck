@@ -412,3 +412,12 @@ class ProjectMembershipEvent(Base):
         CheckConstraint(_in("event", MEMBERSHIP_EVENTS), name="ck_project_membership_events_event"),
         Index("ix_project_membership_events_project_user", "project_id", "user_id"),
     )
+
+
+# Configure every mapper now, at import, before any thread starts. SQLAlchemy configures mappers lazily,
+# on first use, under a module-wide lock: if a background thread (maintenance, embedded workers) was
+# configuring them when the process forked (gunicorn --preload), the child inherited that lock held and
+# hung on its first query (found while verifying issue #5; tests/test_review_m1.py).
+from sqlalchemy.orm import configure_mappers  # noqa: E402
+
+configure_mappers()

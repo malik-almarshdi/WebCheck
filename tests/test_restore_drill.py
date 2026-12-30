@@ -93,12 +93,16 @@ def _drop(url, name):
         with eng.connect() as c:
             # closed connections' server processes exit asynchronously, and a non-superuser may not
             # terminate another role's: wait for them instead of relying on FORCE
+            # (60 s: under heavy load an exiting backend took longer than the earlier 10 s)
             import time
-            end = time.time() + 10
-            while time.time() < end and c.scalar(text(
-                    "select count(*) from pg_stat_activity where datname = :d and usename <> current_user"),
-                    {"d": name}):
+            end = time.time() + 60
+            others = lambda: c.execute(text(                                        # noqa: E731
+                "select usename, state, backend_start from pg_stat_activity "
+                "where datname = :d and usename <> current_user"), {"d": name}).all()
+            while time.time() < end and others():
                 time.sleep(0.1)
+            left = others()
+            assert not left, f"other roles still connected to {name} after 60 s: {left}"
             c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     finally:
         eng.dispose()

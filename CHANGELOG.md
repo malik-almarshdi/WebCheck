@@ -11,7 +11,11 @@
 - Accepted and documented: a success also clears failures still in flight (I5-03, Low); targeted lockout of an address remains possible by design (I5-08).
 
 ### Tests
-- `tests/test_lockout_issue5.py`: boundaries, the exact threshold, expiry, concurrency (threads, separate processes and a deterministic blocked-reservation test), reset, enumeration, the per-IP limit, persistence and the app role. Every test uses a fixed clock; the previously flaky enumeration test does too.
+- `tests/test_lockout_issue5.py`: boundaries, the exact threshold, expiry, concurrency (threads, separate app instances and a deterministic blocked-reservation test), reset, enumeration, the per-IP limit, persistence, the app role, the database clock and the bounded wait. Time-dependent tests use a fixed clock (the database-clock and bounded-wait tests use real time on purpose, with bounds, no sleeps); the previously flaky enumeration test uses a fixed clock too.
+
+### Fixed while verifying
+- **A forked process could hang on its first query** (pre-existing): SQLAlchemy configures mappers lazily under a module-wide lock, and a fork while the maintenance thread held it (for example `gunicorn --preload`) left the child blocked forever. Every mapper is now configured when the models are imported; a deterministic test holds the lock across a fork.
+- The restore drill's cleanup waits up to 60 s for other roles' sessions to end (10 s was too short under heavy load).
 
 ## 2.0.0a3 – Saha QA Platform, P1 platform foundations (unreleased, branch `feature/p1-platform-foundations`)
 

@@ -487,3 +487,39 @@ def test_forwarded_headers_without_trusted_proxy_are_reported_once(app, caplog):
             c.get("/healthz", headers={"X-Forwarded-For": "198.51.100.7"})
     hits = [r for r in caplog.records if getattr(r, "event", "") == "proxy_not_trusted"]
     assert len(hits) == 1 and "WEBCHECK_TRUST_PROXY" in hits[0].getMessage()
+
+
+def test_a_fork_while_another_thread_holds_the_mapper_lock_cannot_hang_the_child():
+    """Deterministic version of the forked-worker hang: SQLAlchemy configures mappers lazily under a
+    module-wide lock. A thread holds that lock (as the maintenance thread could, configuring them) when
+    the process forks; the child's first query must not need it, because the models configured them at
+    import."""
+    import os
+    import subprocess
+    import sys
+    script = r"""
+import os, signal, sys, threading
+sys.path.insert(0, os.getcwd())
+from sqlalchemy import select
+from sqlalchemy.dialects import postgresql
+import webcheck.models as models
+m = sys.modules["sqlalchemy.orm.mapper"]                # the module (orm.mapper is also a name)
+held, release = threading.Event(), threading.Event()
+def hold():
+    with m._CONFIGURE_MUTEX:
+        held.set(); release.wait(30)
+threading.Thread(target=hold, daemon=True).start()
+assert held.wait(10), "could not hold the mapper lock"
+pid = os.fork()
+if pid == 0:
+    signal.alarm(10)                                     # a hang ends here, with SIGALRM
+    str(select(models.User.id).join(models.ProjectMember, models.ProjectMember.user_id == models.User.id)
+        .compile(dialect=postgresql.dialect()))
+    os._exit(0)
+_, status = os.waitpid(pid, 0)
+release.set()
+print("child", "ok" if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else "hung")
+"""
+    r = subprocess.run([sys.executable, "-c", script], cwd=os.path.dirname(os.path.dirname(__file__)),
+                       capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == "child ok", r.stdout + r.stderr

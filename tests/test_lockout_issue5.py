@@ -381,3 +381,16 @@ def test_other_database_errors_are_not_mistaken_for_a_lock(db, monkeypatch):
     monkeypatch.setattr(ratelimit, "_SUM", text("SELECT * FROM no_such_table"))
     with pytest.raises(ProgrammingError):
         lock.reserve("a@example.com")
+
+
+def test_only_a_lock_timeout_is_answered_as_locked(db, monkeypatch):
+    """Re-review: a different OperationalError (here a statement timeout, 57014) must still raise."""
+    from sqlalchemy.exc import OperationalError
+
+    from webcheck import ratelimit
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    monkeypatch.setattr(ratelimit, "_LOCK_WAIT", text("SET LOCAL statement_timeout = '50ms'"))
+    monkeypatch.setattr(ratelimit, "_SUM", text("SELECT count(*) FROM pg_sleep(5) WHERE :b <> '' AND :cut > 0"))
+    with pytest.raises(OperationalError) as e:
+        lock.reserve("a@example.com")
+    assert e.value.orig.sqlstate == "57014"

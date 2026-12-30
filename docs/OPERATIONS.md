@@ -191,12 +191,14 @@ from webcheck import auth
 from webcheck.db import Database
 from webcheck.ratelimit import FailureLock
 db = Database(os.environ["WEBCHECK_DATABASE_URL"])
-FailureLock(db, os.environ["WEBCHECK_SECRET_KEY"], "login-lock", auth.MAX_FAILED, auth.LOCK_MINUTES * 60).reset(sys.argv[1])
+lock = FailureLock(db, os.environ["WEBCHECK_SECRET_KEY"], "login-lock", auth.MAX_FAILED, auth.LOCK_MINUTES * 60)
+lock.reset(sys.argv[1])
+print("failures left:", lock.count(sys.argv[1]))          # 0 = unlocked
 db.dispose()
 PY
 ```
 
-The key must be the web app's secret: the stored keys are HMACs of the address with it. Rows from the
+The key must be the web app's secret: the stored keys are HMACs of the address with it. The reset waits at most 2 s for a sign-in in progress on that address; it prints the failures left (0 means unlocked). Record the manual unlock and who asked for it in your ticketing system. Rows from the
 previous counter (bucket prefix `login-fail:`) are no longer read and are purged by the maintenance task.
 Deploying this change therefore clears existing lockouts, and while old and new web processes run side
 by side an address can get up to 20 attempts in one window: finish the rollout promptly (review I5-06).

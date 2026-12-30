@@ -132,7 +132,7 @@ even for the right password.
 - **Order and unchanged protections.** The per-IP limit (30 per 10 minutes, `SharedRateLimiter`, an
   estimate, which is fine for a rate) is checked first, and a request it refuses reserves nothing.
   Unknown and real addresses take the same path, the same reservation and one password-hash check each,
-  so answers and costs stay identical. Audit events and `users.failed_logins` are recorded as before.
+  so the answers are identical and the cost essentially so (see I5-09). Audit events and `users.failed_logins` are recorded as before.
 - **One clock.** Failures are stamped and expired with the database's clock (`clock_timestamp()`), so
   a web process whose clock is skewed cannot shorten or stretch anyone's lock (review I5-02).
 - **Bounded wait.** A reservation waits at most 2 s (`LOCK_WAIT`, `SET LOCAL lock_timeout`) for another
@@ -150,13 +150,14 @@ Independent review of the fix (findings I5-01 to I5-10; verdict "ready", nothing
 | I5-01 | Low | Requests waiting on one address's lock held pooled connections; a slow holder starved other sign-ins, and its waiters got a 500 after the server's lock timeout | **Fixed:** 2 s bounded wait, answered as locked (429, audited); tested |
 | I5-02 | Low | Each process used its own clock; a fast clock expired other processes' failures early, a far-ahead one wrote future rows | **Fixed:** database clock; tested with a skewed host clock |
 | I5-03 | Low | A successful sign-in's reset also removes failures still in flight from concurrent attempts (at most 9 extra checks, only at the moment the real user signs in) | **Open, accepted:** inherent in "a success resets"; the old code had a different, larger race |
-| I5-04 | Low | App-level boundary tests passed on the old implementation (it ignored the injected clock) | **Fixed:** the tests drive the limiter module's clock too; 12 of them fail on the old code |
+| I5-04 | Low | App-level boundary tests passed on the old implementation (it ignored the injected clock) | **Fixed:** the tests drive the limiter module's clock too; 16 fail on the old code (re-review count), including all 10 boundary-straddling cases |
 | I5-05 | Info | The "separate processes" test ran two app instances in one process | **Renamed;** the reviewer ran 6 processes × 12 threads × 5 rounds: exactly 10 granted each round |
 | I5-06 | Info | The bucket rename drops existing lockouts at deploy; during a rolling deploy an address can get up to 20 attempts in one window | **Documented** (CHANGELOG, OPERATIONS.md) |
 | I5-07 | Info | Times are whole seconds: a lock can end up to 1 s early | **Documented** (here) |
 | I5-08 | Info | Targeted lockout: 10 requests lock any address for 15 minutes, about 10 more per 15 minutes keep it locked (one IP can hold about 3 addresses) | **Open, accepted residual risk** (see the classification table) |
 | I5-09 | Info | A real account's failure also updates `users.failed_logins`, one extra statement the unknown-address path does not run (unchanged by the fix) | **Open, recorded;** the password-hash check dominates the cost |
-| I5-10 | Info | `test_forked_worker_processes…` failed once under heavy parallel load (unrelated, passes in isolation) | **Recorded;** watch |
+| I5-10 | Info (pre-existing defect) | `test_forked_worker_processes…` hung under load. Cause: SQLAlchemy configures mappers lazily under a module-wide lock; a fork while the maintenance thread held it left the child (a pre-forked server worker, as with `gunicorn --preload`) blocked forever on its first query | **Fixed:** `webcheck/models.py` configures every mapper at import, before any thread starts; deterministic test (a thread holds the lock across a fork) hangs 3/3 without the fix |
+| I5-11 | Info (test) | The restore drill's cleanup allowed other roles' sessions 10 s to end; under heavy load one took longer and the drill failed after passing | **Fixed:** 60 s, and the failure names the sessions left |
 
 ## Audit trail (F-03)
 
