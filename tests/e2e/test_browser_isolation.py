@@ -101,6 +101,15 @@ def _runner(tmp_path, **kw):
     return BrowserRunner(browsers_path=os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or None, base_dir=str(tmp_path), **kw)
 
 
+def _run_processes() -> list[str]:
+    """Processes of a browser run still alive: the browser user's (when root), or the sandbox modules."""
+    import re
+    import subprocess
+    lines = subprocess.run(["ps", "-eo", "user:20,args"], capture_output=True, text=True).stdout.splitlines()[1:]
+    mine = re.compile(r"^\S+\s+\S*python\S*\s+(-\S+\s+)*-m\s+webcheck\.browser\.(child|sandbox)\b")
+    return [ln for ln in lines if mine.match(ln) or (os.geteuid() == 0 and ln.split()[0] == "wcbrowser")]
+
+
 def _host_ip() -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -144,6 +153,44 @@ def test_host_unix_sockets_and_shared_directories_are_hidden(world, tmp_path):
     assert r.data["listings"]["/run"] == ["webcheck-run"]
 
 
+def test_the_sandbox_sees_a_minimal_read_only_root_and_only_its_own_processes(world, tmp_path):
+    """Review P3-04 and P3-01: no host files outside the read-only essentials; a private PID namespace."""
+    import subprocess
+    site, secret, policy = world
+    host_sockets = [p for p in subprocess.run(["find", "/", "-xdev", "-type", "s"], capture_output=True, text=True,
+                                              timeout=60).stdout.split() if not p.startswith("/proc")]
+    sensitive = ["/etc/shadow", "/etc/postgresql", "/root/.bashrc", "/var/lib/postgresql", "/home",
+                 "/etc/ssh/sshd_config", "/var/log/syslog"]
+    sensitive_files = [p for p in sensitive if os.path.isfile(p)]
+    sensitive_files += [os.path.join(p, f) for p in sensitive if os.path.isdir(p) for f in os.listdir(p)[:3]
+                        if os.path.isfile(os.path.join(p, f))]
+    r = _runner(tmp_path).run({"pages": [], "socket_probes": host_sockets, "read_paths": sensitive_files}, policy)
+    assert r.ok, (r.data, r.stderr)
+    assert host_sockets and not any(p["connected"] for p in r.data["socket_probes"]), r.data["socket_probes"]
+    assert not any(r.data["readable"].values()), r.data["readable"]
+    assert set(r.data["root_entries"]) <= {"usr", "bin", "sbin", "lib", "lib64", "lib32", "libx32", "etc", "tmp",
+                                            "dev", "proc", "run", "opt", "home", "root", "srv", "var", "mnt"}
+    assert "home" not in r.data["root_entries"] or os.path.realpath(".").startswith("/home")
+    assert r.data["write_root"] is False
+    procs = r.data["processes"]
+    assert len(procs) < 10 and not any("postgres" in p or "pytest" in p for p in procs), procs
+
+
+def test_a_double_forked_process_cannot_outlive_its_run(world, tmp_path):
+    """Review P3-01: a setsid, double-forked process used to survive killpg."""
+    import uuid
+    site, secret, policy = world
+    token = f"wcb-escapee-{uuid.uuid4().hex}"
+    r = _runner(tmp_path).run({"pages": [], "escapee": token}, policy)
+    assert r.ok, (r.data, r.stderr)
+    assert any(token in p for p in r.data["processes"])             # it was running inside the run ...
+    time.sleep(1)
+    import subprocess
+    args = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.splitlines()
+    assert not [a for a in args if a.split()[-1:] == [token]]       # ... and died with it
+    assert not _run_processes()
+
+
 def test_a_hostile_page_cannot_reach_forbidden_destinations(world, tmp_path):
     site, secret, policy = world
     base = f"http://127.0.0.1:{site.port}"
@@ -156,7 +203,7 @@ def test_a_hostile_page_cannot_reach_forbidden_destinations(world, tmp_path):
                for e in r.egress["events"] if e.get("allowed"))
     hostile, redirected = r.data["pages"]
     assert hostile["status"] == 200 and hostile["title"] == "Hostile"
-    assert not any("sw:registered" in c["text"] for c in hostile["console"])
+    assert any("sw:unavailable" in c["text"] for c in hostile["console"]), hostile["console"]
     # the redirect to the forbidden service got the proxy's refusal, never the service itself
     assert redirected["status"] == 403 and redirected.get("egress_refused") is True
 
@@ -177,5 +224,4 @@ def test_a_run_that_overstays_is_killed_and_leaves_nothing_behind(world, tmp_pat
     assert r.timed_out and not r.ok and time.monotonic() - started < 30
     assert not [n for n in os.listdir(tmp_path) if n.startswith("wcb-")]       # run directory removed
     time.sleep(1)
-    out = os.popen("ps -eo args").read()
-    assert "webcheck.browser.child" not in out and "webcheck.browser.sandbox" not in out
+    assert not _run_processes()

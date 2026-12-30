@@ -216,9 +216,26 @@ def test_request_connection_and_byte_limits(services, proxy_for):
     hold.connect(p2.socket_path)                                     # one connection open, headers unsent
     time.sleep(0.2)
     try:
-        assert _status(_send(p2, f"GET http://fixture.test:{allowed.port}/ HTTP/1.1\r\n\r\n".encode())) == 429
+        try:                                                          # over the limit: closed at once (P3-06)
+            assert _status(_send(p2, f"GET http://fixture.test:{allowed.port}/ HTTP/1.1\r\n\r\n".encode())) == 0
+        except ConnectionResetError:
+            pass
+        assert p2.summary()["events"][-1]["reason"] == "too many connections at once"
     finally:
         hold.close()
+
+
+def test_one_plain_http_connection_carries_exactly_one_request(services, proxy_for):
+    """Review P3-05: a pipelined second request (another host, with a cookie) must never be forwarded."""
+    allowed, secret = services
+    p = proxy_for(_dev(allowed.port), _resolver({"fixture.test": ["127.0.0.1"]}))
+    raw = (f"POST http://fixture.test:{allowed.port}/one HTTP/1.1\r\nContent-Length: 3\r\nX-Echo: 1\r\n\r\nabc"
+           f"GET http://other.test/secret HTTP/1.1\r\nCookie: s=1\r\n\r\n").encode()
+    r = _send(p, raw)
+    assert _status(r) == 200 and b"other.test" not in r and allowed.hits == 1
+    assert [e["host"] for e in p.summary()["events"]] == ["fixture.test"]
+    assert _status(_send(p, f"POST http://fixture.test:{allowed.port}/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            "0\r\n\r\n".encode())) == 411
 
 
 def test_the_test_only_loopback_allowance_cannot_exist_in_production():
@@ -267,3 +284,23 @@ def test_results_are_read_without_following_links_and_within_limits(tmp_path):
     (tmp_path / "results.json").unlink()
     (tmp_path / "results.json").symlink_to(secret)
     assert runner.BrowserRunner._collect(str(tmp_path)) == ({}, {})
+
+
+def test_an_out_directory_link_is_not_followed(tmp_path):
+    """Review P3-03: O_NOFOLLOW protects only the last component; `out` itself may be a planted link."""
+    import json
+
+    from webcheck.browser import runner
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "page-0.html").write_text("ROOT-ONLY CONTENT")
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "out").symlink_to(elsewhere)
+    (run / "results.json").write_text(json.dumps({"ok": True, "pages": [{"html": "page-0.html"}]}))
+    data, files = runner.BrowserRunner._collect(str(run))
+    assert data["ok"] is True and files == {}
+    (run / "results.json").unlink()
+    link = tmp_path / "linked-run"
+    link.symlink_to(run)
+    assert runner.BrowserRunner._collect(str(link)) == ({}, {})

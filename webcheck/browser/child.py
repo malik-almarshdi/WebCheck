@@ -27,9 +27,11 @@ CHROMIUM_ARGS = [
     "--proxy-bypass-list=<-loopback>",
 ]
 NO_SERVICE_WORKERS = """(() => {
-  try { Object.defineProperty(Navigator.prototype, 'serviceWorker', {get: () => undefined, configurable: false}); }
-  catch (e) {}
   try { delete Navigator.prototype.serviceWorker; } catch (e) {}
+  if ('serviceWorker' in navigator) {
+    try { Object.defineProperty(Navigator.prototype, 'serviceWorker', {get: () => undefined, configurable: false}); }
+    catch (e) {}
+  }
 })();"""
 MAX_HTML = 2 * 1024 * 1024
 MAX_EVENTS = 200
@@ -58,6 +60,46 @@ def _socket_probe(path: str) -> dict:
         s.close()
 
 
+def _readable(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+        return True
+    except OSError:
+        return False
+
+
+def _writable(path: str) -> bool:
+    try:
+        with open(path, "w") as f:
+            f.write("x")
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
+def _spawn_escapee(token: str) -> None:
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            os.execvp(sys.executable, [sys.executable, "-c", "import time; time.sleep(300)", token])
+        os._exit(0)
+    os.wait()
+
+
+def _processes() -> list[str]:
+    out = []
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    out.append(f.read().replace(b"\0", b" ").decode(errors="replace").strip()[:200])
+            except OSError:
+                continue
+    return out
+
+
 def _listing(path: str):
     try:
         return sorted(os.listdir(path))[:100]
@@ -84,9 +126,19 @@ def run(run_dir: str) -> int:
         result["interfaces"] = None
 
     result["socket_probes"] = [_socket_probe(p) for p in job.get("socket_probes", [])]
+    result["readable"] = {p: _readable(p) for p in job.get("read_paths", [])}
+    result["root_entries"] = sorted(os.listdir("/"))
+    result["write_root"] = _writable("/webcheck-write-test")
+    if job.get("escapee"):                          # tests: a double-forked, setsid process that tries to outlive us
+        _spawn_escapee(str(job["escapee"]))
+        for _ in range(50):
+            if any(str(job["escapee"]) in p for p in _processes()):
+                break
+            time.sleep(0.05)
+    result["processes"] = _processes()
     result["listings"] = {d: _listing(d) for d in job.get("list_dirs", [])}
     from webcheck.browser.relay import Relay
-    relay = Relay(os.path.join(run_dir, os.path.basename(job["socket"]))).start()
+    relay = Relay(os.path.join(run_dir, "ctl", "proxy.sock")).start()
     secrets = [s for s in job.get("secrets", []) if isinstance(s, str) and len(s) >= 4]
     try:
         from playwright.sync_api import sync_playwright

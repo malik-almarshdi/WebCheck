@@ -192,7 +192,7 @@ class EgressProxy:
             self._server = loop.run_until_complete(asyncio.start_unix_server(self._handle, path=self.socket_path))
             os.chmod(self.socket_path, 0o660)
             if self.socket_owner is not None:
-                os.chown(self.socket_path, *self.socket_owner)
+                os.chown(self.socket_path, *self.socket_owner, follow_symlinks=False)
         except BaseException as exc:                      # noqa: BLE001 - reported to start()
             self._error = exc
             self._ready.set()
@@ -244,22 +244,22 @@ class EgressProxy:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream_writer = None
         try:
-            with self._lock:
-                if self.active >= self.limits.max_connections:
-                    refuse = "too many connections at once"
-                elif self.requests >= self.limits.max_requests:
-                    refuse = "request limit for this run reached"
-                else:
-                    refuse = None
-                    self.active += 1
+            with self._lock:                             # every accepted connection counts while handled (P3-06)
+                self.active += 1
+                over_connections = self.active > self.limits.max_connections
+                over_requests = not over_connections and self.requests >= self.limits.max_requests
+                if not (over_connections or over_requests):
                     self.requests += 1
-            if refuse:
-                self._event(host=None, port=None, allowed=False, reason=refuse)
+            if over_connections:                         # close at once: no file descriptor held for a refusal
+                self._event(host=None, port=None, allowed=False, reason="too many connections at once")
+                return
+            if over_requests:
+                self._event(host=None, port=None, allowed=False, reason="request limit for this run reached")
                 try:                                     # read the request first, so the client gets the 429
                     await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)
                 except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
                     pass
-                await self._reply(writer, 429, refuse)
+                await self._reply(writer, 429, "request limit for this run reached")
                 return
             try:
                 head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), self.limits.idle_seconds)
@@ -309,18 +309,36 @@ class EgressProxy:
                 await self._reply(writer, 403, "destination not allowed")
                 return
             up_reader, upstream_writer = upstream
-            headers = []
+            headers, length = [], 0
             for line in lines[1:]:
                 if not line:
                     continue
-                name = line.split(":", 1)[0].strip().lower()
-                if name.startswith("proxy-") or name in ("connection", "keep-alive"):
+                name, _, value = line.partition(":")
+                name = name.strip().lower()
+                if name == "transfer-encoding":          # one framed request only (review P3-05)
+                    await self._reply(writer, 411, "send a Content-Length instead of chunked request bodies")
+                    return
+                if name == "content-length":
+                    try:
+                        length = int(value.strip())
+                    except ValueError:
+                        length = -1
+                    if not 0 <= length <= self.limits.max_bytes:
+                        await self._reply(writer, 400, "invalid Content-Length")
+                        return
+                if name.startswith("proxy-") or name in ("connection", "keep-alive", "upgrade"):
                     continue
                 headers.append(line)
             request = f"{method} /{path} {version}\r\n" + "\r\n".join(headers) + "\r\nConnection: close\r\n\r\n"
             upstream_writer.write(request.encode("latin-1"))
+            if length:
+                body = await asyncio.wait_for(reader.readexactly(length), self.limits.idle_seconds)
+                with self._lock:
+                    self.bytes += len(body)
+                upstream_writer.write(body)
             await upstream_writer.drain()
-            await self._pipe(reader, writer, up_reader, upstream_writer)
+            # nothing more is read from the client: a pipelined second request is never forwarded (P3-05)
+            await self._pipe(None, writer, up_reader, upstream_writer)
         except (ConnectionError, asyncio.CancelledError):
             pass
         finally:
@@ -377,6 +395,9 @@ class EgressProxy:
                     dst.close()
                 except Exception:                          # noqa: BLE001
                     pass
+        if c_reader is None:                             # one plain-HTTP request: only the response flows back
+            await copy(u_reader, c_writer)
+            return
         await asyncio.gather(copy(c_reader, u_writer), copy(u_reader, c_writer))
 
     @staticmethod

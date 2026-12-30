@@ -1,15 +1,19 @@
-"""Stage 1 inside the new namespaces: private mounts and loopback, then become an ordinary user.
+"""Stage 1 inside the new namespaces: a minimal private root and loopback, then an ordinary user.
 
-``runner.py`` starts ``unshare --user --map-root-user --net --mount python -m webcheck.browser.sandbox
-<run_dir>``. Here we are "root" only inside a fresh user namespace that owns fresh network and mount
-namespaces. Two privileged steps, then we drop:
+``runner.py`` starts ``unshare --user --map-root-user --net --mount --pid --fork --kill-child python -m
+webcheck.browser.sandbox <run_dir> <ro_path>...``. We are "root" only inside a fresh user namespace that owns
+fresh network, mount and PID namespaces, and this process is PID 1 of its PID namespace: when it ends, the
+kernel kills every process of the run (setsid or double-forked ones included), and no run can see or signal
+another (review P3-01).
 
-1. **Mounts.** A network namespace does not hide the filesystem, and filesystem Unix sockets ignore it:
-   in testing, the sandbox could connect to PostgreSQL's socket in /tmp (Phase 3 finding P3-00). So every
-   place host services put sockets or shared files gets an empty private tmpfs: ``/tmp``, ``/var/tmp``,
-   ``/run`` (and ``/var/run``), ``/dev/shm``. The run directory is bind-mounted first to ``RUN_MOUNT`` (in
-   the new /run), so the job, the results and the proxy's socket stay reachable, and nothing else does.
-   Mount propagation is made private first, so nothing leaks back to the host.
+1. **A minimal root (review P3-04, P3-00).** A network namespace hides neither the filesystem nor its Unix
+   sockets (in testing the sandbox could reach PostgreSQL's socket and read host configuration). We build a
+   new root on a private tmpfs that holds only, read-only and ``nosuid,nodev``: the system libraries and
+   executables (``/usr`` and the merged-usr links), the Python installation and its packages, the browsers,
+   the application code, and a short list of ``/etc`` files Chromium and Python need; plus a fresh ``/tmp``,
+   ``/dev`` (null, zero, random, urandom; a private ``/dev/shm``), ``/proc`` for this PID namespace, and the
+   run directory (read-write) at ``RUN_MOUNT``. Then ``pivot_root`` and detach the old root: nothing else of
+   the host is reachable, and mount propagation is private so nothing leaks back.
 2. **Loopback** raised (the namespace has no other interface and no route).
 
 Then exec a second user namespace mapping us to uid 1000, so Chromium runs non-root with its own sandbox.
@@ -20,40 +24,100 @@ import ctypes
 import ctypes.util
 import fcntl
 import os
+import platform
 import socket
 import struct
 import sys
 
 SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
 INNER_UID = INNER_GID = 1000
-RUN_MOUNT = "/run/webcheck-run"
-PRIVATE_TMPFS = ("/run", "/tmp", "/var/tmp", "/dev/shm")
-MS_NOSUID, MS_NODEV, MS_BIND, MS_REC, MS_PRIVATE = 0x2, 0x4, 0x1000, 0x4000, 0x40000
+NEW_ROOT = "/run/webcheck-root"            # built on a private tmpfs over /run before pivoting
+RUN_MOUNT = "/run/webcheck-run"            # the run directory, inside the new root
+ETC_FILES = ("passwd", "group", "nsswitch.conf", "hosts", "localtime", "ld.so.cache", "ld.so.conf",
+             "ld.so.conf.d", "fonts", "ssl", "ca-certificates", "alternatives", "mime.types", "os-release")
+DEV_NODES = ("null", "zero", "full", "random", "urandom")
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_REMOUNT, MS_BIND, MS_REC, MS_PRIVATE = 0x1, 0x2, 0x4, 0x20, 0x1000, 0x4000, 0x40000
+MNT_DETACH = 2
+SYS_PIVOT_ROOT = {"x86_64": 155, "aarch64": 41}.get(platform.machine())
 
 _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 
 
-def _mount(source, target, fstype, flags, data=None) -> None:
-    if _libc.mount(source and source.encode(), target.encode(), fstype and fstype.encode(), flags,
-                   data and data.encode()) != 0:
+def _check(rc: int, what: str) -> None:
+    if rc != 0:
         err = ctypes.get_errno()
-        raise OSError(err, f"mount {target}: {os.strerror(err)}")
+        raise OSError(err, f"{what}: {os.strerror(err)}")
 
 
-def private_mounts(run_dir: str) -> str:
-    _mount(None, "/", None, MS_REC | MS_PRIVATE)                    # nothing propagates back to the host
-    keep = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)           # the run dir, before /tmp is hidden
+def _mount(source, target, fstype, flags, data=None) -> None:
+    _check(_libc.mount(source and source.encode(), target.encode(), fstype and fstype.encode(), flags,
+                       data and data.encode()), f"mount {target}")
+
+
+def _bind(src: str, dst: str, readonly: bool = True) -> None:
+    if os.path.isdir(src):
+        os.makedirs(dst, exist_ok=True)
+    else:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.exists(dst):
+            open(dst, "w").close()
+    _mount(src, dst, None, MS_BIND | MS_REC)
+    if readonly:
+        _mount(None, dst, None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
+
+
+def _place(src: str, newroot: str, readonly: bool = True) -> None:
+    """Bind ``src`` at the same path in the new root (recreating symbolic links as links)."""
+    if not os.path.lexists(src):
+        return
+    dst = newroot + src
+    if os.path.islink(src):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.lexists(dst):
+            os.symlink(os.readlink(src), dst)
+        _place(os.path.realpath(src), newroot, readonly)
+        return
+    if os.path.exists(dst) and os.path.ismount(dst):
+        return
+    _bind(src, dst, readonly)
+
+
+def build_root(run_dir: str, ro_paths: list[str]) -> None:
+    _mount(None, "/", None, MS_REC | MS_PRIVATE)                      # nothing propagates back to the host
+    keep = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        _mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=1m")
-        os.makedirs(RUN_MOUNT, exist_ok=True)
-        _mount(f"/proc/self/fd/{keep}", RUN_MOUNT, None, MS_BIND)
+        _mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=4m")
+        os.makedirs(NEW_ROOT)
+        _mount("tmpfs", NEW_ROOT, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=16m")
+        r = NEW_ROOT
+        for top in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32"):
+            _place(top, r)
+        for f in ETC_FILES:
+            _place(os.path.join("/etc", f), r)
+        for p in sorted(set(ro_paths), key=len):
+            _place(p, r)
+        os.makedirs(r + "/tmp", exist_ok=True)
+        _mount("tmpfs", r + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256m")
+        os.makedirs(r + "/dev", exist_ok=True)
+        _mount("tmpfs", r + "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=1m")
+        for node in DEV_NODES:
+            _bind("/dev/" + node, r + "/dev/" + node, readonly=False)
+        os.makedirs(r + "/dev/shm")
+        _mount("tmpfs", r + "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=512m")
+        os.makedirs(r + "/proc", exist_ok=True)
+        _mount("proc", r + "/proc", "proc", MS_NOSUID | MS_NODEV)          # this PID namespace only
+        os.makedirs(r + RUN_MOUNT, exist_ok=True)
+        _mount(f"/proc/self/fd/{keep}", r + RUN_MOUNT, None, MS_BIND)
     finally:
         os.close(keep)
-    for path in PRIVATE_TMPFS[1:]:
-        if os.path.isdir(path) and not os.path.islink(path):
-            size = "512m" if path == "/dev/shm" else "256m"
-            _mount("tmpfs", path, "tmpfs", MS_NOSUID | MS_NODEV, f"mode=1777,size={size}")
-    return RUN_MOUNT
+    os.makedirs(r + "/.oldroot")
+    if SYS_PIVOT_ROOT is None:
+        raise OSError("pivot_root: unsupported architecture")
+    _check(_libc.syscall(SYS_PIVOT_ROOT, r.encode(), (r + "/.oldroot").encode()), "pivot_root")
+    os.chdir("/")
+    _check(_libc.umount2(b"/.oldroot", MNT_DETACH), "umount old root")
+    os.rmdir("/.oldroot")
+    _mount(None, "/", None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)   # the root dir itself
 
 
 def loopback_up() -> None:
@@ -64,15 +128,28 @@ def loopback_up() -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print("usage: python -m webcheck.browser.sandbox RUN_DIR", file=sys.stderr)
+    if len(argv) < 1:
+        print("usage: python -m webcheck.browser.sandbox RUN_DIR [READ_ONLY_PATH...]", file=sys.stderr)
         return 2
-    run_dir = private_mounts(argv[0])
+    code_dir = os.getcwd()                   # the application code (the runner starts us there; bound read-only)
+    build_root(argv[0], argv[1:])
+    os.chdir(code_dir)
     loopback_up()
-    os.execvpe("unshare", ["unshare", "--user", f"--map-user={INNER_UID}", f"--map-group={INNER_GID}",
-                           sys.executable, "-E", "-s", "-m", "webcheck.browser.child", run_dir],
-               {**os.environ, "HOME": run_dir, "TMPDIR": "/tmp"})
-    return 1                                                  # not reached
+    pid = os.fork()                          # PID 1 stays as the reaper; its exit ends the whole namespace
+    if pid == 0:
+        os.execvpe("unshare", ["unshare", "--user", f"--map-user={INNER_UID}", f"--map-group={INNER_GID}",
+                               sys.executable, "-E", "-s", "-m", "webcheck.browser.child", RUN_MOUNT],
+                   {**os.environ, "HOME": RUN_MOUNT, "TMPDIR": "/tmp"})
+    status = 0
+    while True:                              # reap everything; return when the child is done
+        try:
+            done, st = os.wait()
+        except ChildProcessError:
+            break
+        if done == pid:
+            status = os.waitstatus_to_exitcode(st)
+            break
+    return status if status >= 0 else 1      # returning kills every remaining process of the run
 
 
 if __name__ == "__main__":

@@ -58,14 +58,36 @@ class RunResult:
     stderr: str = ""                                  # last lines of the sandbox's stderr (untrusted, for logs)
 
 
+def _children(pid: int) -> list[int]:
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children") as f:
+            return [int(x) for x in f.read().split()]
+    except (OSError, ValueError):
+        return []
+
+
+def _traversable(target: str) -> bool:
+    path = os.path.realpath(target)
+    while True:
+        try:
+            if not os.stat(path).st_mode & 0o001:
+                return False
+        except OSError:
+            return False
+        parent = os.path.dirname(path)
+        if parent == path:
+            return True
+        path = parent
+
+
 def _limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096))
     resource.setrlimit(resource.RLIMIT_FSIZE, (256 * 1024 * 1024, 256 * 1024 * 1024))
 
 
-def _read_untrusted(path: str, limit: int) -> bytes:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+def _read_untrusted(path: str, limit: int, dir_fd: int | None = None) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
     try:
         st = os.fstat(fd)
         if not os.path.stat.S_ISREG(st.st_mode) or st.st_size > limit:
@@ -88,7 +110,9 @@ class BrowserRunner:
     def __init__(self, browser_user: str = "wcbrowser", browsers_path: str | None = None,
                  timeout_seconds: float = 180.0, base_dir: str | None = None, limits: Limits | None = None):
         self.browser_user = browser_user
-        self.browsers_path = browsers_path or os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+        # resolved here, from the worker's own environment: inside, HOME is the run directory
+        self.browsers_path = (browsers_path or os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+                              or os.path.expanduser("~/.cache/ms-playwright"))
         self.timeout = timeout_seconds
         self.base_dir = base_dir
         self.limits = limits or Limits()
@@ -114,20 +138,39 @@ class BrowserRunner:
             ident = self._identity()
         except BrowserUnavailable as exc:
             return str(exc)
-        if ident is not None:                         # every parent of the run directories must be traversable
-            path = os.path.abspath(self.base_dir or tempfile.gettempdir())
-            while True:
-                if not os.stat(path).st_mode & 0o001:
-                    return f"the browser user cannot reach {path!r} (no search permission for others)"
-                parent = os.path.dirname(path)
-                if parent == path:
-                    break
-                path = parent
+        if not os.path.isdir(self.browsers_path):
+            return f"no Playwright browsers at {self.browsers_path!r} (python -m playwright install chromium)"
+        base = os.path.realpath(self.base_dir or tempfile.gettempdir())
+        for ro in self.read_only_paths():                  # the new root shows these; run dirs must not be in them
+            if base == ro or base.startswith(ro.rstrip("/") + "/"):
+                return f"the run directory base {base!r} is inside {ro!r}, which every run can read"
+        if ident is not None:                         # these must be reachable by the browser user
+            for target in (base, ROOT, self.browsers_path):
+                if not _traversable(target):
+                    return f"the browser user cannot reach {target!r} (a parent directory has no search permission for others)"
         try:
             import playwright  # noqa: F401
         except ImportError:
             return "Playwright is not installed"
         return None
+
+    def read_only_paths(self) -> list[str]:
+        """What the sandbox's minimal root shows (read-only) besides /usr, the merged-usr links and a few /etc
+        files: the application code, the Python installation and packages, and the browsers."""
+        import site
+        paths = {ROOT, self.browsers_path, sys.prefix, sys.base_prefix,
+                 os.path.dirname(os.path.realpath(sys.executable))}
+        paths.update(site.getsitepackages())
+        paths.update(p for p in sys.path if p and os.path.isdir(p))
+        root_run = os.geteuid() == 0
+        out = []
+        for p in paths:
+            rp = os.path.realpath(p)
+            if os.path.isdir(rp) and rp not in ("/", "/usr") and not rp.startswith("/usr/") \
+                    and (not root_run or _traversable(rp)):     # e.g. root's own ~/.local: not needed, not shown
+                out.append(rp)
+        out = sorted(set(out))
+        return [p for p in out if not any(p != q and p.startswith(q.rstrip("/") + "/") for q in out)]
 
     def run(self, job: dict, policy: EgressPolicy, resolver=None) -> RunResult:
         problem = self.available()
@@ -143,10 +186,15 @@ class BrowserRunner:
         try:
             if ident:
                 os.chown(run_dir, *ident)
-            sock = os.path.join(run_dir, "proxy.sock")
+            # the socket lives in a directory the browser user cannot change (review P3-02): nothing can swap it
+            # for a link before the proxy sets its owner and mode
+            ctl = os.path.join(run_dir, "ctl")
+            os.mkdir(ctl, 0o711)
+            os.chmod(ctl, 0o711)
+            sock = os.path.join(ctl, "proxy.sock")
             proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident)
             proxy.start()
-            job = {**job, "socket": os.path.basename(sock)}       # inside: relative to the mounted run dir
+            job = {**job, "socket": "ctl/proxy.sock"}               # inside: relative to the mounted run dir
             job_path = os.path.join(run_dir, "job.json")
             with open(job_path, "w", encoding="utf-8") as f:
                 json.dump(job, f)
@@ -157,8 +205,9 @@ class BrowserRunner:
                    "PYTHONDONTWRITEBYTECODE": "1"}
             if self.browsers_path:
                 env["PLAYWRIGHT_BROWSERS_PATH"] = self.browsers_path
-            cmd = ["unshare", "--user", "--map-root-user", "--net", "--mount",
-                   sys.executable, "-E", "-s", "-m", "webcheck.browser.sandbox", run_dir]
+            # PID namespace: the sandbox is its PID 1, so every process of the run dies with it (review P3-01)
+            cmd = ["unshare", "--user", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child",
+                   sys.executable, "-E", "-s", "-m", "webcheck.browser.sandbox", run_dir, *self.read_only_paths()]
             if ident:
                 cmd = ["setpriv", f"--reuid={ident[0]}", f"--regid={ident[1]}", "--clear-groups",
                        "--inh-caps=-all", "--bounding-set=-all", *cmd]
@@ -169,9 +218,20 @@ class BrowserRunner:
             except subprocess.TimeoutExpired:
                 timed_out = True
                 _, err = b"", b""
+                # kill the PID namespace's init first: the kernel then kills every process of the run, and
+                # unshare reaps it and exits (killing unshare first left the init unreaped)
+                for child in _children(proc.pid):
+                    try:
+                        os.kill(child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    pass
             finally:
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)          # whatever is left of the whole run
+                    os.killpg(proc.pid, signal.SIGKILL)          # backstop: whatever is left of the session
                 except ProcessLookupError:
                     pass
                 if proc.poll() is None:
@@ -191,20 +251,35 @@ class BrowserRunner:
 
     @staticmethod
     def _collect(run_dir: str) -> tuple[dict, dict[str, bytes]]:
+        """Every path component is opened relative to a directory handle without following links (review
+        P3-03: O_NOFOLLOW alone protects only the last component, and the child owns the run directory)."""
+        nofollow_dir = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         try:
-            raw = _read_untrusted(os.path.join(run_dir, "results.json"), MAX_RESULTS_BYTES)
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                return {}, {}
-        except (OSError, ValueError):
+            root_fd = os.open(run_dir, nofollow_dir)
+        except OSError:
             return {}, {}
-        files: dict[str, bytes] = {}
-        out = os.path.join(run_dir, "out")
-        names = [p.get(k) for p in data.get("pages", []) if isinstance(p, dict) for k in ("html", "screenshot")]
-        for name in names:
-            if isinstance(name, str) and _FILE.match(name) and name not in files:
-                try:
-                    files[name] = _read_untrusted(os.path.join(out, name), MAX_FILE_BYTES)
-                except (OSError, ValueError):
-                    continue
-        return data, files
+        try:
+            try:
+                data = json.loads(_read_untrusted("results.json", MAX_RESULTS_BYTES, dir_fd=root_fd))
+                if not isinstance(data, dict):
+                    return {}, {}
+            except (OSError, ValueError):
+                return {}, {}
+            files: dict[str, bytes] = {}
+            try:
+                out_fd = os.open("out", nofollow_dir, dir_fd=root_fd)
+            except OSError:
+                return data, files
+            try:
+                names = [p.get(k) for p in data.get("pages", []) if isinstance(p, dict) for k in ("html", "screenshot")]
+                for name in names:
+                    if isinstance(name, str) and _FILE.match(name) and name not in files:
+                        try:
+                            files[name] = _read_untrusted(name, MAX_FILE_BYTES, dir_fd=out_fd)
+                        except (OSError, ValueError):
+                            continue
+            finally:
+                os.close(out_fd)
+            return data, files
+        finally:
+            os.close(root_fd)

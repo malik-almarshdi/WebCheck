@@ -319,14 +319,29 @@ stay blocked.
 
 **Proof (automated):** `tests/test_browser_proxy_p3.py` (44: every never-allowed range, metadata names,
 IPv6 forms, DNS rebinding, pinning, scope, ports, malformed requests, limits, untrusted output) and
-`tests/e2e/test_browser_isolation.py` (5, real Chromium in the sandbox): host Unix sockets unreachable and
-shared directories empty from inside; direct connections from inside to
+`tests/e2e/test_browser_isolation.py` (7, real Chromium in the sandbox): every host Unix socket unreachable,
+host files unreadable, the root read-only, only the run's own processes visible, a double-forked escapee
+killed with its run; direct connections from inside to
 public, private, metadata, host-loopback and host addresses all fail; a hostile page's image, iframe,
 fetch (IPv4 and IPv6), WebSocket, beacon, prefetch, metadata request and redirect never reach the
 forbidden service (its connection counter stays at 0); no service worker registers; an overstaying run
 is killed and leaves no process or directory. Mutation checks: without the network namespace 4 of 4
 fail; with an allow-all policy the hostile-page test fails and 20 proxy tests fail; without the
 service-worker removal the hostile-page test fails.
+
+**Independent review of Phase 3 (findings P3-01 to P3-08; proxy bypass attempts: none succeeded):**
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| P3-00 | Critical | Host Unix sockets (PostgreSQL in /tmp) reachable from the sandbox | **Fixed** (private mounts, then the minimal root below); tested with every host socket `find` reports |
+| P3-01 | Medium | Runs shared one uid with no PID namespace: a run could see and signal others, and a double-forked `setsid` process survived the process-group kill | **Fixed:** a PID namespace per run (`--pid --fork --kill-child`); the sandbox is its init and reaps everything; its exit makes the kernel kill every process of the run; on timeout the init is killed first so nothing is left unreaped. Tested: a double-forked escapee dies with its run; a run sees only its own processes; no browser-user process remains |
+| P3-02 | Medium | A run directory base outside the hidden paths exposed other runs' jobs and proxy sockets; the socket's owner change followed links | **Fixed:** the minimal root shows no run directory but the run's own; a base inside any path the root shows is refused; the socket lives in a root-owned 0711 directory the browser user cannot change, and its owner is set without following links |
+| P3-03 | Low | The result reader followed an `out` symlink | **Fixed:** every component opened relative to a directory handle without following links; tested |
+| P3-04 | Medium | The sandbox could read the host filesystem (world-readable configuration) | **Fixed:** `pivot_root` into a minimal root on a private tmpfs: read-only `/usr` and merged-usr links, a short `/etc` list, the Python installation and packages, the browsers and the code; fresh `/tmp`, `/dev`, `/dev/shm`, `/proc` (this PID namespace); the root itself read-only. Tested: host configuration and data files unreadable, writes to `/` fail |
+| P3-05 | Low | Plain HTTP: a pipelined second request on one connection was forwarded unchecked (to the checked address) | **Fixed:** one framed request per connection (`Content-Length`; chunked refused with 411); nothing more is read from the client; tested |
+| P3-06 | Low | Refused connections were not bounded, so a hostile page could exhaust the runner's file descriptors | **Fixed:** every accepted connection counts against `max_connections`; over it, closed at once |
+| P3-07 | Info | Service-worker removal held in every frame and realm tried; the test's check could pass vacuously | **Fixed:** the API is deleted (not only hidden); the test requires `sw:unavailable` |
+| P3-08 | Info | Code under /tmp was hidden by the private /tmp | **Fixed** by the minimal root, which binds the code wherever it is |
 
 **Still gated:** real-target browser testing stays **off** until the repository owner approves it after
 an independent review of this layer (directive: "do not enable real-target browser testing until

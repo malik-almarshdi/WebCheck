@@ -16,6 +16,7 @@ Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.
 - **`webcheck/browser/`**: per-run network namespace with no route out, egress proxy (DNS-pinned, every address checked by `egress.decide()`, scope, limits, refusals marked), in-namespace relay over a Unix socket, hardened non-root Chromium with its own sandbox, runner with privilege drop, resource limits, process-group timeout and untrusted-output handling.
 - Service workers are removed from pages before any script runs (Playwright's block setting alone let one register in testing).
 - Tests: 44 proxy tests (no browser) and 4 real-browser isolation tests; CI's browser job enables unprivileged user namespaces to run them.
+- Independent review fixes: a PID namespace per run (escapees die with the run; runs cannot see each other), a minimal read-only root via `pivot_root` (no host files or sockets), the proxy socket in a root-owned directory, result files read through directory handles, one request per plain-HTTP connection, bounded refusals (P3-00 Critical and P3-01/02/04 Medium among them; all fixed and tested).
 - Real-target browser testing remains disabled pending approval.
 
 ### Phase 4: credential vault
