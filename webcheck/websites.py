@@ -257,6 +257,7 @@ def website_public(site: Website, latest: Scan | None = None, **extra) -> dict:
             "created_at": site.created_at.isoformat() if site.created_at else None,
             "monitoring": {"enabled": bool(site.monitoring_enabled), "frequency": site.monitoring_frequency,
                            "next_scan_at": site.next_scan_at.isoformat() if site.next_scan_at else None},
+            "test_profile": dict(site.test_profile or {}),
             "latest_scan": scan_public(latest, include_result=False) if latest is not None else None}
     data.update(extra)
     return data
@@ -272,6 +273,9 @@ def start_website_scan(jobs, site: Website, *, trigger: str = "manual", client: 
     meta = {"user_id": actor_id or site.user_id, "website_id": site.id, "trigger": trigger, "owner_session": None}
     if actor_id is not None:
         meta["authorize"] = {"user_id": actor_id, "action": "scan.start"}   # re-checked in the INSERT (R-02)
-    return jobs.start(url, f"site:{site.id}", options or ScanOptions(), client,
+    if options is None:
+        from webcheck.test_profiles import scan_options_for
+        options = scan_options_for(site)
+    return jobs.start(url, f"site:{site.id}", options, client,
                       meta=meta,
                       rate_limited=(trigger == "manual"))

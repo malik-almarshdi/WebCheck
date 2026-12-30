@@ -153,9 +153,13 @@ class Website(Base):
     last_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Phase 2: an environment of the same project (composite FK; deleting it clears only this column)
     environment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # Phase 5: browser / credential / API / restricted-path settings (webcheck/test_profiles.py)
+    test_profile: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
     __table_args__ = (
         CheckConstraint(_in("monitoring_frequency", MONITORING_FREQUENCIES), name="ck_websites_frequency"),
+        CheckConstraint("jsonb_typeof(test_profile) = 'object' AND pg_column_size(test_profile) <= 16384",
+                        name="ck_websites_test_profile"),
         Index("ix_websites_due", "next_scan_at", postgresql_where=text("monitoring_enabled")),
         Index("uq_websites_project_url", "project_id", "normalized_url", unique=True),
         Index("ix_websites_project_name", "project_id", "name"),

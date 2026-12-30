@@ -110,6 +110,10 @@ def test_every_state_changing_route_is_audited(world):
         "projects.api_revoke_target": lambda: o.post(f"/api/targets/{target()}/revoke"),
         "websites.api_create": lambda: o.post("/api/websites", json={"url": site + "/api", "project_id": pid}),
         "websites.api_update": lambda: o.patch(f"/api/websites/{wid}", json={"name": "Renamed"}),
+        "websites.api_set_test_profile": lambda: o.put(f"/api/websites/{wid}/test-profile",
+                                                       json={"browser": True, "restricted_paths": ["/admin"]}),
+        "websites.test_profile_page": lambda: o.post(f"/websites/{wid}/test-profile",
+                                                     data={"csrf_token": token(o, "/websites"), "browser": "on"}),
         "websites.api_delete": lambda: o.delete(f"/api/websites/{new_site('/del')}"),
         "websites.api_scan": lambda: scan(o, f"/api/websites/{wid}/scan"),
         "websites.create_page": lambda: o.post("/websites", data={"csrf_token": token(o, "/websites"),
@@ -272,6 +276,7 @@ def test_every_route_including_pages_refuses_a_non_member(world, db):
 # ---- tester / admin / owner boundaries for every project-scoped change ------------------------------
 SCOPED_ACTIONS = {
     "websites.api_update": "website.update", "websites.edit_page": "website.update",
+    "websites.api_set_test_profile": "website.test_profile", "websites.test_profile_page": "website.test_profile",
     "websites.monitoring_page": "website.monitoring",
     "websites.api_delete": "website.delete", "websites.delete_page": "website.delete",
     "websites.api_scan": "scan.start", "websites.scan_page": "scan.start",
@@ -343,6 +348,8 @@ def test_role_boundaries_for_every_project_scoped_change(db, tmp_path, site, mon
             return r
         calls = {
             "websites.api_update": lambda: me.patch(f"/api/websites/{wid}", json={"name": "N"}),
+            "websites.api_set_test_profile": lambda: me.put(f"/api/websites/{wid}/test-profile", json={}),
+            "websites.test_profile_page": lambda: form(f"/websites/{wid}/test-profile"),
             "websites.edit_page": lambda: form(f"/websites/{wid}/edit", name="N2"),
             "websites.monitoring_page": lambda: form(f"/websites/{wid}/monitoring", enabled="1"),
             "websites.api_scan": lambda: scan(lambda: me.post(f"/api/websites/{wid}/scan")),

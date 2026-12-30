@@ -200,7 +200,8 @@ class BrowserRunner:
                         continue
         return found
 
-    def run(self, job: dict, policy: EgressPolicy, resolver=None) -> RunResult:
+    def run(self, job: dict, policy: EgressPolicy, resolver=None, secret_input: dict | None = None) -> RunResult:
+        """``secret_input``: a credential for the child, sent once over standard input (never on disk)."""
         problem = self.available()
         if problem:
             raise BrowserUnavailable(problem)
@@ -226,7 +227,7 @@ class BrowserRunner:
             sock = os.path.join(ctl, "proxy.sock")
             proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident)
             proxy.start()
-            job = {**job, "socket": "ctl/proxy.sock"}               # inside: relative to the mounted run dir
+            job = {**job, "socket": "ctl/proxy.sock", "stdin_secrets": secret_input is not None}
             job_path = os.path.join(work, "job.json")
             with open(job_path, "w", encoding="utf-8") as f:
                 json.dump(job, f)
@@ -244,10 +245,13 @@ class BrowserRunner:
             if ident:
                 cmd = ["setpriv", f"--reuid={ident[0]}", f"--regid={ident[1]}", "--clear-groups",
                        "--inh-caps=-all", "--bounding-set=-all", *cmd]
-            proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, start_new_session=True, preexec_fn=_limits)
+            proc = subprocess.Popen(cmd, cwd=ROOT, env=env,
+                                    stdin=subprocess.PIPE if secret_input is not None else subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                                    preexec_fn=_limits)
+            payload = json.dumps({k: str(v) for k, v in secret_input.items()}).encode() if secret_input else None
             try:
-                _, err = proc.communicate(timeout=self.timeout)
+                _, err = proc.communicate(input=payload, timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 _, err = b"", b""

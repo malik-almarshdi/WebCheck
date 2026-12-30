@@ -198,7 +198,8 @@ class SafeHttpClient:
         self.close()
 
     # ------------------------------------------------------------------ single attempt
-    def _fetch_once(self, url: str, method: str, read_body: bool, timeout, extra_headers: dict | None) -> FetchResult:
+    def _fetch_once(self, url: str, method: str, read_body: bool, timeout, extra_headers: dict | None,
+                    data: bytes | None = None, follow: bool = True) -> FetchResult:
         result = FetchResult(requested_url=url, final_url=url)
         current = url
         started = time.perf_counter()
@@ -220,7 +221,7 @@ class SafeHttpClient:
             try:
                 resp = self._session().request(
                     method, safe.url, timeout=timeout, allow_redirects=False, stream=True,
-                    headers=extra_headers,
+                    headers=extra_headers, data=data,
                 )
             except BlockedDestinationError as exc:
                 result.error = str(exc) if hop == 0 else f"Redirect to a blocked destination was refused: {exc}"
@@ -251,7 +252,7 @@ class SafeHttpClient:
                 return result
 
             try:
-                if resp.is_redirect and resp.headers.get("Location"):
+                if follow and resp.is_redirect and resp.headers.get("Location"):
                     nxt = urljoin(safe.url, resp.headers["Location"])
                     result.redirects.append({"from": safe.url, "to": nxt, "status": resp.status_code})
                     current = nxt
@@ -263,7 +264,7 @@ class SafeHttpClient:
                     self.rate_limiter.backoff()
                 result.headers = {k: v for k, v in resp.headers.items()}
                 result.content_type = resp.headers.get("Content-Type", "")
-                if method == "GET" and (read_body or resp.status_code in (403, 429, 503)):
+                if method != "HEAD" and (read_body or resp.status_code in (403, 429, 503)):
                     # error bodies are read (capped) so challenge pages can be recognised
                     limit = self.max_body_bytes if read_body else 65536
                     chunks, total = [], 0
@@ -325,6 +326,21 @@ class SafeHttpClient:
         if len(attempts) > 1:
             res.attempts = attempts
         return res
+
+    SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+    def api_request(self, url: str, method: str = "GET", body: bytes | None = None,
+                    extra_headers: dict | None = None, allow_unsafe: bool = False, timeout=None) -> FetchResult:
+        """One API request under the same SSRF rules (every hop validated, pinned connections).
+
+        Only GET, HEAD and OPTIONS unless ``allow_unsafe`` (an explicit, audited authorisation on the
+        website's test profile): state-changing requests are never sent by default. Unsafe methods never
+        follow redirects, so a redirect cannot turn one into a request somewhere else."""
+        method = method.upper()
+        if method not in self.SAFE_METHODS and not allow_unsafe:
+            raise ValueError(f"{method} requests change data and need explicit authorisation.")
+        return self._fetch_once(url, method, True, timeout or self.timeout, extra_headers, data=body,
+                                follow=method in self.SAFE_METHODS)
 
     def check(self, url: str, stop=None) -> FetchResult:
         """Lightweight existence check (links, images).

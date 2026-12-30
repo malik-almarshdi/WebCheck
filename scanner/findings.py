@@ -20,6 +20,7 @@ SEVERITY_LABELS = {
 
 # Check outcomes
 PASSED = "passed"
+SKIPPED = "skipped"
 FAILED = "failed"
 WARNING = "warning"
 
@@ -64,6 +65,7 @@ class CheckResult:
             "status": self.status,
             "summary": self.summary,
             "issue_count": len(self.findings),
+            "automation": _automation(self.check_id),
         }
 
 
@@ -140,3 +142,33 @@ IMPACT_BY_CHECK = {
     "broken_links": "Broken or unverifiable links frustrate visitors and waste search-engine crawl budget.",
     "broken_images": "Missing images make pages look broken and can hide important content.",
 }
+
+
+def _automation(check_id: str) -> str:
+    from .catalogue import CATALOGUE
+    entry = CATALOGUE.get(check_id)
+    return entry[2] if entry else "automated"
+
+
+def rebuild_summary(result: dict) -> dict:
+    """Recompute severity counts and check totals after more checks were appended (extended engines)."""
+    counts = {s: 0 for s in SEVERITY_ORDER}
+    for f in result.get("findings", []):
+        counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+    result["findings"].sort(key=lambda f: (SEVERITY_ORDER.index(f["severity"]), f.get("category", ""), f.get("url", "")))
+    checks = result.get("checks", [])
+    counted = [c for c in checks if c["status"] != SKIPPED]
+    s = result.setdefault("summary", {})
+    s.update({"total_issues": sum(v for k, v in counts.items() if k != INFO), "informational": counts[INFO],
+              "passed_checks": sum(1 for c in counted if c["status"] == PASSED),
+              "failed_checks": sum(1 for c in counted if c["status"] == FAILED),
+              "warning_checks": sum(1 for c in counted if c["status"] == WARNING),
+              "skipped_checks": sum(1 for c in checks if c["status"] == SKIPPED), "severity_counts": counts})
+    return result
+
+
+def append_checks(result: dict, checks: list) -> dict:
+    for c in checks:
+        result.setdefault("checks", []).append(c.to_dict())
+        result.setdefault("findings", []).extend(f.to_dict() for f in c.findings)
+    return rebuild_summary(result)

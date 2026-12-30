@@ -1,8 +1,10 @@
 """Runs inside the sandbox (no network but the relay): one browser job, results to the run directory.
 
 Reads ``job.json`` and writes ``results.json`` plus evidence files under ``out/``. The parent treats all
-of it as untrusted (``runner.py``). The job never contains credentials in Phase 3; Phase 5 adds login
-steps whose secrets are only used to fill fields and are masked in screenshots.
+of it as untrusted (``runner.py``). ``job.json`` never contains credentials: when the job says
+``stdin_secrets``, the credential arrives once on standard input (from the worker, never written to disk),
+is used only to sign in or to add auth headers **to the target origin only**, and every value is masked in
+screenshots (a screenshot showing one as text is withheld).
 
 Chromium is hardened: its own sandbox on, non-root, a fresh profile and context, the proxy for every
 request including loopback (``<-loopback>``), WebRTC limited to proxied TCP (and there is no UDP route
@@ -35,6 +37,41 @@ NO_SERVICE_WORKERS = """(() => {
 })();"""
 MAX_HTML = 2 * 1024 * 1024
 MAX_EVENTS = 200
+MAX_STDIN = 64 * 1024
+
+# Inventory collected from every page (forms, scripts, libraries): read-only DOM inspection
+INVENTORY = """() => {
+  const forms = Array.from(document.forms).slice(0, 50).map(f => ({
+    action: f.action || location.href, method: (f.getAttribute('method') || 'get').toLowerCase(),
+    inputs: Array.from(f.elements).slice(0, 100).map(e => ({name: (e.name || '').slice(0, 80),
+      type: (e.type || e.tagName || '').toLowerCase(), required: !!e.required,
+      autocomplete: (e.getAttribute('autocomplete') || '').slice(0, 40),
+      hasLabel: !!(e.labels && e.labels.length) || !!e.getAttribute('aria-label')})),
+    hidden_names: Array.from(f.querySelectorAll('input[type=hidden]')).map(e => (e.name || '').slice(0, 80)),
+    novalidate: f.noValidate}));
+  const scripts = Array.from(document.scripts).slice(0, 200).map(s => ({src: s.src || null,
+    integrity: s.integrity || null, crossorigin: s.crossOrigin || null}));
+  const styles = Array.from(document.querySelectorAll('link[rel~=stylesheet]')).slice(0, 200).map(l => ({
+    src: l.href, integrity: l.integrity || null}));
+  const libs = {};
+  const g = (f) => { try { return f(); } catch (e) { return undefined; } };
+  const v = {
+    jquery: g(() => window.jQuery && window.jQuery.fn && window.jQuery.fn.jquery),
+    'jquery-ui': g(() => window.jQuery && window.jQuery.ui && window.jQuery.ui.version),
+    angularjs: g(() => window.angular && window.angular.version && window.angular.version.full),
+    react: g(() => window.React && window.React.version),
+    vue: g(() => window.Vue && window.Vue.version),
+    lodash: g(() => window._ && window._.VERSION),
+    moment: g(() => window.moment && window.moment.version),
+    bootstrap: g(() => window.bootstrap && window.bootstrap.Tooltip && window.bootstrap.Tooltip.VERSION) ||
+               g(() => window.jQuery && window.jQuery.fn.tooltip && window.jQuery.fn.tooltip.Constructor.VERSION),
+    handlebars: g(() => window.Handlebars && window.Handlebars.VERSION),
+    dompurify: g(() => window.DOMPurify && window.DOMPurify.version),
+  };
+  for (const [k, x] of Object.entries(v)) if (typeof x === 'string') libs[k] = x.slice(0, 40);
+  const resources = g(() => performance.getEntriesByType('resource').slice(0, 500).map(r => r.name.slice(0, 500))) || [];
+  return {forms, scripts, styles, libraries: libs, resources};
+}"""
 
 
 def _direct_probe(host: str, port: int) -> dict:
@@ -168,6 +205,15 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
     from webcheck.browser.relay import Relay
     relay = Relay(os.path.join(os.path.dirname(run_dir), "ctl", "proxy.sock")).start()   # run_dir is .../work
     secrets = [s for s in job.get("secrets", []) if isinstance(s, str) and len(s) >= 4]
+    cred: dict = {}
+    if job.get("stdin_secrets"):
+        try:
+            cred = json.loads(sys.stdin.buffer.read(MAX_STDIN) or b"{}")
+        except ValueError:
+            cred = {}
+        sys.stdin.close()
+        secrets += [v for k, v in cred.items() if k not in ("kind",) and isinstance(v, str) and len(v) >= 4
+                    and k in SECRET_FIELDS]
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -182,11 +228,20 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
             context.add_init_script(NO_SERVICE_WORKERS)
             context.set_default_timeout(int(job.get("page_timeout_ms", 15000)))
             deadline = time.monotonic() + float(job.get("total_seconds", 120))
+            if cred and job.get("target_origin"):
+                result["login"] = _authenticate(context, job, cred, out_dir, secrets)
+                cred = {}                                           # not kept for the rest of the run
             for i, url in enumerate(job.get("pages", [])[: int(job.get("max_pages", 20))]):
                 if time.monotonic() > deadline:
                     result["stopped"] = "time limit"
                     break
                 result["pages"].append(_visit(context, i, url, job, out_dir, secrets))
+            if job.get("restricted_paths") and job.get("target_origin"):
+                result["restricted"] = [_restricted(context, job, p) for p in job["restricted_paths"][:20]]
+            result["cookies"] = [{"name": c["name"][:80], "domain": c["domain"][:200], "path": c["path"][:200],
+                                  "secure": c["secure"], "httpOnly": c["httpOnly"], "sameSite": c["sameSite"],
+                                  "session": c.get("expires", -1) in (-1, None)}
+                                 for c in context.cookies()[:100]]           # names and flags only, never values
             if job.get("page_probes"):
                 result["page_probes"] = _page_probes(context, job["page_probes"], job.get("probe_origin"))
             context.close()
@@ -222,6 +277,7 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
         rec["final_url"] = page.url
         rec["title"] = page.title()[:300]
         rec["links"] = page.eval_on_selector_all("a[href]", "els => els.slice(0, 500).map(e => e.href)")
+        rec["inventory"] = page.evaluate(INVENTORY)
         if job.get("html", True):
             html = page.content()[:MAX_HTML]
             name = f"page-{i}.html"
@@ -251,6 +307,87 @@ def _screenshot(page, i: int, job: dict, out_dir: str, secrets: list[str]) -> di
     page.screenshot(path=os.path.join(out_dir, name), full_page=False,
                     mask=[page.locator(sel) for sel in selectors], mask_color="#000000")
     return {"screenshot": name}
+
+
+SECRET_FIELDS = ("password", "token", "value", "username")
+
+
+def _origin(url: str) -> str:
+    from urllib.parse import urlsplit
+    p = urlsplit(url)
+    return f"{p.scheme}://{p.netloc}".lower()
+
+
+def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[str]) -> dict:
+    """Sign in with the credential. Header-type credentials are added only to requests for the target origin
+    (a third-party host on the page never sees them); a form login fills the fields and submits once."""
+    import base64
+    kind, target = cred.get("kind"), job["target_origin"].lower()
+    headers: dict[str, str] = {}
+    if kind == "http_basic":
+        raw = f"{cred.get('username', '')}:{cred.get('password', '')}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+    elif kind == "bearer_token":
+        headers["Authorization"] = f"Bearer {cred.get('token', '')}"
+    elif kind == "header":
+        headers[str(cred.get("name", "X-Api-Key"))[:100]] = str(cred.get("value", ""))
+    elif kind == "cookie":
+        context.add_cookies([{"name": str(cred.get("name", "session"))[:100], "value": str(cred.get("value", "")),
+                              "url": target + "/", "secure": target.startswith("https://"), "httpOnly": True,
+                              "sameSite": "Lax"}])
+        return {"kind": kind, "ok": True, "method": "cookie added for the target origin"}
+    if headers:
+        def add(route, request):
+            if _origin(request.url) == target:
+                route.continue_(headers={**request.headers, **headers})
+            else:
+                route.continue_()
+        context.route("**/*", add)
+        return {"kind": kind, "ok": True, "method": "header added for the target origin only"}
+    if kind != "form_login":
+        return {"kind": kind, "ok": False, "error": "unsupported credential kind"}
+    login_url = cred.get("login_url") or job.get("login_url") or target + "/login"
+    if _origin(login_url) != target:
+        return {"kind": kind, "ok": False, "error": "the sign-in page is not on the target origin"}
+    page = context.new_page()
+    out: dict = {"kind": kind, "url": login_url}
+    try:
+        page.goto(login_url, wait_until="load")
+        user_sel = cred.get("username_selector") or "input[type=email], input[name*=user i], input[name*=email i], input[type=text]"
+        pass_sel = cred.get("password_selector") or "input[type=password]"
+        page.locator(user_sel).first.fill(str(cred.get("username", "")))
+        page.locator(pass_sel).first.fill(str(cred.get("password", "")))
+        submit = cred.get("submit_selector") or "button[type=submit], input[type=submit], form button"
+        with page.expect_navigation(wait_until="load", timeout=int(job.get("page_timeout_ms", 15000))):
+            page.locator(submit).first.click()
+        out["final_url"] = page.url
+        ok_sel = cred.get("success_selector")
+        if ok_sel:
+            out["ok"] = page.locator(ok_sel).count() > 0
+        else:                                   # no success marker: still on a page with a password field = failed
+            out["ok"] = page.locator("input[type=password]").count() == 0
+        out.update(_screenshot(page, 900, job, out_dir, secrets))
+    except Exception as exc:                                   # noqa: BLE001 - reported
+        out["ok"] = False
+        out["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
+    finally:
+        page.close()
+    return out
+
+
+def _restricted(context, job: dict, path: str) -> dict:
+    """Visit a path this credential must not reach; record what came back (decided by the parent)."""
+    url = job["target_origin"].rstrip("/") + path
+    page = context.new_page()
+    try:
+        r = page.goto(url, wait_until="load")
+        body = (page.evaluate("() => document.body ? document.body.innerText.slice(0, 2000) : ''") or "")
+        return {"path": path, "status": r.status if r else None, "final_url": page.url,
+                "password_field": page.locator("input[type=password]").count() > 0, "text": body[:300]}
+    except Exception as exc:                                   # noqa: BLE001
+        return {"path": path, "error": f"{exc.__class__.__name__}"}
+    finally:
+        page.close()
 
 
 def _page_probes(context, urls: list[str], origin: str | None) -> list[dict]:

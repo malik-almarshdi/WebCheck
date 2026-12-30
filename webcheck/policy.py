@@ -46,6 +46,7 @@ PERMISSIONS: dict[str, str] = {
     "website.update": "admin",
     "website.monitoring": "admin",
     "website.delete": "admin",
+    "website.test_profile": "admin",
     "audit.view": "admin",
     "target.request": "admin",
     "project.rename": "owner",

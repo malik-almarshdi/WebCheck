@@ -255,6 +255,55 @@ def health_payload(user_id, site) -> dict:
     }
 
 
+def _profiles():
+    from webcheck.test_profiles import TestProfileService
+    return TestProfileService(_svc().db, _svc(), _svc().audit)
+
+
+@bp.get("/api/websites/<website_id>/test-profile")
+@login_required
+def api_test_profile(website_id):
+    try:
+        return jsonify({"ok": True, "profile": _profiles().get(current_user().id, website_id)})
+    except LookupError:
+        return _api_error("Website not found.", 404)
+
+
+@bp.put("/api/websites/<website_id>/test-profile")
+@login_required
+def api_set_test_profile(website_id):
+    from webcheck.test_profiles import ProfileError
+    try:
+        profile = _profiles().set(current_user().id, website_id, request.get_json(silent=True))
+    except LookupError:
+        return _api_error("Website not found.", 404)
+    except ProfileError as exc:
+        return _api_error(str(exc), 400)
+    return jsonify({"ok": True, "profile": profile})
+
+
+@bp.post("/websites/<website_id>/test-profile")
+@login_required
+def test_profile_page(website_id):
+    from webcheck.test_profiles import ProfileError
+    check_csrf()
+    f = request.form
+    data = {"browser": f.get("browser") == "on", "security_probes": f.get("security_probes") == "on",
+            "allow_unsafe_api": f.get("allow_unsafe_api") == "on", "confirm_unsafe": f.get("confirm_unsafe") == "on",
+            "restricted_paths": [p.strip() for p in (f.get("restricted_paths") or "").splitlines() if p.strip()]}
+    for key in ("credential_id", "login_url", "api_spec_url"):
+        if (f.get(key) or "").strip():
+            data[key] = f.get(key).strip()
+    try:
+        _profiles().set(current_user().id, website_id, data)
+        flash("Test profile saved.", "success")
+    except LookupError:
+        abort(404)
+    except ProfileError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("websites.detail_page", website_id=website_id))
+
+
 @bp.get("/api/websites/<website_id>/health")
 @login_required
 def api_health(website_id):
