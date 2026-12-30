@@ -7,8 +7,11 @@
 - **No race under concurrency.** Each attempt is reserved before the password is checked, under a per-address PostgreSQL advisory lock, so at most 10 checks per address start in any 15 minutes, across all processes. Before, concurrent attempts could all pass the check.
 - Refused attempts record nothing, so a lock lasts at most 15 minutes after the failures that caused it. Per-IP limits and identical answers for unknown addresses are unchanged.
 - Time comes from the database clock, so skewed web-process clocks cannot shorten or stretch a lock; a reservation waits at most 2 s on another for the same address and is then answered as locked (429), never a 500.
-- No migration. Counts use the existing `rate_limits` table (bucket prefix `login-lock:`); old `login-fail:` rows are ignored and purged. **Deploying clears existing lockouts**, and during a rolling deploy an address can get up to 20 attempts in one window.
-- Accepted and documented: a success also clears failures still in flight (I5-03, Low); targeted lockout of an address remains possible by design (I5-08).
+- No migration. Counts use the existing `rate_limits` table (bucket prefix `login-lock:`); old `login-fail:` rows are ignored and purged. **Upgrading clears existing lockouts**; upgrades from releases with the old counter already require stopping every old instance (P1), so the two counters never run side by side.
+- **A success no longer frees the slots of guesses in flight** (Phase 1, closes I5-03): attempts are pending until their password check ends; a success clears recorded failures and its own attempt only. Reservations are single-use tokens.
+- **Real and unknown addresses run the same SQL statements** on a failed sign-in (closes I5-09).
+- **`python -m webcheck unlock-signin EMAIL`**: audited operator unlock (replaces the Python snippet in OPERATIONS.md).
+- Accepted and documented: targeted lockout of an address remains possible by design (I5-08).
 
 ### Tests
 - `tests/test_lockout_issue5.py`: boundaries, the exact threshold, expiry, concurrency (threads, separate app instances and a deterministic blocked-reservation test), reset, enumeration, the per-IP limit, persistence, the app role, the database clock and the bounded wait. Time-dependent tests use a fixed clock (the database-clock and bounded-wait tests use real time on purpose, with bounds, no sleeps); the previously flaky enumeration test uses a fixed clock too.

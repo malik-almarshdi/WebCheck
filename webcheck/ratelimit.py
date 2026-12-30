@@ -32,6 +32,7 @@ import hmac
 import logging
 import math
 import time
+from dataclasses import dataclass
 
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -104,8 +105,11 @@ class SharedRateLimiter:
 # scan queue uses (QUEUE_LOCK_KEY), so the two can never wait on each other.
 _LOCK_CLASS = 0x57434C4B                      # "WCLK"
 _LOCK_BUCKET = text("SELECT pg_advisory_xact_lock(:cls, hashtext(:b))")
-_EXPIRE = text("DELETE FROM rate_limits WHERE bucket = :b AND window_start <= :cut")
-_SUM = text("SELECT coalesce(sum(hits), 0) FROM rate_limits WHERE bucket = :b AND window_start > :cut")
+_EXPIRE = text("DELETE FROM rate_limits WHERE bucket IN (:b, :p) AND window_start <= :cut")
+_SUM = text("SELECT coalesce(sum(hits), 0) FROM rate_limits WHERE bucket IN (:b, :p) AND window_start > :cut")
+_TAKE_PENDING = text("UPDATE rate_limits SET hits = hits - 1 "
+                     "WHERE bucket = :p AND window_start = :s AND hits > 0 RETURNING hits")
+_DROP_EMPTY = text("DELETE FROM rate_limits WHERE bucket = :p AND window_start = :s AND hits <= 0")
 _DB_SECOND = text("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
 # review I5-01: a reservation waits at most this long for another one on the same address, so waiting
 # requests cannot hold pooled connections for long; a timeout is answered as "locked" (fail closed).
@@ -113,40 +117,67 @@ LOCK_WAIT = "2s"
 _LOCK_WAIT = text(f"SET LOCAL lock_timeout = '{LOCK_WAIT}'")
 
 
+@dataclass
+class Reservation:
+    """One attempt's place in the count, returned by ``FailureLock.reserve`` (always truthy).
+
+    Single use: the first ``fail``/``succeed`` reports it; a repeated report changes nothing (entries of
+    one second are counts, so a second report would otherwise move another attempt's entry)."""
+    key: str
+    second: int
+    reported: bool = False
+
+    def __bool__(self) -> bool:
+        return True
+
+
 class FailureLock:
     """Exact failure count per key over a sliding window, for the sign-in lockout (issue #5).
 
-    Rows in ``rate_limits`` (bucket = name + HMAC of the key, as above) hold the number of failures
-    recorded in each whole second (``window_start`` = epoch second). A failure recorded in second
-    ``t`` counts while the current second is below ``t + window``: the window is exact to the
-    second, the same on both sides of any boundary.
+    Rows in ``rate_limits`` hold counts per whole second (``window_start`` = epoch second) in two
+    buckets per key (each ``name`` + HMAC of the key, as above): *recorded* failures, and *pending*
+    attempts whose password check is still running. An entry made in second ``t`` counts while the
+    current second is below ``t + window``: exact to the second, the same on both sides of any boundary.
+    The lock is ``recorded + pending >= limit``.
 
-    ``reserve`` is the only way to record a failure, and it is taken *before* the password is
-    checked: in one transaction, under an advisory lock for this key only, it counts the failures
-    still in the window and, if there are fewer than ``limit``, records one more and returns True.
-    The caller then checks the password and calls ``reset`` on success (which also removes this
-    reservation); on failure the reservation stays as the recorded failure. So at most ``limit``
-    password checks per key can start in any window, however many requests arrive at once, in
-    however many processes.
+    The caller ``reserve``s before checking the password: in one transaction, under an advisory lock
+    for this key only, it counts both buckets in the window and, if below ``limit``, adds one pending
+    attempt and returns a ``Reservation`` (None if locked). Then exactly one of:
 
-    A refused attempt records nothing, so a locked key unlocks ``window`` seconds after the
-    failures that locked it; hammering it does not extend the lock (no lock longer than
-    ``window`` from a burst).
+    * ``fail(reservation)`` moves that attempt from pending to recorded;
+    * ``succeed(reservation)`` deletes the recorded failures and that attempt only. Other attempts
+      still pending (concurrent guesses whose checks have not finished) stay counted, and are recorded
+      when they fail (Phase 1, closing review I5-03: a success no longer frees their slots).
+
+    So at most ``limit`` password checks per key can start in any window, however many requests arrive
+    at once, in however many processes, and a success never makes room for guesses already in flight.
+    An attempt that never reports (a crash) stays pending until the window passes: fail closed.
+
+    A refused attempt records nothing, so a locked key unlocks ``window`` seconds after the failures
+    that locked it; hammering it does not extend the lock.
 
     Time comes from the database (``clock_timestamp()``, review I5-02), so every process stamps and
-    expires failures on one clock; ``clock`` (a callable returning epoch seconds) or ``now=`` replace
-    it in tests. A reservation that waits longer than ``LOCK_WAIT`` for another one on the same key
-    is refused, as if the key were locked (review I5-01).
+    expires entries on one clock; ``clock`` (a callable returning epoch seconds) or ``now=`` replace it
+    in tests. A step that waits longer than ``LOCK_WAIT`` for another on the same key gives up: a
+    reservation is refused (as if locked, review I5-01), an outcome is left pending (fail closed).
     """
 
     def __init__(self, db, secret: str, name: str, limit: int, window: int, clock=None):
         if limit < 1 or window < 1:
             raise ValueError("limit and window must be at least 1")
         self._buckets = SharedRateLimiter(db, secret, name, limit, window)
+        self._pending = SharedRateLimiter(db, secret, f"{name}-pending", limit, window)
         self.db, self.name, self.limit, self.window, self.clock = db, name, limit, window, clock
 
     def bucket(self, key: str) -> str:
+        """The recorded-failures bucket."""
         return self._buckets.bucket(key)
+
+    def pending_bucket(self, key: str) -> str:
+        return self._pending.bucket(key)
+
+    def _keys(self, key: str) -> dict:
+        return {"b": self.bucket(key), "p": self.pending_bucket(key)}
 
     def _cut(self, s, now: float | None) -> tuple[int, int]:
         if now is None and self.clock is not None:
@@ -154,49 +185,76 @@ class FailureLock:
         sec = math.floor(now) if now is not None else int(s.execute(_DB_SECOND).scalar_one())
         return sec, sec - self.window              # rows with window_start <= cut have expired
 
-    def reserve(self, key: str, now: float | None = None) -> bool:
-        """Record one attempt as a failure if the key is not locked; False (nothing recorded) if it is."""
-        b = self.bucket(key)
+    def _locked_step(self, key: str, step, what: str, refused=None):
+        k = self._keys(key)
         try:
             with self.db.session() as s:
                 s.execute(_LOCK_WAIT)
-                s.execute(_LOCK_BUCKET, {"cls": _LOCK_CLASS, "b": b})   # one reservation per key at a time
-                sec, cut = self._cut(s, now)                             # time read after the wait
-                s.execute(_EXPIRE, {"b": b, "cut": cut})                 # keeps each key's rows to the window
-                if s.execute(_SUM, {"b": b, "cut": cut}).scalar_one() >= self.limit:
-                    return False
-                s.execute(_UPSERT, {"bucket": b, "start": sec})
-                return True
+                s.execute(_LOCK_BUCKET, {"cls": _LOCK_CLASS, "b": k["b"]})   # one step per key at a time
+                return step(s, k)
         except OperationalError as e:
-            if getattr(e.orig, "sqlstate", None) != "55P03":            # lock_not_available only
+            if getattr(e.orig, "sqlstate", None) != "55P03":                 # lock_not_available only
                 raise
-            log.warning("sign-in lockout reservation timed out", extra={"event": "lockout_wait_timeout"})
-            return False
+            log.warning(f"sign-in lockout {what} timed out", extra={"event": "lockout_wait_timeout"})
+            return refused
+
+    def reserve(self, key: str, now: float | None = None) -> Reservation | None:
+        """Count one attempt as pending if the key is not locked; None (nothing recorded) if it is."""
+        def step(s, k):
+            sec, cut = self._cut(s, now)                                     # time read after the wait
+            s.execute(_EXPIRE, {**k, "cut": cut})                            # keeps each key's rows to the window
+            if s.execute(_SUM, {**k, "cut": cut}).scalar_one() >= self.limit:
+                return None
+            s.execute(_UPSERT, {"bucket": k["p"], "start": sec})
+            return Reservation(key, sec)
+        return self._locked_step(key, step, "reservation")
+
+    def _take_pending(self, s, k, r: Reservation) -> bool:
+        taken = s.execute(_TAKE_PENDING, {"p": k["p"], "s": r.second}).first() is not None
+        s.execute(_DROP_EMPTY, {"p": k["p"], "s": r.second})
+        return taken
+
+    def fail(self, r: Reservation) -> None:
+        """The attempt failed: its pending entry becomes a recorded failure (same second)."""
+        if r.reported:
+            return
+        r.reported = True
+
+        def step(s, k):
+            if self._take_pending(s, k, r):            # gone = expired or cleared by an operator: nothing to move
+                s.execute(_UPSERT, {"bucket": k["b"], "start": r.second})
+        self._locked_step(r.key, step, "failure")
+
+    def succeed(self, r: Reservation) -> None:
+        """The attempt succeeded: forget the recorded failures and this attempt, not others in flight."""
+        if r.reported:
+            return
+        r.reported = True
+
+        def step(s, k):
+            s.execute(text("DELETE FROM rate_limits WHERE bucket = :b"), {"b": k["b"]})
+            self._take_pending(s, k, r)
+        self._locked_step(r.key, step, "success")
 
     def count(self, key: str, now: float | None = None) -> int:
+        """Recorded failures plus pending attempts in the window."""
         with self.db.session() as s:
             sec, cut = self._cut(s, now)
-            return int(s.execute(_SUM, {"b": self.bucket(key), "cut": cut}).scalar_one())
+            return int(s.execute(_SUM, {**self._keys(key), "cut": cut}).scalar_one())
+
+    def pending(self, key: str, now: float | None = None) -> int:
+        with self.db.session() as s:
+            sec, cut = self._cut(s, now)
+            return int(s.execute(_SUM, {"b": "", "p": self.pending_bucket(key), "cut": cut}).scalar_one())
 
     def locked(self, key: str, now: float | None = None) -> bool:
         return self.count(key, now) >= self.limit
 
     def reset(self, key: str) -> None:
-        """Forget every recorded failure for the key (a successful sign-in).
-
-        Also removes failures still in flight from concurrent attempts (review I5-03, accepted: at most
-        ``limit - 1`` extra checks, and only at the moment the real user signs in)."""
-        b = self.bucket(key)
-        try:
-            with self.db.session() as s:
-                s.execute(_LOCK_WAIT)
-                s.execute(_LOCK_BUCKET, {"cls": _LOCK_CLASS, "b": b})
-                s.execute(text("DELETE FROM rate_limits WHERE bucket = :b"), {"b": b})
-        except OperationalError as e:
-            if getattr(e.orig, "sqlstate", None) != "55P03":
-                raise
-            # the sign-in itself succeeded; the failures stay and expire on their own (fail closed)
-            log.warning("sign-in lockout reset timed out", extra={"event": "lockout_wait_timeout"})
+        """Operator unlock: forget everything for the key, recorded and pending."""
+        def step(s, k):
+            s.execute(text("DELETE FROM rate_limits WHERE bucket IN (:b, :p)"), k)
+        self._locked_step(key, step, "reset")
 
 
 def purge_old(db, older_than_seconds: int = 2 * 24 * 3600) -> int:

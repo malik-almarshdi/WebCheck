@@ -54,6 +54,7 @@ log = logging.getLogger("webcheck.auth")
 
 MIN_PASSWORD, MAX_PASSWORD = 10, 128
 MAX_FAILED = 10
+_NO_USER = uuid.UUID(int=0)                    # never a real account id (uuid4)
 LOCK_MINUTES = 15
 LOGIN_ATTEMPTS_PER_10_MIN = 30
 REGISTRATIONS_PER_HOUR = 10
@@ -157,10 +158,12 @@ class AuthService:
             self._audit_now(action="auth.login", outcome="denied", details={"reason": "rate_limited"}, client=client)
             raise AuthError("Too many sign-in attempts. Please wait a few minutes and try again.", 429)
         email = normalise_email(email)
-        # Reserve this attempt as a failure *before* checking the password (issue #5): at most MAX_FAILED
-        # checks per address can start in any LOCK_MINUTES, even when many arrive at once. A success
-        # removes it (reset below); a failure keeps it. Same path whether or not the account exists.
-        if not self.failures.reserve(email):
+        # Reserve this attempt *before* checking the password (issue #5): at most MAX_FAILED checks per
+        # address can start in any LOCK_MINUTES, even when many arrive at once. Exactly one outcome
+        # follows: fail() records it, succeed() clears the recorded failures and this attempt only
+        # (attempts still in flight stay counted). Same path whether or not the account exists.
+        reservation = self.failures.reserve(email)
+        if reservation is None:
             log.warning("sign-in to locked address", extra={"event": "login_locked", "client": client})
             self._audit_now(action="auth.login", outcome="denied", details={"reason": "locked"}, client=client)
             raise AuthError(f"Too many failed sign-ins for this e-mail address. "
@@ -169,18 +172,21 @@ class AuthService:
             user = s.scalar(select(User).where(func.lower(User.email) == email.lower()))
         if user is None:
             check_password_hash(_DUMMY_HASH, password or "")           # same cost as a real check
+            self.failures.fail(reservation)
+            self._touch_failures(None)                                  # same statements as a real one (I5-09)
             log.info("sign-in failed", extra={"event": "login_failed", "reason": "unknown", "client": client})
             # the attempted e-mail is not stored: it may be a mistyped password or a stranger's address
             self._audit_now(action="auth.login", outcome="failure", details={"reason": "unknown_account"},
                             client=client)
             raise AuthError(GENERIC_LOGIN_ERROR, 401)
         password_ok = check_password_hash(user.password_hash, password or "")
-        if not password_ok or not user.is_active:               # the reservation stays as the failure
+        if not password_ok or not user.is_active:
+            self.failures.fail(reservation)
             self._record_failure(user.id, client)
             self._audit_now(actor_id=user.id, actor_email=user.email, action="auth.login", outcome="failure",
                             details={"reason": "password" if not password_ok else "inactive"}, client=client)
             raise AuthError(GENERIC_LOGIN_ERROR, 401)
-        self.failures.reset(email)
+        self.failures.succeed(reservation)
         values = {"failed_logins": 0, "locked_until": None, "last_login_at": _now()}
         if needs_rehash(user.password_hash):                 # upgrade older, cheaper hashes (F-07)
             values["password_hash"] = hash_password(password)
@@ -191,10 +197,16 @@ class AuthService:
         self._audit_now(actor_id=user.id, actor_email=user.email, action="auth.login", client=client)
         return user
 
-    def _record_failure(self, user_id, client: str) -> None:
-        """Per-account failure count, for information only (the lockout itself is the shared limiter)."""
+    def _touch_failures(self, user_id) -> None:
+        """The per-account failure count, for information only (the lockout is the shared limiter). For an
+        unknown address the same UPDATE runs against an id that cannot exist, so both paths run the same
+        statements (review I5-09)."""
         with self.db.session() as s:
-            s.execute(update(User).where(User.id == user_id).values(failed_logins=User.failed_logins + 1))
+            s.execute(update(User).where(User.id == (user_id or _NO_USER))
+                      .values(failed_logins=User.failed_logins + 1))
+
+    def _record_failure(self, user_id, client: str) -> None:
+        self._touch_failures(user_id)
         log.info("sign-in failed", extra={"event": "login_failed", "reason": "password",
                                           "user_id": str(user_id), "client": client})
 

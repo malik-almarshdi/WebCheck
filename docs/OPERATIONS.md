@@ -181,27 +181,23 @@ does not measure how long a production-sized restore takes.
 ## 6. Routine procedures
 
 **Clearing a sign-in lockout early.** An address unlocks by itself 15 minutes after its tenth failure
-(docs/SECURITY.md, sign-in lockout). To clear it sooner, for a user you have verified, run this with the
-production settings (`WEBCHECK_DATABASE_URL` as the app role, `WEBCHECK_SECRET_KEY` as the web app's):
+(docs/SECURITY.md, sign-in lockout). To clear it sooner, for a user whose identity you have verified:
 
 ```sh
-python - user@example.com <<'PY'
-import os, sys
-from webcheck import auth
-from webcheck.db import Database
-from webcheck.ratelimit import FailureLock
-db = Database(os.environ["WEBCHECK_DATABASE_URL"])
-lock = FailureLock(db, os.environ["WEBCHECK_SECRET_KEY"], "login-lock", auth.MAX_FAILED, auth.LOCK_MINUTES * 60)
-lock.reset(sys.argv[1])
-print("failures left:", lock.count(sys.argv[1]))          # 0 = unlocked
-db.dispose()
-PY
+WEBCHECK_DATABASE_URL=... WEBCHECK_SECRET_KEY=... python -m webcheck unlock-signin user@example.com
 ```
 
-The key must be the web app's secret: the stored keys are HMACs of the address with it. The reset waits at most 2 s for a sign-in in progress on that address; it prints the failures left (0 means unlocked). Record the manual unlock and who asked for it in your ticketing system. Rows from the
-previous counter (bucket prefix `login-fail:`) are no longer read and are purged by the maintenance task.
-Deploying this change therefore clears existing lockouts, and while old and new web processes run side
-by side an address can get up to 20 attempts in one window: finish the rollout promptly (review I5-06).
+Use the app role's URL and the web app's `WEBCHECK_SECRET_KEY`: the stored keys are HMACs of the
+address with it, so with another key nothing matches (the command warns when it finds nothing). It
+clears recorded failures and attempts in flight, prints the count before and after, exits 1 if a
+sign-in held the address for more than 2 s (run it again), and writes an `auth.unlock` audit event
+(before/after counts, whether an account exists; no address). Record who asked for the unlock in your
+ticketing system.
+
+Rows from the earlier approximate counter (bucket prefix `login-fail:`, releases up to P0) are not
+read and are purged by the maintenance task, so upgrading clears existing lockouts. Upgrades from
+those releases already require stopping every old instance (next paragraph), so old and new counters
+never run side by side (review I5-06).
 
 **Upgrading from a version before P1 (schema below 0014).** Stop **every** old web app instance before
 running the migration. Old instances keep running their own stale-scan recovery, which marks every

@@ -230,7 +230,9 @@ def test_the_lock_is_stored_hashed_survives_restart_and_is_purged(db, tmp_path):
     past = 1_700_000_100                                # 2023: old enough for the real-clock purge
     lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(past))
     for _ in range(LIMIT):
-        assert lock.reserve("Victim@Example.com ")
+        r = lock.reserve("Victim@Example.com ")
+        assert r
+        lock.fail(r)
     again = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(past + 1))   # "restart"
     assert again.locked("victim@example.com") and not again.reserve("VICTIM@example.com")
     with db.session() as s:
@@ -312,7 +314,7 @@ def test_a_reservation_waits_for_one_in_progress_and_sees_its_failures(db):
             tx.rollback()
         holder.close()
     t.join(20)
-    assert result == [False]                            # it saw the committed failures and refused
+    assert result == [None]                             # it saw the committed failures and refused
 
 
 # ---- review I5-02: one clock for every process -----------------------------------------------------------
@@ -394,3 +396,153 @@ def test_only_a_lock_timeout_is_answered_as_locked(db, monkeypatch):
     with pytest.raises(OperationalError) as e:
         lock.reserve("a@example.com")
     assert e.value.orig.sqlstate == "57014"
+
+
+
+# ---- Phase 1: a success no longer frees the slots of attempts still in flight (closes review I5-03) -----
+def test_a_success_keeps_other_attempts_in_flight_counted(db):
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    recorded = [lock.reserve("a@example.com") for _ in range(3)]
+    for r in recorded:
+        lock.fail(r)
+    in_flight = [lock.reserve("a@example.com") for _ in range(5)]      # checks still running
+    mine = lock.reserve("a@example.com")
+    assert lock.count("a@example.com") == 9 and lock.pending("a@example.com") == 6
+    lock.succeed(mine)                                                 # the real user signs in
+    assert lock.count("a@example.com") == 5 and lock.pending("a@example.com") == 5   # 3 recorded + mine gone
+    for r in in_flight:
+        lock.fail(r)                                                   # the guesses fail afterwards
+    assert lock.count("a@example.com") == 5 and lock.pending("a@example.com") == 0
+
+
+def test_a_success_during_a_burst_does_not_hand_the_attacker_new_checks(app, db, monkeypatch):
+    """End to end: 9 wrong guesses are inside the password check when the real user signs in. Before
+    Phase 1 the success cleared their reservations, so the attacker got 10 more checks in the window;
+    now they stay counted, and the attacker gets exactly one more (10 in all)."""
+    register(app.test_client())
+    svc = app.extensions["webcheck_auth"]
+    real = auth_mod.check_password_hash
+    inside, go = threading.Semaphore(0), threading.Event()
+    checks = []
+
+    def gated(h, p):
+        if p == WRONG:
+            checks.append(1)
+            inside.release()
+            assert go.wait(30)
+        return real(h, p)
+    monkeypatch.setattr(auth_mod, "check_password_hash", gated)
+    monkeypatch.setattr(svc.limiter, "limit", 1000)
+    codes = []
+
+    def guess():
+        try:
+            svc.authenticate("ana@example.com", WRONG, "10.0.0.9")
+        except auth_mod.AuthError as e:
+            codes.append(e.status)
+    burst = [threading.Thread(target=guess) for _ in range(LIMIT - 1)]
+    [t.start() for t in burst]
+    for _ in range(LIMIT - 1):
+        assert inside.acquire(timeout=30)                              # all 9 are inside the check
+    assert svc.authenticate("ana@example.com", PASSWORD, "10.0.0.1")   # the real user, meanwhile
+    go.set()
+    [t.join(30) for t in burst]
+    assert codes == [401] * (LIMIT - 1)
+    assert svc.failures.count("ana@example.com") == LIMIT - 1          # the 9 still count
+    with pytest.raises(auth_mod.AuthError):                            # one more check ...
+        svc.authenticate("ana@example.com", WRONG, "10.0.0.9")
+    with pytest.raises(auth_mod.AuthError) as e:                       # ... then locked
+        svc.authenticate("ana@example.com", WRONG, "10.0.0.9")
+    assert e.value.status == 429 and len(checks) == LIMIT
+
+
+def test_an_attempt_that_never_reports_counts_until_the_window_passes(db):
+    lock = FailureLock(db, "secret", "login-lock", 2, WINDOW)
+    lock.reserve("k", now=BOUNDARY)                                    # e.g. the process died mid-check
+    lock.reserve("k", now=BOUNDARY)
+    assert lock.locked("k", now=BOUNDARY + WINDOW - 1)                 # fail closed
+    assert not lock.locked("k", now=BOUNDARY + WINDOW)
+
+
+def test_an_outcome_after_an_operator_reset_records_nothing(db):
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    r = lock.reserve("k")
+    lock.reset("k")                                                    # operator unlock
+    lock.fail(r)
+    assert lock.count("k") == 0
+
+
+def test_each_outcome_moves_only_its_own_attempt(db):
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    a, b = lock.reserve("k"), lock.reserve("k")
+    lock.fail(a)
+    lock.fail(a)                                                       # a duplicate report moves nothing more
+    assert lock.count("k") == 2 and lock.pending("k") == 1
+    lock.succeed(b)
+    assert lock.count("k") == 0
+
+
+# ---- Phase 1: equal work for real and unknown addresses (review I5-09) -----------------------------------
+def test_real_and_unknown_failures_run_the_same_statements(app, db):
+    from sqlalchemy import event
+    register(app.test_client())
+    svc = app.extensions["webcheck_auth"]
+    engine = app.extensions["webcheck_db"].engine
+
+    def statements(email):
+        seen = []
+
+        def record(conn, cursor, statement, *a):
+            seen.append(statement.split()[0].upper())
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            with pytest.raises(auth_mod.AuthError):
+                svc.authenticate(email, WRONG, "10.0.0.9")
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        return seen
+    real, ghost = statements("ana@example.com"), statements("ghost@example.com")
+    assert real == ghost, (real, ghost)
+
+
+# ---- Phase 1: operator unlock command ---------------------------------------------------------------------
+def _cli(db, *args, secret="s" * 48):
+    import os
+    import subprocess
+    import sys
+    env = {**os.environ, "WEBCHECK_DATABASE_URL": db.url}
+    env.pop("WEBCHECK_SECRET_KEY", None)
+    if secret is not None:
+        env["WEBCHECK_SECRET_KEY"] = secret
+    return subprocess.run([sys.executable, "-m", "webcheck", *args], env=env, capture_output=True, text=True,
+                          timeout=120, cwd=os.path.dirname(os.path.dirname(__file__)))
+
+
+def test_the_unlock_command_clears_the_lock_and_is_audited(db):
+    from test_auth import SECRET
+    lock = FailureLock(db, SECRET, "login-lock", LIMIT, WINDOW)
+    for _ in range(LIMIT):
+        lock.fail(lock.reserve("Ana@Example.com"))
+    lock.reserve("ana@example.com") or None                            # refused: locked
+    pending = FailureLock(db, SECRET, "login-lock", LIMIT + 5, WINDOW).reserve("ana@example.com")  # in flight
+    assert pending and lock.count("ana@example.com") == LIMIT + 1
+    r = _cli(db, "unlock-signin", " ANA@example.com ", secret=SECRET)
+    assert r.returncode == 0, r.stderr
+    assert "11 failed or in-flight sign-in(s) in the window before, 0 now." in r.stdout
+    assert lock.count("ana@example.com") == 0
+    with db.session() as s:
+        row = s.execute(text("select details, client from audit_events where action = 'auth.unlock'")).one()
+    assert row.client == "cli" and row.details["before"] == LIMIT + 1 and row.details["after"] == 0
+    assert "ana@example.com" not in str(row.details).lower()
+
+
+def test_the_unlock_command_needs_the_secret_and_warns_on_a_mismatch(db):
+    from test_auth import SECRET
+    lock = FailureLock(db, SECRET, "login-lock", LIMIT, WINDOW)
+    for _ in range(LIMIT):
+        lock.fail(lock.reserve("ana@example.com"))
+    r = _cli(db, "unlock-signin", "ana@example.com", secret=None)
+    assert r.returncode == 2 and "WEBCHECK_SECRET_KEY" in r.stderr
+    r = _cli(db, "unlock-signin", "ana@example.com", secret="another-key-" * 4)
+    assert r.returncode == 0 and "check that WEBCHECK_SECRET_KEY is the web app's" in r.stderr
+    assert lock.locked("ana@example.com")                              # nothing cleared under a wrong key

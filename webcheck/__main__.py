@@ -22,6 +22,9 @@ Commands:
                          WEBCHECK_WORKER_DB_ROLE when set. Exit status 1 if anything failed.
     deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
     activate-user EMAIL    allow a deactivated account to sign in again. Audited.
+    unlock-signin EMAIL    clear an address's sign-in lockout (failures and attempts in flight) at once.
+                         Needs WEBCHECK_SECRET_KEY (the web app's: the stored keys are HMACs with it).
+                         Prints the count before and after. Audited.
 
 The database URL comes from WEBCHECK_DATABASE_URL and is never printed.
 """
@@ -75,6 +78,8 @@ def main(argv: list[str]) -> int:
         return _set_admin(url, argv[1:], cmd == "grant-admin")
     if cmd in ("deactivate-user", "activate-user"):
         return _set_active(url, argv[1:], cmd == "activate-user")
+    if cmd == "unlock-signin":
+        return _unlock_signin(url, argv[1:])
     print(__doc__, file=sys.stderr)
     return 2
 
@@ -189,6 +194,44 @@ def _set_active(url: str, args: list[str], value: bool) -> int:
     print(f"{args[0].strip()} is {'active' if value else 'deactivated'}"
           + ("" if value else f"; {revoked} session(s) ended") + ".")
     return 0
+
+
+def _unlock_signin(url: str, args: list[str]) -> int:
+    from sqlalchemy import func, select
+
+    from webcheck import auth
+    from webcheck.audit import AuditLog
+    from webcheck.db import Database
+    from webcheck.models import User
+    from webcheck.ratelimit import FailureLock
+    if len(args) != 1:
+        print("Usage: python -m webcheck unlock-signin EMAIL", file=sys.stderr)
+        return 2
+    secret = os.environ.get("WEBCHECK_SECRET_KEY", "")
+    if not secret:
+        print("Set WEBCHECK_SECRET_KEY to the web app's secret key first (the lockout's keys are HMACs "
+              "with it; with another key nothing would match).", file=sys.stderr)
+        return 2
+    email = auth.normalise_email(args[0])
+    db = Database(url, pool_size=1)
+    try:
+        lock = FailureLock(db, secret, "login-lock", auth.MAX_FAILED, auth.LOCK_MINUTES * 60)
+        before = lock.count(email)
+        lock.reset(email)
+        after = lock.count(email)
+        with db.session() as s:
+            uid = s.scalar(select(User.id).where(func.lower(User.email) == email.lower()))
+        AuditLog(db).record_now(action="auth.unlock", target_type="user" if uid else None,
+                                target_id=str(uid) if uid else None, client="cli",
+                                details={"before": before, "after": after, "account_exists": uid is not None})
+    finally:
+        db.dispose()
+    print(f"{email}: {before} failed or in-flight sign-in(s) in the window before, {after} now"
+          + ("." if after == 0 else " (a sign-in held the lock for more than 2 s; run it again)."))
+    if before == 0:
+        print("Nothing was recorded for this address under this secret key. If the user is still refused, "
+              "check that WEBCHECK_SECRET_KEY is the web app's.", file=sys.stderr)
+    return 0 if after == 0 else 1
 
 
 if __name__ == "__main__":
