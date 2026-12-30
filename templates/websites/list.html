@@ -15,9 +15,15 @@
   <div class="section-label">Add a website</div>
   <form method="post" action="{{ url_for('websites.create_page') }}" class="row g-2 align-items-end" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <div class="col-md-4"><label for="name" class="form-label">Name <span class="muted">(optional)</span></label>
+    <div class="col-md-3"><label for="name" class="form-label">Name <span class="muted">(optional)</span></label>
       <input id="name" name="name" class="form-control" maxlength="100" placeholder="Company site"></div>
-    <div class="col-md-6"><label for="url" class="form-label">Address</label>
+    {% if projects|length > 1 %}
+    <div class="col-md-3"><label for="project_id" class="form-label">Project</label>
+      <select id="project_id" name="project_id" class="form-select">
+        {% for p in projects %}<option value="{{ p.id }}" {% if selected_project == p.id or (not selected_project and p.personal) %}selected{% endif %}>{{ p.name }}{% if p.personal %} (personal){% endif %}</option>{% endfor %}
+      </select></div>
+    {% endif %}
+    <div class="col-md-{{ 4 if projects|length > 1 else 7 }}"><label for="url" class="form-label">Address</label>
       <input id="url" name="url" class="form-control" inputmode="url" maxlength="2048" placeholder="https://www.example.com" required></div>
     <div class="col-md-2"><button class="btn btn-primary btn-glow w-100" type="submit"><i class="bi bi-plus-lg"></i> Add</button></div>
   </form>
@@ -36,7 +42,7 @@
       <tbody>
       {% for site in sites %}{% set last = latest.get(site.id) %}
         <tr>
-          <td><a class="site-name" href="{{ url_for('websites.detail_page', website_id=site.id) }}">{{ site.name }}</a><div class="site-url">{{ site.url }}</div></td>
+          <td><a class="site-name" href="{{ url_for('websites.detail_page', website_id=site.id) }}">{{ site.name }}</a><div class="site-url">{{ site.url }}</div>{% if project_names|length > 1 and project_names.get(site.project_id|string) %}<div class="muted small"><i class="bi bi-people"></i> {{ project_names.get(site.project_id|string) }}</div>{% endif %}</td>
           <td>{% if site.monitoring_enabled %}<span class="st st-completed"><i class="bi bi-broadcast"></i> {{ site.monitoring_frequency|capitalize }}</span>{% else %}<span class="st st-none">Off</span>{% endif %}</td>
           <td>{{ scan_status(last) }}{% if last %} <span class="muted small ms-1">{{ last.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</span>{% endif %}</td>
           <td class="text-end">{{ last.total_issues if last and last.total_issues is not none else '—' }}</td>

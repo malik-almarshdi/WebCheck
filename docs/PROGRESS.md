@@ -21,9 +21,22 @@ without the repository owner's approval; `main` is not touched; nothing is deplo
 | 7. Functional and security checks | **Done**: cookies, CORS, TLS, disclosure, XSS/SQL indicators (partial), browser functional checks; catalogue with automated/partial/manual and OWASP mapping | `scanner/security_extra.py`, `catalogue.py` | same |
 | 8. Dependency, licence and asset audit | **Done**: SRI, third-party hosts, curated advisories, licences | `scanner/assets.py` | same |
 | 9. Reporting | **Done**: HTML and PDF with executive summary, scope, coverage, comparison, retest, evidence, limitations; finding review (migration `0023`) | `reporting/context.py`, `pdf_report.py`, `templates/report.html`, `webcheck/reviews.py` | `tests/test_engines_db_p5.py` |
-| 10. Dashboard and UX | **Done** for these features: website page panels (profile, coverage, findings + review, retest, evidence, reports) | `templates/websites/_testing.html` | page assertions in the DB test |
+| 10. Dashboard and UX | **Done**: website page panels (profile, coverage, findings + review, retest, evidence, reports); project pages (members, test logins, environments, retention, internal targets, audit); administration page (accounts, target approvals, audit); project picker when adding a website | `templates/websites/_testing.html`, `templates/projects/`, `templates/admin.html`, `webcheck/web_pages.py`, `static/js/manage.js` | `tests/e2e/test_ui_workflow.py` (the whole workflow through the pages in Chromium) |
 | 11. Operational readiness | **Done** for these features: worker requirements, demo runbook | `docs/OPERATIONS.md` §7–8, `demo/` | demo run (final report) |
 | 12–13. Verification and final review | Ongoing per phase | | |
+
+## Integrating the pull requests (verified 2026-12-30)
+
+| Order | PR | Branch → base | Depends on | Notes |
+| --- | --- | --- | --- | --- |
+| 1 | #6 | `fix/issue-5-lockout-window` → `feature/m1-quality-platform` | — | Sign-in lockout (Phase 1) |
+| 2 | #7 | `feature/platform-completion` → `feature/m1-quality-platform` | #6 (contains its commits) | Phases 2–4; after #6 its diff is Phases 2–4 only |
+| 3 | #8 | `feature/testing-engines` → `feature/platform-completion` | #7 | Phases 5–11 and the product pages; **retarget to `feature/m1-quality-platform` after #7 is merged** (GitHub does it automatically only if the base branch is deleted) |
+
+Simulated in a scratch worktree: merging #6, then #7, then #8 into `feature/m1-quality-platform` gives no
+conflicts, and the result is identical to #8's head (migrations 0001–0023 in one chain). Use merge commits
+(not squash or rebase) for #6 and #7: a squash would rewrite the commits #7 and #8 contain and make their
+diffs conflict. Merging `feature/m1-quality-platform` into `main` is a separate decision.
 
 ## Phase 1: what was resolved
 

@@ -170,6 +170,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             keys = _vault.load_keys(settings.vault_key_dir, private=False, production=settings.is_production,
                                     current=settings.vault_current_key)
         app.extensions["webcheck_credentials"] = CredentialService(db, projects, audit, keys)
+        from webcheck.web_pages import bp as pages_bp
+        app.register_blueprint(pages_bp)
     if store is None:
         log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
                  extra={"event": "persistence_disabled"})

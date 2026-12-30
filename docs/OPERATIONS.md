@@ -307,6 +307,19 @@ tests needs the confirmation box (or `confirm_unsafe: true`) and appears in the 
 
 Everything below runs on one machine, on loopback, with invented data. Nothing connects to another host.
 
+**One command** (an empty database owned by the owner role; app and worker roles as in §1):
+
+```bash
+WEBCHECK_DATABASE_URL=postgresql://webcheck:…@127.0.0.1:5432/webcheck_demo \
+WEBCHECK_APP_DATABASE_URL=postgresql://webcheck_app:…@127.0.0.1:5432/webcheck_demo \
+WEBCHECK_WORKER_DATABASE_URL=postgresql://webcheck_worker:…@127.0.0.1:5432/webcheck_demo \
+PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers sudo -E demo/run_demo.sh
+```
+
+It migrates, grants the roles, creates a development vault key, starts the demo shop, the web app and one
+worker, runs the whole workflow and leaves everything running for you to explore (Ctrl+C stops it). The same,
+step by step:
+
 ```bash
 # 1. PostgreSQL 16 with WebCheck's roles (see §1), then the schema
 export WEBCHECK_DATABASE_URL=postgresql://webcheck:…@127.0.0.1:5432/webcheck_demo

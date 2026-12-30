@@ -110,6 +110,71 @@ def _read_untrusted(path: str, limit: int, dir_fd: int | None = None) -> bytes:
         os.close(fd)
 
 
+def _proc_status(pid: int) -> dict | None:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            stat = f.read()
+        with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+            status = f.read()
+    except OSError:
+        return None
+    rest = stat.rsplit(")", 1)[1].split()                    # fields after "(comm)": state, ppid, pgrp, session
+    uid = next((int(line.split()[1]) for line in status.splitlines() if line.startswith("Uid:")), -1)
+    return {"ppid": int(rest[1]), "sid": int(rest[3]), "uid": uid}
+
+
+def sweep_orphans(uid: int, base_dir: str | None = None, max_age: float = 600.0) -> dict:
+    """Review P3-17: end browser sandboxes whose worker died, and remove their run directories.
+
+    Every process of the browser user descends from the worker that started its run. If that worker dies, the
+    run's processes are re-parented to PID 1: a browser-user process whose first ancestor of another user is PID 1
+    (or missing) is orphaned and killed. Live runs of other workers on the same host keep their worker as an
+    ancestor and are never touched (a subreaper other than PID 1 also keeps them: the fail-safe direction). Run directories (``wcb-*``) older
+    than ``max_age`` (longer than any run's time limit) are removed."""
+    killed, removed = [], []
+    procs = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            st = _proc_status(int(name))
+            if st:
+                procs[int(name)] = st
+    for pid, st in procs.items():
+        if st["uid"] != uid:
+            continue
+        # walk up through the browser user's own processes (the sandbox, Chromium's own sessions) to the first
+        # process of another user: the worker that started the run, or PID 1 if that worker is gone
+        cur, seen = pid, set()
+        while cur in procs and procs[cur]["uid"] == uid and cur not in seen:
+            seen.add(cur)
+            cur = procs[cur]["ppid"]
+        if cur > 1 and cur in procs:
+            continue                                         # a live worker still owns this run
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed.append(pid)
+        except (ProcessLookupError, PermissionError):
+            pass
+    base = base_dir or tempfile.gettempdir()
+    now = time.time()
+    try:
+        names = os.listdir(base)
+    except OSError:
+        names = []
+    for name in names:
+        path = os.path.join(base, name)
+        if name.startswith("wcb-") and os.path.isdir(path) and not os.path.islink(path):
+            try:
+                if now - os.lstat(path).st_mtime > max_age:
+                    shutil.rmtree(path, ignore_errors=True)
+                    removed.append(name)
+            except OSError:
+                pass
+    if killed or removed:
+        log.warning("orphaned browser sandboxes cleaned up", extra={"event": "browser_sweep",
+                                                                    "processes": len(killed), "dirs": len(removed)})
+    return {"processes": killed, "dirs": removed}
+
+
 class BrowserRunner:
     def __init__(self, browser_user: str = "wcbrowser", browsers_path: str | None = None,
                  timeout_seconds: float = 180.0, base_dir: str | None = None, limits: Limits | None = None):
@@ -132,6 +197,13 @@ class BrowserRunner:
         if pw.pw_uid == 0:
             raise BrowserUnavailable("the browser user must not be root")
         return pw.pw_uid, pw.pw_gid
+
+    def sweep(self) -> dict:
+        """Clean up after workers that died mid-run (P3-17); safe to call at any time from any worker."""
+        ident = self._identity()
+        if ident is None:
+            return {"processes": [], "dirs": []}
+        return sweep_orphans(ident[0], self.base_dir, max_age=self.timeout + 300)
 
     def available(self) -> str | None:
         """Why isolated browser runs cannot start here, or None."""

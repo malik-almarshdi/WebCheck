@@ -44,6 +44,13 @@ Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.
 - **HTML report** (`/scans/<id>/report`) and an extended **PDF**: executive summary and risk rating, scope and method, test coverage with automation levels and OWASP mapping, comparison with the previous scan and the retest outcome, evidence index with SHA-256, limitations. Optional `WEBCHECK_ORG_NAME` adds "Prepared for …".
 - **Website page**: test profile form, coverage table, findings with review controls, Retest, evidence downloads, report links.
 
+### Product pages and operations
+- **Projects** (`/projects`, `/projects/<id>`): create projects, add members and change roles, store test logins in the vault (write-only), environments, retention, internal-target requests, the project's audit trail. Every action calls the existing JSON API; sections a role cannot see are left out.
+- **Administration** (`/admin`, platform administrators): accounts (deactivate, activate, unlock sign-in), internal-target approvals (two-person rule), the full audit trail.
+- Adding a website asks which project it belongs to.
+- **P3-17 fixed in code**: workers end sandboxes whose worker died and remove stale run directories, without touching live runs.
+- `demo/run_demo.sh`: the whole local demonstration in one command.
+
 ## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
 
 ### Security

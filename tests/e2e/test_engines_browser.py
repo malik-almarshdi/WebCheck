@@ -195,3 +195,20 @@ def test_p5r04_header_credential_is_not_carried_over_a_redirect_to_another_origi
     finally:
         other.shutdown()
         target.shutdown()
+
+
+def test_p317_sweep_during_a_live_run_leaves_it_alone(demo):
+    url, _ = demo
+    out = {}
+    runner = BrowserRunner()
+    t = threading.Thread(target=lambda: out.setdefault("rr", runner.run(
+        {"pages": [url + "/", url + "/products", url + "/reports-none"], "screenshots": False},
+        EgressPolicy(scope=("127.0.0.1",), dev_loopback={"127.0.0.1": {int(url.rsplit(":", 1)[1])}},
+                     production=False))))
+    t.start()
+    import time as _t
+    for _ in range(10):
+        _t.sleep(0.3)
+        runner.sweep()
+    t.join(120)
+    assert out["rr"].ok, out["rr"].stderr

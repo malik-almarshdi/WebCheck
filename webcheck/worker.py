@@ -22,6 +22,7 @@ Two ways to run it:
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 import weakref
@@ -345,9 +346,19 @@ def main(threads: int) -> int:
     from webcheck.retention import purge_expired_scans
     audit = AuditLog(db)
     from webcheck.engines import ExtendedEngine
-    pool = WorkerPool(db, store, queue, threads, engine=ExtendedEngine(db, settings),
-                      extra_tasks=[("scheduler", scheduler.tick), ("purge_rate_limits", lambda: purge_old(db)),
-                                   ("retention", lambda: purge_expired_scans(db, audit))])
+    tasks = [("scheduler", scheduler.tick), ("purge_rate_limits", lambda: purge_old(db)),
+             ("retention", lambda: purge_expired_scans(db, audit))]
+    if settings.browser_testing != "off" and os.geteuid() == 0:
+        from webcheck.browser.runner import BrowserRunner, BrowserUnavailable
+
+        def browser_sweep():                         # review P3-17: sandboxes of a worker that died
+            try:
+                BrowserRunner().sweep()
+            except BrowserUnavailable:
+                pass
+        browser_sweep()
+        tasks.append(("browser_sweep", browser_sweep))
+    pool = WorkerPool(db, store, queue, threads, engine=ExtendedEngine(db, settings), extra_tasks=tasks)
     queue.pool = pool
     stopping = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

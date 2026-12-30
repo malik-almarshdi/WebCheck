@@ -35,6 +35,8 @@
           <ul class="navbar-nav me-lg-3">
             <li class="nav-item"><a class="nav-link" href="{{ url_for('overview.page') }}"><i class="bi bi-speedometer2"></i> Dashboard</a></li>
             <li class="nav-item"><a class="nav-link" href="{{ url_for('websites.list_page') }}"><i class="bi bi-collection"></i> Websites</a></li>
+            <li class="nav-item"><a class="nav-link" href="{{ url_for('pages.projects_page') }}"><i class="bi bi-people"></i> Projects</a></li>
+            {% if current_user.is_platform_admin %}<li class="nav-item"><a class="nav-link" href="{{ url_for('pages.admin_page') }}"><i class="bi bi-shield-lock"></i> Admin</a></li>{% endif %}
             <li class="nav-item"><a class="nav-link" href="{{ url_for('dashboard') }}"><i class="bi bi-search"></i> Quick scan</a></li>
             <li class="nav-item"><a class="nav-link" href="{{ url_for('notifications.page') }}" aria-label="Notifications{% if unread_notifications %}, {{ unread_notifications }} unread{% endif %}"><i class="bi bi-bell"></i>{% if unread_notifications %} <span class="nav-badge" id="unreadBadge">{{ unread_notifications }}</span>{% endif %}</a></li>
           </ul>
@@ -68,7 +70,7 @@
   <footer class="app-footer">
     <div class="container-xxl d-flex flex-column flex-md-row justify-content-between gap-2">
       <span>WebCheck {{ app_version }} — Automated Website Quality Scanner</span>
-      <span class="text-secondary-emphasis">Performs basic quality checks only. Not a complete security audit.</span>
+      <span class="text-secondary-emphasis">Non-destructive quality and security testing. Not a complete security audit or penetration test.</span>
     </div>
   </footer>
 

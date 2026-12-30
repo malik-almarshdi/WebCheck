@@ -65,7 +65,13 @@ def list_page():
     user = current_user()
     sites = _svc().list_for(user.id)
     latest = _svc().latest_scans(user.id)
-    return render_template("websites/list.html", sites=sites, latest=latest)
+    from webcheck.policy import allows
+    from webcheck.projects import project_public
+    projects = [project_public(p, r) for p, r in current_app.extensions["webcheck_projects"].list_for(user.id)
+                if allows(r, "website.create")]
+    names = {p["id"]: p["name"] for p in projects}
+    return render_template("websites/list.html", sites=sites, latest=latest, projects=projects,
+                           project_names=names, selected_project=request.args.get("project"))
 
 
 @bp.post("/websites")
