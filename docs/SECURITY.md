@@ -281,21 +281,54 @@ stay blocked.
   history table may only be emptied by the owner role and is kept by every downgrade.
 * Tests: `tests/test_egress_targets.py`, including the "never reachable" probe suite.
 
-**Not built (depends on D-2, D-3, D-5):**
+**Built in Phase 3 (enforcement), `webcheck/browser/`:**
 
-1. Browser workers in a separate container or VM, on a network with **no route out** except
-   the egress proxy (an internal Docker network or a Kubernetes NetworkPolicy, D-2).
-2. An egress proxy that resolves each host itself, calls `decide()` with those addresses,
-   and connects only to them (DNS pinning). It also handles WebSocket upgrades, and it is
-   the only DNS the workers can use.
-3. Chromium hardened for this: WebRTC disabled or forced through the proxy, QUIC off,
-   service workers blocked, downloads off, a fresh context per run, no saved state.
-4. **Gate before any authenticated browser testing:** the probe suite run from *inside* a
-   worker (HTTP, HTTPS, WebSocket, WebRTC, DNS rebinding, IPv6 and redirect cases) must show
-   every unapproved request failing, with evidence kept with the release.
+1. **No route out.** Each browser run gets its own network namespace whose only interface is a private
+   loopback (`unshare --user --map-root-user --net`, then a second user namespace mapping to an ordinary
+   uid). Public, private, metadata and the host's own addresses are unreachable from inside, at the
+   kernel level: WebRTC, DNS, QUIC or a compromised renderer have nowhere to go. The single channel out
+   is a Unix socket (a file) to the egress proxy, reached through an in-namespace relay.
+2. **Egress proxy** (`proxy.py`, one per run): HTTP `CONNECT` and absolute-form HTTP only. It resolves each
+   host **once**, requires *every* address to pass `egress.decide()` (unchanged: public under the SSRF
+   rules, or an approved internal target for an in-scope host; metadata, loopback and link-local never)
+   and the run's scope (`EgressPolicy`: exact hosts or `*.domain`; third parties public-only or blocked),
+   then connects only to an address it checked (DNS pinning; a new connection is a new check, so DNS
+   rebinding fails). Credentials in the authority, odd schemes and malformed requests are refused.
+   Per-run limits: connections at once, requests, bytes, idle time. Refusals carry
+   `X-WebCheck-Egress: refused`, so a refusal is never mistaken for the site's own 403. Every decision is
+   logged for the run's evidence. The test-only loopback allowance exists only when explicitly
+   configured, for listed ports, and is refused in production.
+3. **Chromium** (`child.py`): non-root inside the namespace, with Chromium's own sandbox on, a fresh
+   profile and context per run, every request through the proxy including loopback (`<-loopback>`),
+   WebRTC limited to proxied TCP, QUIC, background networking, component updates, sync, translation and
+   pings off, downloads refused, no permissions. Service workers are blocked twice: Playwright's
+   setting, and the `navigator.serviceWorker` API removed before any page script runs (in testing,
+   Playwright's setting alone let a registration succeed). Screenshots mask password, card and marked
+   fields, and are withheld entirely if a registered secret is visible on the page.
+4. **Runner** (`runner.py`): as root it first drops to a dedicated system user (`wcbrowser`, no shell; no
+   capabilities, empty bounding set); resource limits (no core files, open files, file size); a new
+   session, killed as a whole on the wall-clock timeout; a private run directory (0700) removed
+   afterwards. The sandbox's output is untrusted: JSON and evidence files are read only from inside the
+   run directory, never through symbolic links, with size limits and fixed name patterns.
+
+**Proof (automated):** `tests/test_browser_proxy_p3.py` (44: every never-allowed range, metadata names,
+IPv6 forms, DNS rebinding, pinning, scope, ports, malformed requests, limits, untrusted output) and
+`tests/e2e/test_browser_isolation.py` (4, real Chromium in the sandbox): direct connections from inside to
+public, private, metadata, host-loopback and host addresses all fail; a hostile page's image, iframe,
+fetch (IPv4 and IPv6), WebSocket, beacon, prefetch, metadata request and redirect never reach the
+forbidden service (its connection counter stays at 0); no service worker registers; an overstaying run
+is killed and leaves no process or directory. Mutation checks: without the network namespace 4 of 4
+fail; with an allow-all policy the hostile-page test fails and 20 proxy tests fail; without the
+service-worker removal the hostile-page test fails.
+
+**Still gated:** real-target browser testing stays **off** until the repository owner approves it after
+an independent review of this layer (directive: "do not enable real-target browser testing until
+isolation and egress enforcement have been implemented and independently verified"). Memory and CPU
+limits need cgroups (a container runtime or systemd slice) in deployment: `RLIMIT_AS` is incompatible
+with Chromium's address-space reservations (docs/OPERATIONS.md, browser workers).
 
 Playwright's `page.route()` is not a security boundary (service workers bypass it): the
-network and the proxy are.
+network namespace and the proxy are.
 
 ## Credentials for authenticated tests (F-02, not built)
 

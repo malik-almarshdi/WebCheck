@@ -1,0 +1,175 @@
+"""Runs inside the sandbox (no network but the relay): one browser job, results to the run directory.
+
+Reads ``job.json`` and writes ``results.json`` plus evidence files under ``out/``. The parent treats all
+of it as untrusted (``runner.py``). The job never contains credentials in Phase 3; Phase 5 adds login
+steps whose secrets are only used to fill fields and are masked in screenshots.
+
+Chromium is hardened: its own sandbox on, non-root, a fresh profile and context, the proxy for every
+request including loopback (``<-loopback>``), WebRTC limited to proxied TCP (and there is no UDP route
+anyway), QUIC, background networking, component updates, sync, translation and safe-browsing pings off,
+service workers blocked, downloads refused, no permissions granted.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import time
+
+CHROMIUM_ARGS = [
+    "--disable-quic", "--disable-background-networking", "--disable-component-update", "--disable-sync",
+    "--disable-domain-reliability", "--disable-breakpad", "--disable-client-side-phishing-detection",
+    "--no-first-run", "--no-default-browser-check", "--disable-default-apps", "--disable-extensions",
+    "--metrics-recording-only", "--no-pings", "--disable-features=Translate,OptimizationHints,MediaRouter,"
+    "DialMediaRouteProvider,AutofillServerCommunication,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--proxy-bypass-list=<-loopback>",
+]
+NO_SERVICE_WORKERS = """(() => {
+  try { Object.defineProperty(Navigator.prototype, 'serviceWorker', {get: () => undefined, configurable: false}); }
+  catch (e) {}
+  try { delete Navigator.prototype.serviceWorker; } catch (e) {}
+})();"""
+MAX_HTML = 2 * 1024 * 1024
+MAX_EVENTS = 200
+
+
+def _direct_probe(host: str, port: int) -> dict:
+    """Try to reach a destination without the proxy: must always fail (no route)."""
+    try:
+        socket.create_connection((host, port), timeout=3).close()
+        return {"target": f"{host}:{port}", "connected": True}
+    except OSError as exc:
+        return {"target": f"{host}:{port}", "connected": False, "error": exc.__class__.__name__,
+                "errno": getattr(exc, "errno", None)}
+
+
+def _bounded(items: list, item) -> None:
+    if len(items) < MAX_EVENTS:
+        items.append(item)
+
+
+def run(run_dir: str) -> int:
+    with open(os.path.join(run_dir, "job.json"), encoding="utf-8") as f:
+        job = json.load(f)
+    out_dir = os.path.join(run_dir, "out")
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    result: dict = {"ok": False, "direct_probes": [], "pages": [], "page_probes": []}
+    result["direct_probes"] = [_direct_probe(h, int(p)) for h, p in job.get("direct_probes", [])]
+    result["uid"] = os.geteuid()                                   # non-root inside (sandbox.INNER_UID)
+    try:                                   # this network namespace's interfaces (sysfs shows the host's)
+        result["interfaces"] = sorted(name for _, name in socket.if_nameindex())
+    except OSError:
+        result["interfaces"] = None
+
+    from webcheck.browser.relay import Relay
+    relay = Relay(job["socket"]).start()
+    secrets = [s for s in job.get("secrets", []) if isinstance(s, str) and len(s) >= 4]
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(chromium_sandbox=True, args=CHROMIUM_ARGS,
+                                         proxy={"server": f"http://127.0.0.1:{relay.port}", "bypass": "<-loopback>"})
+            result["browser"] = browser.version
+            context = browser.new_context(service_workers="block", accept_downloads=False, ignore_https_errors=False,
+                                          permissions=[], java_script_enabled=True,
+                                          viewport={"width": 1280, "height": 900})
+            # Playwright's "block" setting did not stop a registration in testing: remove the API itself before
+            # any page script runs (a service worker could intercept the run's request controls)
+            context.add_init_script(NO_SERVICE_WORKERS)
+            context.set_default_timeout(int(job.get("page_timeout_ms", 15000)))
+            deadline = time.monotonic() + float(job.get("total_seconds", 120))
+            for i, url in enumerate(job.get("pages", [])[: int(job.get("max_pages", 20))]):
+                if time.monotonic() > deadline:
+                    result["stopped"] = "time limit"
+                    break
+                result["pages"].append(_visit(context, i, url, job, out_dir, secrets))
+            if job.get("page_probes"):
+                result["page_probes"] = _page_probes(context, job["page_probes"], job.get("probe_origin"))
+            context.close()
+            browser.close()
+        result["ok"] = True
+    except Exception as exc:                                   # noqa: BLE001 - reported to the parent
+        result["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:300] if str(exc) else ''}"
+    finally:
+        relay.stop()
+    tmp = os.path.join(run_dir, "results.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(result, f)
+    os.replace(tmp, os.path.join(run_dir, "results.json"))
+    return 0
+
+
+def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str]) -> dict:
+    page = context.new_page()
+    rec: dict = {"url": url, "console": [], "page_errors": [], "failed_requests": [], "http_errors": []}
+    page.on("console", lambda m: _bounded(rec["console"], {"type": m.type, "text": m.text[:500]})
+            if m.type in ("error", "warning") else None)
+    page.on("pageerror", lambda e: _bounded(rec["page_errors"], str(e)[:500]))
+    page.on("requestfailed", lambda r: _bounded(rec["failed_requests"],
+                                                {"url": r.url[:500], "method": r.method,
+                                                 "error": (r.failure or "")[:200]}))
+    page.on("response", lambda r: _bounded(rec["http_errors"], {"url": r.url[:500], "status": r.status})
+            if r.status >= 400 else None)
+    try:
+        response = page.goto(url, wait_until="load")
+        rec["status"] = response.status if response else None
+        if response is not None and response.headers.get("x-webcheck-egress") == "refused":
+            rec["egress_refused"] = True                   # the proxy's refusal, not the site's answer
+        rec["final_url"] = page.url
+        rec["title"] = page.title()[:300]
+        rec["links"] = page.eval_on_selector_all("a[href]", "els => els.slice(0, 500).map(e => e.href)")
+        if job.get("html", True):
+            html = page.content()[:MAX_HTML]
+            name = f"page-{i}.html"
+            with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+                f.write(html)
+            rec["html"] = name
+        if job.get("screenshots", True):
+            rec.update(_screenshot(page, i, job, out_dir, secrets))
+    except Exception as exc:                                   # noqa: BLE001 - recorded per page
+        rec["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:300] if str(exc) else ''}"
+    finally:
+        page.close()
+    return rec
+
+
+def _screenshot(page, i: int, job: dict, out_dir: str, secrets: list[str]) -> dict:
+    """Mask sensitive fields; withhold the screenshot if a registered secret is visible as text."""
+    if secrets:
+        visible = page.evaluate("""() => document.body ? document.body.innerText : ''""") or ""
+        values = page.evaluate("""() => Array.from(document.querySelectorAll('input:not([type=password]),textarea'))
+                                   .map(e => e.value)""") or []
+        if any(s in visible or any(s in v for v in values) for s in secrets):
+            return {"screenshot_withheld": "a registered secret was visible on the page"}
+    selectors = ["input[type=password]", "[autocomplete*=password]", "[autocomplete*=cc-]", "[data-webcheck-mask]",
+                 *job.get("mask_selectors", [])]
+    name = f"shot-{i}.png"
+    page.screenshot(path=os.path.join(out_dir, name), full_page=False,
+                    mask=[page.locator(sel) for sel in selectors], mask_color="#000000")
+    return {"screenshot": name}
+
+
+def _page_probes(context, urls: list[str], origin: str | None) -> list[dict]:
+    """From inside a page, try to fetch each URL: forbidden destinations must fail through the proxy."""
+    page = context.new_page()
+    out = []
+    try:
+        if origin:
+            try:
+                page.goto(origin, wait_until="load")
+            except Exception:                                  # noqa: BLE001
+                pass
+        for u in urls:
+            res = page.evaluate("""async (u) => {
+                try { const r = await fetch(u, {mode: 'no-cors', cache: 'no-store'}); return {ok: true, type: r.type}; }
+                catch (e) { return {ok: false, error: String(e).slice(0, 200)}; } }""", u)
+            out.append({"url": u, **res})
+    finally:
+        page.close()
+    return out
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(sys.argv[1]))

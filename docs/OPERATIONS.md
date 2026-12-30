@@ -201,6 +201,22 @@ read and are purged by the maintenance task, so upgrading clears existing lockou
 those releases already require stopping every old instance (next paragraph), so old and new counters
 never run side by side (review I5-06).
 
+**Browser workers (Phase 3).** Isolated browser runs need, on the worker host:
+
+* util-linux `unshare` (and `setpriv` when the worker runs as root), and unprivileged user namespaces
+  enabled (`sysctl kernel.unprivileged_userns_clone=1` where it exists; on Ubuntu 24.04 also
+  `kernel.apparmor_restrict_unprivileged_userns=0`, or an AppArmor profile that allows `userns` for the
+  worker's Python);
+* Playwright's Chromium (`python -m playwright install chromium`; set `PLAYWRIGHT_BROWSERS_PATH` if it is
+  not in the default place, readable by the browser user);
+* when the worker runs as root: a system account for the browser, without a shell or home
+  (`useradd --system --no-create-home --shell /usr/sbin/nologin wcbrowser`), and a temporary directory
+  every parent of which others may traverse (the runner refuses otherwise and says which);
+* memory and CPU limits from the service manager or container (cgroups), e.g. `MemoryMax=2G` and
+  `CPUQuota=200%` in systemd, or container limits: per-process address-space limits break Chromium.
+
+Real-target browser testing stays disabled until approved (docs/SECURITY.md, browser isolation).
+
 **Upgrading from a version before P1 (schema below 0014).** Stop **every** old web app instance before
 running the migration. Old instances keep running their own stale-scan recovery, which marks every
 scan waiting in the new durable queue as "interrupted" (those rows have no heartbeat). Rolling

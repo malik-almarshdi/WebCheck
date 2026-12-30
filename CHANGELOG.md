@@ -12,6 +12,12 @@ Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.
 - Migration `0020` (downgrade refuses while environments, evidence or custom retention settings exist).
 - Decision: one deployment per organization; projects are the tenant boundary (`docs/PROGRESS.md`).
 
+### Phase 3: isolated browser infrastructure
+- **`webcheck/browser/`**: per-run network namespace with no route out, egress proxy (DNS-pinned, every address checked by `egress.decide()`, scope, limits, refusals marked), in-namespace relay over a Unix socket, hardened non-root Chromium with its own sandbox, runner with privilege drop, resource limits, process-group timeout and untrusted-output handling.
+- Service workers are removed from pages before any script runs (Playwright's block setting alone let one register in testing).
+- Tests: 44 proxy tests (no browser) and 4 real-browser isolation tests; CI's browser job enables unprivileged user namespaces to run them.
+- Real-target browser testing remains disabled pending approval.
+
 ## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
 
 ### Security

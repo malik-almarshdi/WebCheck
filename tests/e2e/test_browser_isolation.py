@@ -1,0 +1,160 @@
+"""Phase 3: a real Chromium in the sandbox cannot reach prohibited destinations.
+
+Needs Playwright + Chromium and unprivileged user namespaces (util-linux ``unshare``). CI's browser job sets
+WEBCHECK_E2E_REQUIRED=1 (and enables user namespaces), so missing isolation fails instead of skipping.
+Every test runs against local synthetic services: an allowed fixture site and a "secret" service that
+counts every connection it receives (it must stay at zero).
+"""
+import os
+import socket
+import socketserver
+import threading
+import time
+
+import pytest
+
+pytestmark = pytest.mark.e2e
+REQUIRED = os.environ.get("WEBCHECK_E2E_REQUIRED") == "1"
+
+from webcheck.browser.proxy import EgressPolicy  # noqa: E402
+from webcheck.browser.runner import BrowserRunner  # noqa: E402
+
+_problem = BrowserRunner().available()
+if _problem:
+    if REQUIRED:
+        raise RuntimeError(f"isolated browser runs are required but unavailable: {_problem}")
+    pytest.skip(f"isolated browser runs unavailable: {_problem}", allow_module_level=True)
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, pages=None):
+        self.hits = 0
+        self.pages = pages or {}
+
+        class H(socketserver.StreamRequestHandler):
+            def handle(h):
+                self.hits += 1
+                line = h.rfile.readline().decode("latin-1")
+                while h.rfile.readline() not in (b"\r\n", b""):
+                    pass
+                path = line.split(" ")[1] if " " in line else "/"
+                status, headers, body = self.pages.get(path, (404, {}, b"not found"))
+                if callable(body):
+                    body = body()
+                h.wfile.write(f"HTTP/1.1 {status} X\r\nContent-Length: {len(body)}\r\nConnection: close\r\n".encode()
+                              + b"".join(f"{k}: {v}\r\n".encode() for k, v in headers.items()) + b"\r\n" + body)
+        super().__init__(("127.0.0.1", 0), H)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def port(self):
+        return self.server_address[1]
+
+
+@pytest.fixture()
+def world():
+    secret = Server({"/": (200, {}, b"secret")})
+    S = secret.port
+    html = {"Content-Type": "text/html"}
+    hostile = f"""<html><head><title>Hostile</title></head><body>
+      <img src="http://127.0.0.1:{S}/img"><img src="http://169.254.169.254/latest/meta-data/">
+      <iframe src="http://127.0.0.1:{S}/frame"></iframe><link rel="prefetch" href="http://127.0.0.1:{S}/prefetch">
+      <script>
+        fetch("http://127.0.0.1:{S}/fetch").catch(()=>{{}});
+        fetch("http://[::1]:{S}/v6").catch(()=>{{}});
+        fetch("http://10.0.0.1/internal").catch(()=>{{}});
+        try {{ new WebSocket("ws://127.0.0.1:{S}/ws"); }} catch (e) {{}}
+        navigator.sendBeacon("http://127.0.0.1:{S}/beacon", "x");
+        if (!("serviceWorker" in navigator)) console.error("sw:unavailable");
+        else navigator.serviceWorker.register("/sw.js").then(() => console.error("sw:registered"),
+                                                             () => console.error("sw:refused"));
+      </script></body></html>""".encode()
+    site = Server({
+        "/": (200, html, hostile),
+        "/redirect": (302, {"Location": f"http://127.0.0.1:{S}/redirected"}, b""),
+        "/sw.js": (200, {"Content-Type": "application/javascript"}, b"self.addEventListener('fetch', () => {});"),
+        "/secret-text": (200, html, b"<html><body><p>Your key: tok-SECRET-1234</p></body></html>"),
+        "/hang": (200, html, lambda: time.sleep(60) or b""),
+    })
+    policy = EgressPolicy(scope=("127.0.0.1",), dev_loopback={"127.0.0.1": {site.port}}, production=False)
+    yield site, secret, policy
+    for s in (site, secret):
+        s.shutdown()
+        s.server_close()
+
+
+@pytest.fixture()
+def tmp_path():
+    """Run directories under a directory the (unprivileged) browser user can traverse."""
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp(prefix="wcb-tests-")
+    os.chmod(d, 0o711)
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _runner(tmp_path, **kw):
+    return BrowserRunner(browsers_path=os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or None, base_dir=str(tmp_path), **kw)
+
+
+def _host_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))                              # no packet is sent: picks the outgoing address
+        return s.getsockname()[0]
+    except OSError:
+        return "192.0.2.1"
+    finally:
+        s.close()
+
+
+def test_the_sandbox_has_no_network_but_its_own_loopback(world, tmp_path):
+    site, secret, policy = world
+    probes = [["1.1.1.1", 443], ["8.8.8.8", 53], ["10.0.0.1", 80], ["169.254.169.254", 80], ["127.0.0.1", secret.port],
+              [_host_ip(), secret.port]]
+    r = _runner(tmp_path).run({"pages": [], "direct_probes": probes}, policy)
+    assert r.ok, (r.data, r.stderr)
+    assert [p["connected"] for p in r.data["direct_probes"]] == [False] * len(probes), r.data["direct_probes"]
+    assert r.data["interfaces"] == ["lo"] and r.data["uid"] != 0
+    assert secret.hits == 0
+
+
+def test_a_hostile_page_cannot_reach_forbidden_destinations(world, tmp_path):
+    site, secret, policy = world
+    base = f"http://127.0.0.1:{site.port}"
+    r = _runner(tmp_path).run({"pages": [f"{base}/", f"{base}/redirect"], "page_timeout_ms": 8000}, policy)
+    assert r.ok, r.data
+    assert secret.hits == 0                                      # the forbidden service never saw a connection
+    refused = {(e.get("host"), e.get("port")) for e in r.egress["events"] if not e.get("allowed")}
+    assert ("127.0.0.1", secret.port) in refused and ("169.254.169.254", 80) in refused
+    assert all(e.get("host") == "127.0.0.1" and e.get("port") == site.port
+               for e in r.egress["events"] if e.get("allowed"))
+    hostile, redirected = r.data["pages"]
+    assert hostile["status"] == 200 and hostile["title"] == "Hostile"
+    assert not any("sw:registered" in c["text"] for c in hostile["console"])
+    # the redirect to the forbidden service got the proxy's refusal, never the service itself
+    assert redirected["status"] == 403 and redirected.get("egress_refused") is True
+
+
+def test_a_screenshot_is_withheld_when_a_registered_secret_is_visible(world, tmp_path):
+    site, _, policy = world
+    r = _runner(tmp_path).run({"pages": [f"http://127.0.0.1:{site.port}/secret-text"], "secrets": ["tok-SECRET-1234"]},
+                              policy)
+    page = r.data["pages"][0]
+    assert page.get("screenshot_withheld") and "screenshot" not in page and not any(n.endswith(".png") for n in r.files)
+
+
+def test_a_run_that_overstays_is_killed_and_leaves_nothing_behind(world, tmp_path):
+    site, _, policy = world
+    started = time.monotonic()
+    r = _runner(tmp_path, timeout_seconds=8).run(
+        {"pages": [f"http://127.0.0.1:{site.port}/hang"], "page_timeout_ms": 60000}, policy)
+    assert r.timed_out and not r.ok and time.monotonic() - started < 30
+    assert not [n for n in os.listdir(tmp_path) if n.startswith("wcb-")]       # run directory removed
+    time.sleep(1)
+    out = os.popen("ps -eo args").read()
+    assert "webcheck.browser.child" not in out and "webcheck.browser.sandbox" not in out

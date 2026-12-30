@@ -12,9 +12,9 @@ without the repository owner's approval; `main` is not touched; nothing is deplo
 
 | Phase | State | Where | Verification |
 | --- | --- | --- | --- |
-| 1. Authentication hardening | **Done** (in PR #6, awaiting review) | `webcheck/ratelimit.py` `FailureLock`, `webcheck/auth.py`, `python -m webcheck unlock-signin` | `tests/test_lockout_issue5.py` (42); CI 18/18 on `1b0c252`; independent review requested |
-| 2. Platform foundations | **In progress**: environments, evidence storage, retention, account administration done | migration `0020`, `webcheck/environments.py`, `evidence.py`, `retention.py`, `users.py`, `web_platform.py` | `tests/test_platform_p2.py` (13) |
-| 3. Browser isolation and egress | Not started | | |
+| 1. Authentication hardening | **Done** (in PR #6, awaiting approval) | `webcheck/ratelimit.py` `FailureLock`, `webcheck/auth.py`, `python -m webcheck unlock-signin` | `tests/test_lockout_issue5.py` (43); independent review: ready (P1A-01/02 fixed) |
+| 2. Platform foundations | **Done** for this pass: environments, evidence storage, retention, account administration; organizations decided (below) | migration `0020`, `webcheck/environments.py`, `evidence.py`, `retention.py`, `users.py`, `web_platform.py` | `tests/test_platform_p2.py` (13) |
+| 3. Browser isolation and egress | **Done** (enforcement and proof); real-target use gated | `webcheck/browser/` | `tests/test_browser_proxy_p3.py` (44), `tests/e2e/test_browser_isolation.py` (4); mutation-checked |
 | 4. Credential vault | Not started | | |
 | 5. Authenticated testing engine | Not started | | |
 | 6. API testing engine | Not started | | |
