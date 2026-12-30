@@ -14,7 +14,7 @@ without the repository owner's approval; `main` is not touched; nothing is deplo
 | --- | --- | --- | --- |
 | 1. Authentication hardening | **Done** (in PR #6, awaiting approval) | `webcheck/ratelimit.py` `FailureLock`, `webcheck/auth.py`, `python -m webcheck unlock-signin` | `tests/test_lockout_issue5.py` (43); independent review: ready (P1A-01/02 fixed) |
 | 2. Platform foundations | **Done** for this pass: environments, evidence storage, retention, account administration; organizations decided (below) | migration `0020`, `webcheck/environments.py`, `evidence.py`, `retention.py`, `users.py`, `web_platform.py` | `tests/test_platform_p2.py` (13) |
-| 3. Browser isolation and egress | **Done**; independent review findings P3-00 (Critical) and P3-01–08 fixed; re-review in progress; real-target use gated (`WEBCHECK_BROWSER_TESTING=off`) | `webcheck/browser/` | `tests/test_browser_proxy_p3.py` (46), `tests/e2e/test_browser_isolation.py` (7); mutation-checked |
+| 3. Browser isolation and egress | **Done**; two review rounds: P3-00 (Critical), P3-09 (High), P3-01/02/04/10–13 (Medium) and the Lows fixed; P3-17 open (deployment: cgroup); third review in progress; real-target use gated (`WEBCHECK_BROWSER_TESTING=off`) | `webcheck/browser/` | `tests/test_browser_proxy_p3.py` (51), `tests/e2e/test_browser_isolation.py` (10); mutation-checked |
 | 4. Credential vault | **Done**; key decision D-3 documented | `webcheck/vault.py`, `credentials.py`, migration `0021`, CLI `vault-keygen`/`vault-rekey` | `tests/test_vault_p4.py` (20) |
 | 5. Authenticated testing engine | Not started | | |
 | 6. API testing engine | Not started | | |
@@ -52,7 +52,7 @@ without the repository owner's approval; `main` is not touched; nothing is deplo
 
 ## Next steps (resume here)
 
-1. Phase 3 re-review verdict; fix anything it finds.
+1. Phase 3 third-review verdict (on `390f2a9`); fix anything it finds.
 2. Phase 5, the authenticated testing engine, on `webcheck/browser/`:
    - a `browser` scan type in the durable queue, run only by workers with `WEBCHECK_BROWSER_TESTING=local`
      (local synthetic fixtures) until real targets are approved;
