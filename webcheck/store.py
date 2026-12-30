@@ -111,6 +111,7 @@ def scan_public(row: Scan, include_result: bool = True) -> dict:
         "progress": dict(row.progress or {}),
         "error": row.error,
         "created": row.created_at.timestamp() if row.created_at else None,
+        "website_id": str(row.website_id) if row.website_id else None,
     }
     if row.health_score is not None:
         data["health_score"] = row.health_score

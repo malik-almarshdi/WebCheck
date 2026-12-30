@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} – WebCheck{% endblock %}
+{% block nav_links %}{% endblock %}
+{% set api = '/api/projects/' ~ project.id %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="small muted text-decoration-none" href="{{ url_for('pages.projects_page') }}"><i class="bi bi-arrow-left"></i> All projects</a>
+    <h1 class="page-title mt-2">{{ project.name }}</h1>
+    <div class="muted small">Your role: <b>{{ role|capitalize }}</b>{% if project.personal %} · personal project{% endif %}</div>
+  </div>
+  {% if can['website.create'] %}<a class="btn btn-primary btn-glow" href="{{ url_for('websites.list_page', project=project.id) }}"><i class="bi bi-plus-lg"></i> Add a website</a>{% endif %}
+</div>
+<div id="manageAlert" class="alert" role="alert" hidden></div>
+
+<div class="row g-4">
+  <div class="col-lg-7">
+    <section class="card-glass panel mb-4" id="projectWebsites">
+      <div class="section-label">Websites</div>
+      {% if not websites %}<p class="muted mb-0">No websites in this project yet.</p>{% else %}
+      <ul class="list-unstyled mb-0">{% for w in websites %}<li class="mb-2"><a class="site-name" href="{{ url_for('websites.detail_page', website_id=w.id) }}">{{ w.name }}</a><div class="site-url">{{ w.url }}</div></li>{% endfor %}</ul>
+      {% endif %}
+    </section>
+
+    {% if credentials is not none %}
+    <section class="card-glass panel mb-4" id="projectCredentials">
+      <div class="section-label">Test logins (credential vault)</div>
+      <p class="muted small">Secrets are sealed on arrival and can never be read back; only scan workers open them, for this project's websites. Use test accounts only.</p>
+      {% if not vault_ready %}<p class="text-warning small">The vault is not configured on this server (WEBCHECK_VAULT_KEY_DIR), so logins cannot be stored.</p>{% endif %}
+      {% if credentials %}
+      <table class="table app-table align-middle" id="credentialsTable">
+        <thead><tr><th>Name</th><th>Kind</th><th>Fields</th><th>Last used</th>{% if can['credential.manage'] %}<th></th>{% endif %}</tr></thead>
+        <tbody>{% for c in credentials %}
+          <tr><td class="fw-semibold">{{ c.name }}</td><td class="small">{{ c.kind|replace('_', ' ') }}</td><td class="small muted">{{ c.fields|join(', ') }}</td>
+            <td class="small muted">{{ (c.last_used_at or 'never')[:16]|replace('T', ' ') }}</td>
+            {% if can['credential.manage'] %}<td class="text-end"><button class="btn btn-sm btn-outline-danger" data-api="DELETE {{ api }}/credentials/{{ c.id }}" data-confirm="Delete the login “{{ c.name }}”? Websites using it will scan without signing in.">Delete</button></td>{% endif %}</tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p class="muted small">No logins stored.</p>{% endif %}
+      {% if can['credential.manage'] and vault_ready %}
+      <form data-api="POST {{ api }}/credentials" class="mt-2" id="newCredentialForm" autocomplete="off">
+        <div class="row g-2">
+          <div class="col-md-6"><label class="form-label" for="cname">Name</label><input class="form-control" id="cname" name="name" maxlength="100" required placeholder="Staging shopper"></div>
+          <div class="col-md-6"><label class="form-label" for="ckind">Kind</label>
+            <select class="form-select" id="ckind" name="kind" data-kind-switch>{% for k in credential_kinds %}<option value="{{ k }}">{{ k|replace('_', ' ')|capitalize }}</option>{% endfor %}</select></div>
+        </div>
+        {% for k, spec in credential_kinds.items() %}
+        <div class="row g-2 mt-1" data-kind="{{ k }}">
+          {% for f in spec.required %}<div class="col-md-6"><label class="form-label" for="c-{{ k }}-{{ f }}">{{ f|replace('_', ' ')|capitalize }}</label>
+            <input class="form-control" id="c-{{ k }}-{{ f }}" name="fields.{{ f }}" required {% if f in ('password', 'token', 'value') %}type="password" autocomplete="new-password"{% endif %}></div>{% endfor %}
+          {% for f in spec.optional %}<div class="col-md-6"><label class="form-label" for="c-{{ k }}-{{ f }}">{{ f|replace('_', ' ')|capitalize }} <span class="muted">(optional)</span></label>
+            <input class="form-control" id="c-{{ k }}-{{ f }}" name="fields.{{ f }}" data-optional></div>{% endfor %}
+        </div>
+        {% endfor %}
+        <button class="btn btn-outline-light mt-3" type="submit"><i class="bi bi-lock"></i> Store login</button>
+      </form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if audit is not none %}
+    <section class="card-glass panel mb-4" id="projectAudit">
+      <div class="section-label">Audit trail (latest 50)</div>
+      {% if not audit %}<p class="muted mb-0">No events yet.</p>{% else %}
+      <div class="table-responsive"><table class="table app-table align-middle mb-0 small">
+        <thead><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Outcome</th></tr></thead>
+        <tbody>{% for e in audit %}<tr><td class="text-nowrap">{{ (e.at or '')[:19]|replace('T', ' ') }}</td><td>{{ e.actor_email or 'system' }}</td><td><code>{{ e.action }}</code></td><td>{{ e.outcome }}</td></tr>{% endfor %}</tbody>
+      </table></div>{% endif %}
+    </section>
+    {% endif %}
+  </div>
+
+  <div class="col-lg-5">
+    <section class="card-glass panel mb-4" id="projectMembers">
+      <div class="section-label">Members</div>
+      <table class="table app-table align-middle small">
+        <tbody>{% for m in members %}
+          <tr><td>{{ m.email }}</td>
+            <td>{% if can['project.members.manage'] and m.role != 'owner' %}
+              <span id="rolewrap-{{ m.user_id }}"><select class="form-select form-select-sm" name="role" aria-label="Role of {{ m.email }}">{% for r in roles if r != 'owner' %}<option value="{{ r }}" {% if r == m.role %}selected{% endif %}>{{ r|capitalize }}</option>{% endfor %}</select></span>
+              {% else %}{{ m.role|capitalize }}{% endif %}</td>
+            <td class="text-end text-nowrap">{% if can['project.members.manage'] and m.role != 'owner' %}
+              <button class="btn btn-sm btn-outline-light" data-api="PATCH {{ api }}/members/{{ m.user_id }}" data-source="rolewrap-{{ m.user_id }}">Save</button>
+              <button class="btn btn-sm btn-outline-danger" data-api="DELETE {{ api }}/members/{{ m.user_id }}" data-confirm="Remove {{ m.email }} from {{ project.name }}?">Remove</button>
+              {% endif %}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% if can['project.members.manage'] and not project.personal %}
+      <form data-api="POST {{ api }}/members" class="row g-2 align-items-end" id="addMemberForm">
+        <div class="col-7"><label class="form-label" for="memail">E-mail of an existing account</label><input class="form-control" id="memail" name="email" type="email" required></div>
+        <div class="col-5"><label class="form-label" for="mrole">Role</label><select class="form-select" id="mrole" name="role">{% for r in roles if r != 'owner' %}<option value="{{ r }}" {% if r == 'tester' %}selected{% endif %}>{{ r|capitalize }}</option>{% endfor %}</select></div>
+        <div class="col-12"><button class="btn btn-outline-light w-100" type="submit">Add member</button></div>
+      </form>
+      <p class="muted small mt-2 mb-0">Viewers see results; testers start scans and review findings; admins manage websites, logins and test settings; the owner also manages members and retention.</p>
+      {% elif project.personal %}<p class="muted small mb-0">A personal project has only you. Create a project to work with others.</p>{% endif %}
+    </section>
+
+    {% if can['project.rename'] %}
+    <section class="card-glass panel mb-4" id="projectSettings">
+      <div class="section-label">Settings</div>
+      <form data-api="PATCH {{ api }}" class="mb-3"><label class="form-label" for="prename">Name</label>
+        <div class="input-group"><input class="form-control" id="prename" name="name" maxlength="100" value="{{ project.name }}"><button class="btn btn-outline-light" type="submit">Rename</button></div></form>
+      {% if can['project.retention'] %}
+      <form data-api="PUT {{ api }}/retention"><label class="form-label" for="pret">Keep scan results for (days)</label>
+        <div class="input-group"><input class="form-control" id="pret" name="retention_days" data-type="int" type="number" min="7" max="3650" value="{{ retention_days }}"><button class="btn btn-outline-light" type="submit">Save</button></div>
+        <p class="muted small mt-1 mb-0">Older finished scans and their evidence are deleted automatically.</p></form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="card-glass panel mb-4" id="projectEnvironments">
+      <div class="section-label">Environments</div>
+      {% if not environments %}<p class="muted small">None.</p>{% else %}
+      <ul class="list-unstyled small">{% for e in environments %}<li class="d-flex justify-content-between align-items-center mb-1"><span><b>{{ e.name }}</b> <span class="muted">· {{ e.kind }}{% if e.websites is defined %} · {{ e.websites }} website(s){% endif %}</span></span>
+        {% if can['environment.manage'] %}<button class="btn btn-sm btn-outline-danger" data-api="DELETE {{ api }}/environments/{{ e.id }}" data-confirm="Delete the environment {{ e.name }}?">Delete</button>{% endif %}</li>{% endfor %}</ul>{% endif %}
+      {% if can['environment.manage'] %}
+      <form data-api="POST {{ api }}/environments" class="row g-2 align-items-end">
+        <div class="col-6"><label class="form-label" for="ename">Name</label><input class="form-control" id="ename" name="name" maxlength="100" required placeholder="Staging"></div>
+        <div class="col-6"><label class="form-label" for="ekind">Kind</label><select class="form-select" id="ekind" name="kind">{% for k in ['development', 'test', 'staging', 'production', 'other'] %}<option>{{ k }}</option>{% endfor %}</select></div>
+        <div class="col-12"><button class="btn btn-outline-light w-100" type="submit">Add environment</button></div>
+      </form>{% endif %}
+    </section>
+
+    <section class="card-glass panel mb-4" id="projectTargets">
+      <div class="section-label">Internal targets</div>
+      <p class="muted small">Private addresses are blocked unless a platform administrator approves a request for a limited time (two people: requester and approver).</p>
+      {% if targets %}<ul class="list-unstyled small">{% for t in targets %}<li class="mb-1"><b>{{ t.hostname }}</b> <span class="muted">{{ t.networks|join(', ') }} · ports {{ t.ports|join(', ') }}</span> <span class="chip small">{{ t.status }}</span>
+        {% if can['target.request'] and t.status in ('pending', 'approved') %}<button class="btn btn-sm btn-outline-danger ms-1" data-api="POST /api/targets/{{ t.id }}/revoke" data-confirm="Revoke {{ t.hostname }}?">Revoke</button>{% endif %}</li>{% endfor %}</ul>{% endif %}
+      {% if can['target.request'] %}
+      <form data-api="POST {{ api }}/targets" class="row g-2">
+        <div class="col-6"><input class="form-control form-control-sm" name="hostname" placeholder="staging.internal.example" required aria-label="Host name"></div>
+        <div class="col-6"><input class="form-control form-control-sm" name="networks" data-type="list" placeholder="10.1.2.0/26" required aria-label="Networks"></div>
+        <div class="col-4"><input class="form-control form-control-sm" name="ports" data-type="intlist" placeholder="443" required aria-label="Ports"></div>
+        <div class="col-4"><input class="form-control form-control-sm" name="days" data-type="int" type="number" min="1" max="90" value="7" aria-label="Days"></div>
+        <div class="col-12"><input class="form-control form-control-sm" name="reason" placeholder="Why this target needs testing" required aria-label="Reason"></div>
+        <div class="col-12"><button class="btn btn-sm btn-outline-light w-100" type="submit">Request approval</button></div>
+      </form>{% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/manage.js') }}"></script>{% endblock %}

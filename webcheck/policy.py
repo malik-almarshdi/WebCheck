@@ -46,6 +46,7 @@ PERMISSIONS: dict[str, str] = {
     "website.update": "admin",
     "website.monitoring": "admin",
     "website.delete": "admin",
+    "website.test_profile": "admin",
     "audit.view": "admin",
     "target.request": "admin",
     "project.rename": "owner",
@@ -58,6 +59,7 @@ PERMISSIONS: dict[str, str] = {
     # Phase 4
     "credential.view": "tester",
     "credential.manage": "admin",
+    "finding.review": "tester",
 }
 
 # actions only a platform administrator may take (no project role grants them)

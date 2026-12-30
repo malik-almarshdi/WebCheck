@@ -94,10 +94,11 @@ STATUS_COLORS = {"passed": colors.HexColor("#16A34A"), "failed": colors.HexColor
                  "warning": colors.HexColor("#D97706"), "skipped": MUTED}
 
 DISCLAIMER = (
-    "WebCheck performs basic, non-intrusive website quality checks (availability, links, images, on-page "
-    "metadata and the presence of common security headers). It is not a complete security audit or "
-    "penetration test. Missing security headers are reported as hardening recommendations, not as "
-    "confirmed vulnerabilities."
+    "WebCheck performs non-destructive website quality and security checks: availability, links, images, "
+    "on-page metadata, security headers and, when configured, safe security probes, isolated-browser checks, "
+    "API contract tests and a front-end component audit. It is not a complete security audit or penetration "
+    "test. Indicators marked 'partial' need confirmation by a person. Testing practices aligned with ISTQB "
+    "principles and OWASP security guidance; WebCheck is not certified by ISTQB or OWASP."
 )
 
 
@@ -191,8 +192,16 @@ def _recommendations(findings: list[dict]) -> list[tuple[str, str, str, int]]:
     return items
 
 
-def generate_pdf(result: dict, output_path):
-    """Render ``result`` to a PDF. ``output_path`` may be a file path or a binary file object."""
+def generate_pdf(result: dict, output_path, *, changes=None, reviews=None, evidence=None, org_name=None,
+                 scan_id=None):
+    """Render ``result`` to a PDF. ``output_path`` may be a file path or a binary file object.
+
+    Phase 9: with the scan's comparison, reviews and evidence (all optional) the report adds an executive
+    summary, scope and method, test coverage with automation levels, the comparison and retest outcome, the
+    evidence index and limitations."""
+    from reporting.context import report_context
+    ctx = report_context(result, changes=changes, reviews=reviews, evidence=evidence, org_name=org_name,
+                         scan_id=scan_id)
     if isinstance(output_path, (str, os.PathLike)):
         os.makedirs(os.path.dirname(os.fspath(output_path)) or ".", exist_ok=True)
     s = _styles()
@@ -210,8 +219,37 @@ def generate_pdf(result: dict, output_path):
     story.append(_url(result["target_url"], ParagraphStyle("cu", parent=s["subtitle"], fontSize=12,
                                                             textColor=colors.white, leading=15)))
     story.append(Spacer(1, 2 * mm))
-    story.append(Paragraph(f"Scanned {escape(_fmt_dt(result['started_at']))}", s["subtitle"]))
+    story.append(Paragraph(f"Scanned {escape(_fmt_dt(result['started_at']))}"
+                           + (f" · Prepared for {escape(org_name)}" if org_name else ""), s["subtitle"]))
     story.append(Spacer(1, 24 * mm))
+
+    # ---- Executive summary (Phase 9) ---------------------------------------------------
+    story.append(Paragraph("Executive summary", s["h2"]))
+    story.append(Paragraph(f"<b>Overall risk: {escape(ctx['rating'])}</b> — {escape(ctx['rating_text'])}", s["body"]))
+    if ctx["top"]:
+        story.append(Paragraph("Most important issues:", s["h3"]))
+        for f in ctx["top"]:
+            story.append(Paragraph(f"• <b>{escape(SEV_LABELS.get(f['severity'], f['severity']))}</b> "
+                                   f"{escape(f['issue_type'])} — {_t(_short(f['url'], 90))}", s["small"]))
+    ext = ctx["extended"]
+    scope = []
+    b = ext.get("browser")
+    scope.append(["Browser", (f"Isolated browser, {b.get('pages')} page(s); egress refused: "
+                              f"{(b.get('egress') or {}).get('refused', 0)}") if b and b.get("ran")
+                  else (f"Not run — {b.get('reason')}" if b else "Not requested")])
+    cr = ext.get("credential")
+    scope.append(["Authentication", (f"{cr['kind'].replace('_', ' ')} credential from the vault (values never "
+                                     "recorded)") if cr and cr.get("opened") else
+                  ("Credential could not be opened" if cr else "Unauthenticated")])
+    api = ext.get("api")
+    scope.append(["API", (f"{api['requests']} request(s); {api.get('skipped_unsafe', 0)} data-changing "
+                          f"operation(s) not run" + ("; data-changing tests allowed" if api.get("unsafe_allowed") else ""))
+                  if api else "Not configured"])
+    scope.append(["Method", ctx["methodology"]])
+    sct = Table([[_p(a, s["cell_bold"]), _p(v, s["small"])] for a, v in scope], colWidths=[35 * mm, None])
+    sct.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story.append(Paragraph("Scope and method", s["h3"]))
+    story.append(sct)
 
     # ---- Scan summary ----------------------------------------------------------------
     story.append(Paragraph("Scan summary", s["h2"]))
@@ -313,6 +351,36 @@ def generate_pdf(result: dict, output_path):
     ct.setStyle(TableStyle(style))
     story.append(ct)
 
+    # ---- Test coverage (Phase 7/9) ---------------------------------------------------------
+    story.append(CondPageBreak(50 * mm))
+    story.append(Paragraph("Test coverage", s["h2"]))
+    cc = ctx["coverage_counts"]
+    story.append(Paragraph(f"{cc['automated']} automated, {cc['partial']} partial (indicators a person confirms), "
+                           f"{cc['manual']} manual (listed, not decided automatically).", s["muted"]))
+    rows = [[_p(h, s["cell_bold"]) for h in ("Check", "Automation", "OWASP", "Result")]]
+    for c in ctx["coverage"]:
+        rows.append([_p(c["name"], s["small"]), _p(c["automation"], s["small"]),
+                     _p((c["owasp_top10"] or "—") + (f" · {c['asvs']}" if c.get("asvs") else ""), s["small"]),
+                     _p((c.get("status") or "").title(), s["small"])])
+    cvt = Table(rows, colWidths=[62 * mm, 24 * mm, None, 22 * mm], repeatRows=1)
+    cvt.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EFF6FF")),
+                             ("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story.append(cvt)
+
+    # ---- Comparison and retest -------------------------------------------------------------
+    if changes and changes.get("previous_scan_id"):
+        story.append(Paragraph("Comparison with the previous scan", s["h2"]))
+        c = changes["counts"]
+        rt = changes.get("retest") or {}
+        story.append(Paragraph(f"{c['new']} new · {c['resolved']} resolved · {c['recurring']} recurring"
+                               + (f" · retest: {rt.get('verified', 0)} fix(es) verified, {rt.get('reopened', 0)} reopened"
+                                  if rt else ""), s["body"]))
+        for key, title in (("new", "New"), ("resolved", "Resolved")):
+            for i in (changes.get(key) or [])[:15]:
+                tag = {"verified": " (fix verified)", "reopened": " (marked fixed, still present)"}.get(i.get("retest"), "")
+                story.append(Paragraph(f"{title}: <b>{escape(i['issue_type'])}</b>{escape(tag)} — "
+                                       f"{_t(_short(i['url'], 90))}", s["small"]))
+
     # ---- Detected issues -------------------------------------------------------------
     story.append(CondPageBreak(70 * mm))
     story.append(Paragraph("Detected issues", s["h2"]))
@@ -325,6 +393,8 @@ def generate_pdf(result: dict, output_path):
         style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EFF6FF")),
                  ("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                  ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
+        ctx_reviews = reviews or {}
+        ctx_fps = [x["fingerprint"] for x in ctx["findings"]]
         for i, f in enumerate(findings, start=1):
             col = SEV_COLORS.get(f["severity"], MUTED)
             details = (
@@ -336,6 +406,9 @@ def generate_pdf(result: dict, output_path):
                    if f.get("evidence") else "")
                 + (f'<br/><b>Why it matters:</b> {_t(f["impact"])}' if f.get("impact") else "")
                 + f'<br/><b>Fix:</b> {escape(f["solution"])}'
+                + (f'<br/><b>Review:</b> {escape(ctx_reviews[fp]["label"])}'
+                   + (f' — {escape(ctx_reviews[fp]["note"])}' if ctx_reviews[fp].get("note") else "")
+                   if (fp := ctx_fps[i - 1]) in ctx_reviews else "")
                 + _locations_markup(f.get("locations") or [])
             )
             rows.append([
@@ -362,6 +435,17 @@ def generate_pdf(result: dict, output_path):
             f'<b>{n}. {escape(issue)}</b> <font color="{col.hexval()}">[{SEV_LABELS[sev]}]</font> '
             f'<font color="#64748B">— {count} occurrence(s)</font><br/>{escape(sol)}', s["body"]))
         story.append(Spacer(1, 2.5 * mm))
+
+    # ---- Evidence index and limitations ------------------------------------------------------
+    story.append(Paragraph("Evidence", s["h2"]))
+    if not ctx["evidence"]:
+        story.append(Paragraph("No evidence items were stored for this scan.", s["muted"]))
+    for e in ctx["evidence"][:60]:
+        story.append(Paragraph(f"{escape(e['name'])} — {escape(e['kind'])}, {e['size_bytes'] / 1024:.1f} KiB, "
+                               f"SHA-256 {escape(e['sha256'])}", s["small"]))
+    story.append(Paragraph("Limitations", s["h3"]))
+    for line in ctx["limitations"]:
+        story.append(Paragraph("• " + escape(line), s["muted"]))
 
     story.append(Spacer(1, 4 * mm))
     story.append(Paragraph("About this report", s["h3"]))

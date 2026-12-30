@@ -153,9 +153,13 @@ class Website(Base):
     last_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Phase 2: an environment of the same project (composite FK; deleting it clears only this column)
     environment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # Phase 5: browser / credential / API / restricted-path settings (webcheck/test_profiles.py)
+    test_profile: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
     __table_args__ = (
         CheckConstraint(_in("monitoring_frequency", MONITORING_FREQUENCIES), name="ck_websites_frequency"),
+        CheckConstraint("jsonb_typeof(test_profile) = 'object' AND pg_column_size(test_profile) <= 16384",
+                        name="ck_websites_test_profile"),
         Index("ix_websites_due", "next_scan_at", postgresql_where=text("monitoring_enabled")),
         Index("uq_websites_project_url", "project_id", "normalized_url", unique=True),
         Index("ix_websites_project_name", "project_id", "name"),
@@ -501,6 +505,28 @@ class ProjectMembershipEvent(Base):
     __table_args__ = (
         CheckConstraint(_in("event", MEMBERSHIP_EVENTS), name="ck_project_membership_events_event"),
         Index("ix_project_membership_events_project_user", "project_id", "user_id"),
+    )
+
+
+REVIEW_STATUSES = ("open", "confirmed", "false_positive", "accepted_risk", "fixed")
+
+
+class FindingReview(Base):
+    """Phase 9: a person's decision about one finding (by fingerprint) on one website."""
+    __tablename__ = "finding_reviews"
+
+    website_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("websites.id", ondelete="CASCADE"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(Text, server_default="")
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(_in("status", REVIEW_STATUSES), name="ck_finding_reviews_status"),
+        CheckConstraint("length(note) <= 1000", name="ck_finding_reviews_note"),
+        CheckConstraint("fingerprint ~ '^[0-9a-f]{16,64}$'", name="ck_finding_reviews_fingerprint"),
     )
 
 

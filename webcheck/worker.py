@@ -54,8 +54,9 @@ def stop_all(timeout: float = 10.0) -> None:
 
 
 class WorkerPool:
-    def __init__(self, db, store, queue, threads: int, *, extra_tasks=()):
+    def __init__(self, db, store, queue, threads: int, *, extra_tasks=(), engine=None):
         self.db = db
+        self.engine = engine                              # webcheck.engines.ExtendedEngine (Phases 5-9)
         self.store = store
         self.queue = queue
         self.threads = max(0, threads)
@@ -129,8 +130,31 @@ class WorkerPool:
             except Exception:                          # a worker must survive anything a scan does
                 log.exception("scan worker error", extra={"event": "worker_error", "scan_id": row.id})
 
+    def _options(self, row) -> ScanOptions:
+        """Basic options from the scan row; extended ones only from the website's saved test profile, read
+        now (review P5R-01): the credential is then always one of the website's own project."""
+        import dataclasses
+        base = ScanOptions.from_dict(row.options or {})
+        if row.website_id is None or self.engine is None:
+            return base
+        from webcheck.models import Website
+        from webcheck.test_profiles import scan_options_for
+        try:
+            with self.db.session() as s:
+                site = s.get(Website, row.website_id)
+                profiled = scan_options_for(site) if site is not None else None
+        except Exception:                                # noqa: BLE001 - no profile: basic options only
+            log.exception("test profile unavailable", extra={"event": "profile_unavailable", "scan_id": row.id})
+            return base
+        if profiled is None:
+            return base
+        ext = {k: getattr(profiled, k) for k in ("project_id", "browser", "credential_id", "login_url",
+                                                  "api_spec_url", "restricted_paths", "allow_unsafe_api",
+                                                  "security_probes", "site_url")}
+        return dataclasses.replace(base, **ext)
+
     def _run(self, row) -> None:
-        job = jobs_module.ScanJob(row.url, row.owner_key or "", ScanOptions.from_dict(row.options or {}),
+        job = jobs_module.ScanJob(row.url, row.owner_key or "", self._options(row),
                                   meta={"user_id": row.user_id, "website_id": row.website_id,
                                         "trigger": row.trigger, "owner_session": row.owner_session})
         job.id = row.id
@@ -149,6 +173,13 @@ class WorkerPool:
 
         try:
             result = jobs_module.run_scan(job.url, job.options, progress=progress, cancel_event=job.cancel_event)
+            if self.engine is not None and not result.get("cancelled") and self.engine.wanted(job.options):
+                progress(stage="extended", percent=97, message="Browser, API and asset checks")
+                try:
+                    result = self.engine.extend(job.id, job.options, result, stop=job.cancel_event)
+                except Exception as exc:                 # the HTTP results still count; the gap is recorded
+                    log.exception("extended checks failed", extra={"event": "extended_failed", "scan_id": job.id})
+                    result["extended"] = {"error": f"Extended checks failed ({exc.__class__.__name__})."}
             with job.lock:
                 job.result = result
             final = "cancelled" if result.get("cancelled") else "completed"
@@ -313,9 +344,20 @@ def main(threads: int) -> int:
     scheduler = Scheduler(db, queue)
     from webcheck.retention import purge_expired_scans
     audit = AuditLog(db)
-    pool = WorkerPool(db, store, queue, threads,
-                      extra_tasks=[("scheduler", scheduler.tick), ("purge_rate_limits", lambda: purge_old(db)),
-                                   ("retention", lambda: purge_expired_scans(db, audit))])
+    from webcheck.engines import ExtendedEngine
+    tasks = [("scheduler", scheduler.tick), ("purge_rate_limits", lambda: purge_old(db)),
+             ("retention", lambda: purge_expired_scans(db, audit))]
+    if settings.browser_testing != "off":
+        from webcheck.browser.runner import BrowserRunner, BrowserUnavailable
+
+        def browser_sweep():                         # review P3-17: sandboxes of a worker that died
+            try:
+                BrowserRunner().sweep()
+            except BrowserUnavailable:
+                pass
+        browser_sweep()
+        tasks.append(("browser_sweep", browser_sweep))
+    pool = WorkerPool(db, store, queue, threads, engine=ExtendedEngine(db, settings), extra_tasks=tasks)
     queue.pool = pool
     stopping = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

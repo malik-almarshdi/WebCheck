@@ -94,6 +94,9 @@ def test_full_scan_workflow(page, app_url, site, tmp_path):
 
     # exact location of a broken link
     page.fill("#searchInput", "missing-page")
+    # wait for the filter to re-render the table first: clicking earlier expanded a row the filter then replaced
+    # (seen once under heavy load)
+    expect(page.locator(".finding-row").first).to_contain_text("missing-page")
     page.locator(".finding-row").first.click()
     detail = page.locator(".detail-row:not(.d-none)").first
     expect(detail).to_contain_text("Why it matters")

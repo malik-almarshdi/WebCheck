@@ -353,11 +353,11 @@ service-worker removal the hostile-page test fails.
 | P3-18 | Medium | (third review) No disk quota: a run could write hundreds of MiB into its run directory on the worker's disk | **Fixed:** the run directory is read-only inside the sandbox; the child writes only to a private tmpfs (64 MiB, 1024 files); the sandbox's init copies back only `results.json` and `out/<page|shot>-N.<html|png>`, regular files only, within that budget. Tested: a 300 MiB fill writes at most the cap, and nothing to the run directory |
 | P3-19 | Low | (third review) The socket check was cached per runner, and skipped the bound `/etc` entries | **Fixed:** checked before every run, including `/etc` entries; `/usr` excluded (root-owned, too large to walk per run) |
 | P3-20 | Info | (third review) A non-ASCII digit in `Content-Length` raised an error; a NUL byte in a header was forwarded | **Fixed:** ASCII digits only; control characters in the head refused (400); tested |
-| P3-17 | Info | (re-review) If the worker process itself dies, `unshare --kill-child` does not fire | **Open (deployment):** run workers in a systemd service or container so the service manager's cgroup kill ends every sandbox (OPERATIONS.md) |
+| P3-17 | Info | (re-review) If the worker process itself dies, `unshare --kill-child` does not fire | **Fixed in code, cgroup still recommended:** workers sweep at start and in every housekeeping cycle (`runner.sweep_orphans`): a browser-user process whose first ancestor of another user is PID 1 is killed, and stale `wcb-*` run directories are removed; live runs of other workers are untouched (`tests/test_sweep_p317.py`, e2e sweep during a live run). Running workers under systemd or a container cgroup remains the belt-and-braces measure |
 
 **Third review verdict (on `390f2a9`):** "the boundary is now adequate for real targets, subject to the owner's
 explicit approval; nothing Critical or High remains open". Its one Medium (P3-18) and the Low/Info items are
-fixed above; P3-17 stays open as a deployment requirement.
+fixed above; P3-17 is fixed by the worker's orphan sweep (a cgroup is still recommended).
 
 **Still gated:** real-target browser testing stays **off** until the repository owner approves it after
 an independent review of this layer (directive: "do not enable real-target browser testing until
@@ -449,6 +449,72 @@ enabled here.
 `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none';
 frame-ancestors 'none'; ...`. No inline scripts, styles or event handlers. A test keeps
 templates and scripts that way.
+
+## Testing engines (Phases 5–9)
+
+What the extended scan does on top of the HTTP scan, and the controls on each part.
+
+| Area | Control | Tested in |
+| --- | --- | --- |
+| Who decides what a scan does | The website's **test profile**: project admins only (`website.test_profile`), re-checked inside the saving transaction (R-02), audited with before and after. Testers start scans with the saved profile; they cannot change it | `tests/test_engines_db_p5.py`, route-coverage tables |
+| Credentials | Only a credential **of the website's own project** can be named (checked on save) and the worker opens it only for the scan's project (`CredentialOpener.open(cred, project)`). Values are registered for log redaction while open and forgotten afterwards | `test_profile_rejects_other_projects_credentials…`, `test_a_credential_is_only_opened_for_its_own_project` |
+| Credential to the browser | Sent **once over standard input** to the sandboxed child; `job.json` never holds it (asserted on every run in the e2e test). Header credentials (Basic, bearer, custom header) are added **only to requests for the target origin**; other origins never see them | `tests/e2e/test_engines_browser.py` |
+| Credential in outputs | Screenshots mask password and card fields; a screenshot that shows any credential value as text is withheld. Cookies are recorded by name and flags only. Evidence is redacted with the credential values before storage. The stored result, the evidence rows and the API exchange log are checked for the token in tests | `test_demo_workflow_end_to_end`, e2e test |
+| Embedded workers | The web process never opens credentials in production (embedded workers refuse; only `python -m webcheck worker` loads private keys) | `test_embedded_workers_never_open_credentials_in_production` |
+| Browser gate | Unchanged from Phase 3: `off` by default (reported as skipped with the reason); `local` = loopback targets only, outside production. Real-target browser testing needs the owner's approval and is not a setting | `test_browser_is_skipped_and_recorded…` |
+| Non-destructive by default | `SafeHttpClient.fetch` still refuses anything but GET/HEAD; the new `api_request` allows GET/HEAD/OPTIONS, and POST/PUT/PATCH/DELETE only when the profile has `allow_unsafe_api`, which needs `confirm_unsafe: true` in the same request and is audited (`unsafe_api_enabled`). Unsafe methods never follow redirects | `test_client_refuses_data_changing_methods…`, `test_unsafe_api_operations_run_only_when_allowed` |
+| SSRF | Every API and probe request goes through the same validated, pinned client (redirects re-checked). An OpenAPI document cannot redirect testing: its server must be the website's own host, otherwise nothing is called | `test_api_request_keeps_ssrf_rules`, `test_api_server_outside_the_website_is_never_called` |
+| Probes | Reflection uses a random marker with HTML metacharacters (no script); SQL indicators add one quote to existing parameters and look for database errors (no timing, union or stacked payloads). Both are labelled **partial**: a person confirms | `test_security_probes_find_the_planted_flaws` |
+| Untrusted browser output | Everything read from the sandbox is type-checked and size-limited before it becomes a finding | `test_browser_results_are_treated_as_untrusted` |
+| Reviews | `finding_reviews`: row-level security by project (and the row's project must be the website's), testers and above, false positives and accepted risks need a reason, every change audited | `test_demo_workflow_end_to_end` |
+| Claims | Reports say "Testing practices aligned with ISTQB principles and OWASP security guidance" and that WebCheck is not certified; each check is labelled automated, partial or manual, and a skipped part says why | catalogue and report tests |
+
+Independent review of Phases 5–9 (all confirmed findings fixed, each with a regression test in
+`tests/test_review_p5r.py` or `tests/e2e/test_engines_browser.py`; P5R-01 and P5R-04 mutation-checked):
+
+| Id | Severity | Finding | Fix |
+| --- | --- | --- | --- |
+| P5R-01 | Critical | `POST /api/scan` (no sign-in needed) accepted the new options, so a request could name any project's credential and project id, an attacker's API document and data-changing tests; the worker (system role) opened the credential and sent it to the attacker | `ScanOptions.from_dict` ignores every extended option unless called with `extended=True`, which only the saved test profile does. Workers rebuild the extended options from the website row at run time and never trust the stored scan options, so the credential is always one of the website's own project |
+| P5R-02 | High | API calls followed redirects and re-sent the credential headers to another origin | `api_request` never follows redirects; a 3xx is the answer |
+| P5R-03 | High | OpenAPI path keys such as `.attacker.example/c` changed the host; the server check ignored scheme and port; a `Host` header parameter was passed through | Path keys must start with `/` and contain no `//`, `@`, `\`, `?` or `#`; every request's final URL must have the website's exact origin (scheme, host, port), and a server URL with a user name is out of scope; `Host`, framing, hop-by-hop, `Authorization` and `Cookie` header parameters are dropped |
+| P5R-04 | Medium (latent) | Header credentials added with `route.continue_()` were re-sent on redirects to other origins (blocked today by the single-origin egress scope) | The child fetches target-origin requests itself with `max_redirects=0` and fulfils them; the browser follows a redirect as a new request, which gets no credential off-origin |
+| P5R-05 | Low | The "without credentials" retry reused the authenticated session's cookies (false High) | Anonymous calls use a separate client with an empty cookie jar |
+| P5R-06 | Low | Credential values echoed by a page could appear in the stored result | The whole result is redacted with the credential values before it is saved |
+| P5R-07 | Low | Anonymous users could turn on probes against any site | Fixed with P5R-01 |
+| P5R-08 | Info | Profile URLs were compared by host only | Same origin required (scheme, host, port), no user names |
+| R2-01 | Medium (re-review) | The authorised origin was taken from where the home page redirected to, so a site redirecting to another origin got the credential scoped to that origin | The authorised origin is the registered website's (read from the website row by the worker). If the scan ends up on another origin, the credential is not opened and the report says why; browser pages and API calls stay on the registered origin |
+| R2-02 | Low (re-review) | Scan metadata and the asset evidence were stored before or without redaction | The whole final result (keys too) and every evidence item are redacted with the credential values |
+| R2-03 | Info (re-review) | Routing header parameters (`X-Forwarded-*`, `X-Original-URL`, `Forwarded`, method overrides) were passed through | Dropped |
+| R3-01 | Low (third review) | Changing a website's address kept the old profile's API document and sign-in URLs | Moving to a new origin clears them (audited as part of the website change); they must be set again |
+| R3-02 | Info (third review) | The browser compares origins as strings; a stored URL with an explicit default port would not get header credentials | Fails closed (sign-in reported failed); accepted |
+| R3-03 | Info (third review) | Redaction matches each credential value separately, not derived forms (e.g. base64 of Basic `user:pass`) beyond the generic Authorization redaction | Accepted; documented |
+
+Review of the product pages, the sandbox sweep and the demo script (no cross-project or role leak and no XSS
+found in the pages; the items below are fixed):
+
+| Id | Severity | Finding | Fix |
+| --- | --- | --- | --- |
+| UI-01 | Medium | The first sweep killed every live run when the worker was PID 1 (a container) | Rewritten on positive proof: each run directory records its worker (PID and start time); only runs whose exact worker is gone are ended (`tests/test_sweep_p317.py` includes a worker that is PID 1; e2e: a SIGKILLed worker's sandbox is cleaned up, a live run is not) |
+| UI-02 | Low–Medium | A process exiting mid-sweep could make a live run look orphaned | No ancestry walk any more; a missing process is never taken as proof |
+| UI-03 | Low | PID reuse between listing and kill | Kills go through a pidfd after re-checking the user and the run directory in the arguments |
+| UI-04 | Info | Sweep scope and tests touching the host's processes | Only processes carrying one of the sweeper's own stale run directories are ever signalled |
+| UI-05 | Low–Medium | The demo walkthrough honoured proxy variables (sign-ins could leave loopback) | Proxies ignored (`trust_env=False`, proxy variables unset, `curl --noproxy`) |
+| UI-06 | Low | The demo script accepted any database, inherited host/debug settings, ran everything as root and interpolated URLs into Python | Refuses non-loopback databases not named `webcheck_demo*`, forces loopback host and no debugger, runs the web app and demo shop as the invoking user, reads URLs from the environment, account file mode 600 |
+| UI-07 | Info | Page sections hid database errors | Only "not allowed" and "vault not configured" leave a section out; other errors fail the page |
+| UI-08 | Low–Medium (re-review) | Workers in different PID namespaces sharing one run-directory base could sweep each other's live runs | The owner record carries the PID namespace and boot id; runs from another namespace are never judged, runs from before a reboot are gone |
+| UI-09 | Low (re-review) | The demo's database guard could be bypassed with URL query parameters (`host=`, `dbname=`) | Query parameters are refused |
+| UI-10 | Info (re-review) | An unreadable start time could mark a live run as orphaned | No owner record is written then (never swept as orphaned) |
+| UI-11 | Info (re-review) | Sweep side effects; `set -u` with an empty array on old bash | Documented in `sweep_orphans`; array expansion made safe |
+
+Remaining risks (Phases 5–9):
+
+| Id | Severity | Risk | Status |
+| --- | --- | --- | --- |
+| P5-01 | Low | The reflection marker is sent as a query parameter to up to eight pages; a site that stores search terms stores the harmless marker | Accepted, documented; turn off "Safe security probes" in the profile |
+| P5-02 | Low | Partial checks (XSS, SQL error, CSRF indicators) can be false positives or miss protections the page does not show | By design: labelled partial; reviewers can mark false positives with a reason |
+| P5-03 | Info | The advisory list for front-end components is curated and small; absence of a finding is not proof of safety | Stated in every report's limitations |
+| P5-04 | Info | Data-changing API tests use example bodies from the specification and can create or delete data on the target | Off by default; needs an admin, an explicit confirmation and is audited; use disposable environments |
+| P5-05 | Info | A form-login screenshot after sign-in is withheld when the page shows the username (it is treated as a secret) | Expected; the sign-in result is still recorded |
 
 ## Findings register (Low and Informational)
 
@@ -588,7 +654,7 @@ All of these, independently reviewed, before any browser automation or internal 
 | --- | --- | --- | --- |
 | D-1 | Identity provider: OIDC SSO (which one?) or local accounts with MFA | F-10 account lifecycle, MFA | Local accounts, closed registration, CLI-created users |
 | D-2 | Where workers run (Docker on a VM, Kubernetes, other) | The isolated network and egress proxy (F-04), the worker service (F-09), the audit log role | Not built; browser automation not started |
-| D-3 | Key management for the credential vault (environment secret or cloud KMS, paid) | F-02 | Not built; no credentials stored |
+| D-3 | Key management for the credential vault (environment secret or cloud KMS, paid) | F-02 | **Decided (Phase 4):** asymmetric envelope with key files outside the database; KMS later if available |
 | D-4 | Retention for results, artifacts and audit events | F-17, audit purges | Nothing purged except sessions (30 days after end) and rate-limit counters |
 | D-5 | Which internal environments may be tested, and who approves them | F-05 approvals | No targets approved; two-person rule enforced |
 | D-6 | Artifact storage (disk or an existing object store) | F-17 | Not built |

@@ -65,7 +65,13 @@ def list_page():
     user = current_user()
     sites = _svc().list_for(user.id)
     latest = _svc().latest_scans(user.id)
-    return render_template("websites/list.html", sites=sites, latest=latest)
+    from webcheck.policy import allows
+    from webcheck.projects import project_public
+    projects = [project_public(p, r) for p, r in current_app.extensions["webcheck_projects"].list_for(user.id)
+                if allows(r, "website.create")]
+    names = {p["id"]: p["name"] for p in projects}
+    return render_template("websites/list.html", sites=sites, latest=latest, projects=projects,
+                           project_names=names, selected_project=request.args.get("project"))
 
 
 @bp.post("/websites")
@@ -88,9 +94,88 @@ def create_page():
 @login_required
 def detail_page(website_id):
     site = _site_or_404(website_id)
-    scans = _svc().scans(current_user().id, site.id)
-    health = health_payload(current_user().id, site)
-    return render_template("websites/detail.html", site=site, scans=scans, health=health)
+    uid = current_user().id
+    scans = _svc().scans(uid, site.id)
+    health = health_payload(uid, site)
+    return render_template("websites/detail.html", site=site, scans=scans, health=health,
+                           **testing_context(uid, site, health))
+
+
+def testing_context(uid, site, health) -> dict:
+    """Phase 5–9 panels: the test profile, the latest scan's coverage, findings with reviews, evidence."""
+    from scanner import catalogue
+    from webcheck.policy import allows
+    found = _svc().get_with_role(uid, site.id)
+    role = found[1] if found else None
+    latest = _history().latest_completed(uid, site.id)
+    result = latest.result if latest is not None and latest.result else None
+    reviews = _reviews().list(uid, site.id)
+    findings = []
+    if result:
+        from webcheck.store import fingerprint
+        for f in result.get("findings", []):
+            fp = fingerprint(f)
+            findings.append({**f, "fingerprint": fp, "review": reviews.get(fp)})
+    evidence = current_app.extensions["webcheck_evidence"].list(latest.id, uid) if latest else []
+    credentials = []
+    if allows(role, "credential.view"):
+        try:
+            credentials = current_app.extensions["webcheck_credentials"].list(uid, site.project_id)
+        except Exception:                                    # noqa: BLE001 - vault not configured: none listed
+            credentials = []
+    settings = current_app.config["WEBCHECK_SETTINGS"]
+    from webcheck.reviews import LABELS, annotate
+    annotate(health.get("changes"), reviews)
+    return {"role": role, "can_profile": allows(role, "website.test_profile"),
+            "can_review": allows(role, "finding.review"), "latest": latest, "result": result,
+            "coverage": (result.get("coverage") or catalogue.coverage(result.get("checks", []))) if result else [],
+            "findings": findings, "evidence": evidence or [], "credentials": credentials,
+            "profile": dict(site.test_profile or {}), "browser_mode": settings.browser_testing,
+            "review_labels": LABELS}
+
+
+def _reviews():
+    from webcheck.reviews import ReviewService
+    return ReviewService(_svc().db, _svc(), _svc().audit)
+
+
+@bp.get("/api/websites/<website_id>/reviews")
+@login_required
+def api_reviews(website_id):
+    try:
+        return jsonify({"ok": True, "reviews": _reviews().list(current_user().id, website_id)})
+    except LookupError:
+        return _api_error("Website not found.", 404)
+
+
+@bp.put("/api/websites/<website_id>/reviews/<fingerprint>")
+@login_required
+def api_set_review(website_id, fingerprint):
+    from webcheck.reviews import ReviewError
+    data = request.get_json(silent=True) or {}
+    try:
+        review = _reviews().set(current_user().id, website_id, fingerprint, data.get("status"), data.get("note", ""))
+    except LookupError:
+        return _api_error("Website not found.", 404)
+    except ReviewError as exc:
+        return _api_error(str(exc), 400)
+    return jsonify({"ok": True, "review": review})
+
+
+@bp.post("/websites/<website_id>/reviews/<fingerprint>")
+@login_required
+def review_page(website_id, fingerprint):
+    from webcheck.reviews import ReviewError
+    check_csrf()
+    try:
+        _reviews().set(current_user().id, website_id, fingerprint, request.form.get("status"),
+                       request.form.get("note", ""))
+        flash("Review saved.", "success")
+    except LookupError:
+        abort(404)
+    except ReviewError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("websites.detail_page", website_id=website_id) + "#findingsPanel")
 
 
 @bp.post("/websites/<website_id>/edit")
@@ -253,6 +338,55 @@ def health_payload(user_id, site) -> dict:
         "trend": _history().trend(user_id, site.id),
         "recommendations": recommendations_for(latest, changes),
     }
+
+
+def _profiles():
+    from webcheck.test_profiles import TestProfileService
+    return TestProfileService(_svc().db, _svc(), _svc().audit)
+
+
+@bp.get("/api/websites/<website_id>/test-profile")
+@login_required
+def api_test_profile(website_id):
+    try:
+        return jsonify({"ok": True, "profile": _profiles().get(current_user().id, website_id)})
+    except LookupError:
+        return _api_error("Website not found.", 404)
+
+
+@bp.put("/api/websites/<website_id>/test-profile")
+@login_required
+def api_set_test_profile(website_id):
+    from webcheck.test_profiles import ProfileError
+    try:
+        profile = _profiles().set(current_user().id, website_id, request.get_json(silent=True))
+    except LookupError:
+        return _api_error("Website not found.", 404)
+    except ProfileError as exc:
+        return _api_error(str(exc), 400)
+    return jsonify({"ok": True, "profile": profile})
+
+
+@bp.post("/websites/<website_id>/test-profile")
+@login_required
+def test_profile_page(website_id):
+    from webcheck.test_profiles import ProfileError
+    check_csrf()
+    f = request.form
+    data = {"browser": f.get("browser") == "on", "security_probes": f.get("security_probes") == "on",
+            "allow_unsafe_api": f.get("allow_unsafe_api") == "on", "confirm_unsafe": f.get("confirm_unsafe") == "on",
+            "restricted_paths": [p.strip() for p in (f.get("restricted_paths") or "").splitlines() if p.strip()]}
+    for key in ("credential_id", "login_url", "api_spec_url"):
+        if (f.get(key) or "").strip():
+            data[key] = f.get(key).strip()
+    try:
+        _profiles().set(current_user().id, website_id, data)
+        flash("Test profile saved.", "success")
+    except LookupError:
+        abort(404)
+    except ProfileError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("websites.detail_page", website_id=website_id))
 
 
 @bp.get("/api/websites/<website_id>/health")

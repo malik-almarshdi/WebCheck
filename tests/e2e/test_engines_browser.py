@@ -1,0 +1,285 @@
+"""Phase 5: authenticated testing in the isolated browser, against the synthetic demo application.
+
+A real Chromium in the Phase 3 sandbox signs in with a form-login credential passed over standard input,
+visits the pages, inspects forms, cookies and libraries, and tries a restricted path. The credential never
+appears in the job file, the results, the evidence or the screenshots, and header credentials are only
+ever added to requests for the target origin.
+"""
+import importlib.util
+import json
+import os
+import threading
+import types
+
+import pytest
+from werkzeug.serving import make_server
+
+pytestmark = pytest.mark.e2e
+REQUIRED = os.environ.get("WEBCHECK_E2E_REQUIRED") == "1"
+
+from scanner import ScanOptions, run_scan  # noqa: E402
+from webcheck.browser.proxy import EgressPolicy  # noqa: E402
+from webcheck.browser.runner import BrowserRunner  # noqa: E402
+
+_problem = BrowserRunner().available()
+if _problem:
+    if REQUIRED:
+        raise RuntimeError(f"isolated browser runs are required but unavailable: {_problem}")
+    pytest.skip(f"isolated browser runs unavailable: {_problem}", allow_module_level=True)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PASSWORD = "demo-pass-5Rk2-e2e"
+
+
+@pytest.fixture(scope="module")
+def demo():
+    os.environ["WEBCHECK_DEMO_PASSWORD"] = PASSWORD
+    spec = importlib.util.spec_from_file_location("webcheck_demo_e2e", os.path.join(ROOT, "demo", "demo_app.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    server = make_server("127.0.0.1", 0, mod.app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", mod
+    server.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _dev_hosts(monkeypatch):
+    monkeypatch.setenv("WEBCHECK_DEV_ALLOW_HOSTS", "127.0.0.1")
+
+
+class Evidence:
+    def __init__(self):
+        self.items = []
+
+    def add(self, scan_id, kind, name, data, secrets=()):
+        from webcheck.evidence import prepare
+        self.items.append((kind, name, prepare(kind, data, secrets)))
+
+
+class Runner(BrowserRunner):
+    """Records the job file the child saw (it must never hold the credential)."""
+    jobs = []
+
+    def run(self, job, policy, resolver=None, secret_input=None):
+        Runner.jobs.append(json.dumps(job))
+        return super().run(job, policy, resolver=resolver, secret_input=secret_input)
+
+
+def _engine(cred):
+    from webcheck.engines import ExtendedEngine
+    settings = types.SimpleNamespace(browser_testing="local", is_production=False, vault_key_dir=None,
+                                     vault_current_key=None)
+    ev = Evidence()
+    eng = ExtendedEngine(None, settings, runner=Runner(), evidence=ev)
+    eng.opener = lambda: types.SimpleNamespace(open=lambda cid, pid: dict(cred))
+    return eng, ev
+
+
+def test_authenticated_browser_scan_of_the_demo(demo, monkeypatch):
+    url, _ = demo
+    import webcheck.credentials as creds
+    monkeypatch.setattr(creds.CredentialOpener, "forget", staticmethod(lambda opened: None))
+    cred = {"kind": "form_login", "username": "demo@example.test", "password": PASSWORD,
+            "login_url": url + "/login", "success_selector": "#welcome"}
+    eng, ev = _engine(cred)
+    opts = ScanOptions.from_dict({"max_pages": 8, "browser": True, "credential_id": "c", "project_id": "p",
+                                  "restricted_paths": ["/admin"], "login_url": url + "/login",
+                                  "security_probes": True, "request_interval": 0}, extended=True)
+    out = eng.extend("scan-e2e", opts, run_scan(url + "/", opts))
+    by = {c["check_id"]: c for c in out["checks"]}
+    assert out["extended"]["browser"]["ran"] and out["extended"]["browser"]["ok"], out["extended"]["browser"]
+    assert by["authentication"]["status"] == "passed"
+    findings = {(f["check_id"], f["issue_type"]) for f in out["findings"]}
+    assert ("access_control", "Restricted page reachable with this role") in findings
+    assert ("session_security", "Session cookie readable by scripts") in findings
+    assert ("browser_console", "Uncaught JavaScript error") in findings
+    assert ("csrf_indicators", "POST form without a visible anti-CSRF token") in findings
+    assert ("vulnerable_components", "Vulnerable jquery 3.4.1") in findings
+    assert out["extended"]["browser"]["egress"]["refused"] == 0
+    # the credential is nowhere: not in the job file, the results, or any evidence
+    assert Runner.jobs and all(PASSWORD not in j for j in Runner.jobs)
+    assert PASSWORD not in json.dumps(out)
+    assert all(PASSWORD.encode() not in body for _, _, body in ev.items)
+    kinds = [k for k, _, _ in ev.items]
+    assert "screenshot" in kinds and "console" in kinds and "network" in kinds
+
+
+def test_wrong_password_is_a_failed_sign_in(demo, monkeypatch):
+    url, _ = demo
+    import webcheck.credentials as creds
+    monkeypatch.setattr(creds.CredentialOpener, "forget", staticmethod(lambda opened: None))
+    eng, _ = _engine({"kind": "form_login", "username": "demo@example.test", "password": "wrong-password-1",
+                      "login_url": url + "/login"})
+    opts = ScanOptions.from_dict({"max_pages": 2, "browser": True, "credential_id": "c", "project_id": "p"}, extended=True)
+    out = eng.extend("scan-e2e2", opts, run_scan(url + "/", opts))
+    auth = next(c for c in out["checks"] if c["check_id"] == "authentication")
+    assert auth["status"] == "failed"
+
+
+def test_header_credentials_go_to_the_target_origin_only(demo):
+    """Two allowed loopback origins; the bearer token must reach only the target."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = {"target": [], "other": []}
+
+    def server(name, body):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(h):
+                seen[name].append(h.headers.get("Authorization"))
+                data = body(h.server.server_port).encode() if callable(body) else body.encode()
+                h.send_response(200)
+                h.send_header("Content-Type", "text/html" if name == "target" else "application/javascript")
+                h.send_header("Content-Length", str(len(data)))
+                h.end_headers()
+                h.wfile.write(data)
+
+            def log_message(h, *a):
+                pass
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return s
+    other = server("other", "console.log('x')")
+    target = server("target", lambda p: f'<html><body><script src="http://localhost:{other.server_port}/x.js">'
+                                        "</script></body></html>")
+    try:
+        policy = EgressPolicy(scope=("127.0.0.1", "localhost"), third_party="block",
+                              dev_loopback={"127.0.0.1": {target.server_port}, "localhost": {other.server_port}},
+                              production=False)
+        origin = f"http://127.0.0.1:{target.server_port}"
+        rr = BrowserRunner().run({"pages": [origin + "/"], "target_origin": origin, "screenshots": False},
+                                 policy, secret_input={"kind": "bearer_token", "token": "tok-e2e-91ab"})
+        assert rr.ok, rr.stderr
+        assert seen["target"] and all(a == "Bearer tok-e2e-91ab" for a in seen["target"])
+        assert seen["other"] and all(a is None for a in seen["other"])
+    finally:
+        other.shutdown()
+        target.shutdown()
+
+
+def test_p5r04_header_credential_is_not_carried_over_a_redirect_to_another_origin():
+    """Review P5R-04: a target-origin URL that redirects to another (allowed) origin must not take the
+    credential header along."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = {"target": [], "other": []}
+
+    def server(name, handler):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(h):
+                seen[name].append(h.headers.get("X-Api-Key"))
+                status, headers, body = handler(h)
+                h.send_response(status)
+                for k, v in headers.items():
+                    h.send_header(k, v)
+                h.send_header("Content-Length", str(len(body)))
+                h.end_headers()
+                h.wfile.write(body)
+
+            def log_message(h, *a):
+                pass
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return s
+    other = server("other", lambda h: (200, {"Content-Type": "text/html"}, b"<html><body>landed</body></html>"))
+    target = server("target", lambda h: (302, {"Location": f"http://localhost:{other.server_port}/land"}, b""))
+    try:
+        policy = EgressPolicy(scope=("127.0.0.1", "localhost"), third_party="block",
+                              dev_loopback={"127.0.0.1": {target.server_port}, "localhost": {other.server_port}},
+                              production=False)
+        origin = f"http://127.0.0.1:{target.server_port}"
+        rr = BrowserRunner().run({"pages": [origin + "/"], "target_origin": origin, "screenshots": False},
+                                 policy, secret_input={"kind": "header", "name": "X-Api-Key",
+                                                       "value": "SECRET-KEY-123456"})
+        assert rr.ok, rr.stderr
+        assert seen["target"] == ["SECRET-KEY-123456"]
+        assert seen["other"] and all(v is None for v in seen["other"])
+    finally:
+        other.shutdown()
+        target.shutdown()
+
+
+def test_p317_sweep_during_a_live_run_leaves_it_alone(demo):
+    url, _ = demo
+    out = {}
+    runner = BrowserRunner()
+    t = threading.Thread(target=lambda: out.setdefault("rr", runner.run(
+        {"pages": [url + "/", url + "/products", url + "/reports-none"], "screenshots": False},
+        EgressPolicy(scope=("127.0.0.1",), dev_loopback={"127.0.0.1": {int(url.rsplit(":", 1)[1])}},
+                     production=False))))
+    t.start()
+    import time as _t
+    for _ in range(10):
+        _t.sleep(0.3)
+        runner.sweep()
+    t.join(120)
+    assert out["rr"].ok, out["rr"].stderr
+
+
+def test_p317_sandbox_of_a_killed_worker_is_cleaned_up(tmp_path):
+    """The real P3-17 scenario: the worker process is SIGKILLed mid-run; the next sweep ends its sandbox."""
+    import subprocess
+    import sys
+    import time as _t
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(h):
+            _t.sleep(60)
+
+        def log_message(h, *a):
+            pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    import pathlib
+    import tempfile
+    base = pathlib.Path(tempfile.mkdtemp(prefix="wc-p317-", dir="/tmp"))   # reachable by the browser user
+    os.chmod(base, 0o755)
+    code = f"""
+import sys; sys.path.insert(0, {ROOT!r})
+from webcheck.browser.proxy import EgressPolicy
+from webcheck.browser.runner import BrowserRunner
+BrowserRunner(base_dir={str(base)!r}).run({{"pages": ["http://127.0.0.1:{srv.server_port}/"], "screenshots": False,
+    "page_timeout_ms": 60000}}, EgressPolicy(scope=("127.0.0.1",), dev_loopback={{"127.0.0.1": {{{srv.server_port}}}}},
+    production=False))
+"""
+    worker = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        run_dir = None
+        for _ in range(100):
+            dirs = [d for d in os.listdir(base) if d.startswith("wcb-")]
+            procs = [p for p in os.listdir("/proc") if p.isdigit() and dirs and
+                     any(str(base / dirs[0]) in a for a in _argv_of(p))]
+            if dirs and procs:
+                run_dir = str(base / dirs[0])
+                break
+            _t.sleep(0.1)
+        assert run_dir, "the run did not start"
+        _t.sleep(1.0)
+        worker.kill()                                          # the worker dies; its sandbox lives on
+        worker.wait()
+        assert [p for p in os.listdir("/proc") if p.isdigit() and any(run_dir in a for a in _argv_of(p))]
+        out = BrowserRunner(base_dir=str(base)).sweep()
+        _t.sleep(1.0)
+        left = [p for p in os.listdir("/proc") if p.isdigit() and any(run_dir in a for a in _argv_of(p))
+                and _state(p) != "Z"]
+        assert left == [] and not os.path.exists(run_dir) and out["processes"]
+    finally:
+        worker.kill()
+        srv.shutdown()
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _argv_of(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def _state(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return "Z"

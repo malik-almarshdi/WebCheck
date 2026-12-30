@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Projects – WebCheck{% endblock %}
+{% block nav_links %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><i class="bi bi-people"></i> Teams and access</span>
+    <h1 class="page-title mt-2">Projects</h1>
+  </div>
+</div>
+<div id="manageAlert" class="alert" role="alert" hidden></div>
+
+<section class="card-glass panel mb-4">
+  <div class="section-label">New project</div>
+  <form data-api="POST /api/projects" data-redirect="/projects/{id}" class="row g-2 align-items-end" id="newProjectForm">
+    <div class="col-md-9"><label for="pname" class="form-label">Name</label>
+      <input id="pname" name="name" class="form-control" maxlength="100" required placeholder="QA team"></div>
+    <div class="col-md-3"><button class="btn btn-primary btn-glow w-100" type="submit"><i class="bi bi-plus-lg"></i> Create</button></div>
+  </form>
+  <p class="muted small mt-2 mb-0">A project holds websites, test logins and members. You become its owner.</p>
+</section>
+
+<section class="card-glass panel">
+  <div class="table-responsive">
+    <table class="table app-table align-middle mb-0" id="projectsTable">
+      <thead><tr><th>Project</th><th>Your role</th><th class="text-end">Websites</th><th class="text-end">Retention</th></tr></thead>
+      <tbody>
+      {% for p in projects %}
+        <tr>
+          <td><a class="site-name" href="{{ url_for('pages.project_page', project_id=p.id) }}">{{ p.name }}</a>{% if p.personal %} <span class="chip small">Personal</span>{% endif %}</td>
+          <td>{{ p.role|capitalize }}</td>
+          <td class="text-end">{{ counts.get(p.id, 0) }}</td>
+          <td class="text-end muted">{{ p.retention_days }} days</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/manage.js') }}"></script>{% endblock %}

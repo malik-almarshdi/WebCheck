@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Administration – WebCheck{% endblock %}
+{% block nav_links %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><span class="eyebrow"><i class="bi bi-shield-lock"></i> Platform administrator</span>
+    <h1 class="page-title mt-2">Administration</h1></div>
+</div>
+<div id="manageAlert" class="alert" role="alert" hidden></div>
+
+<section class="card-glass panel mb-4" id="adminTargets">
+  <div class="section-label">Internal target requests</div>
+  {% set pending = targets|selectattr('status', 'equalto', 'pending')|list %}
+  {% if not targets %}<p class="muted mb-0">No requests.</p>{% else %}
+  <div class="table-responsive"><table class="table app-table align-middle small mb-0">
+    <thead><tr><th>Host</th><th>Networks / ports</th><th>Reason</th><th>Days</th><th>Status</th><th></th></tr></thead>
+    <tbody>{% for t in targets %}<tr>
+      <td class="fw-semibold">{{ t.hostname }}</td><td>{{ t.networks|join(', ') }} · {{ t.ports|join(', ') }}</td><td>{{ t.reason }}</td><td>{{ t.requested_days }}</td><td><span class="chip">{{ t.status }}</span></td>
+      <td class="text-end text-nowrap">{% if t.status == 'pending' %}
+        <button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/targets/{{ t.id }}/approve" data-json='{"note": "approved in the administration page"}' data-confirm="Approve {{ t.hostname }} for {{ t.requested_days }} day(s)?">Approve</button>
+        <button class="btn btn-sm btn-outline-danger" data-api="POST /api/admin/targets/{{ t.id }}/reject" data-json='{"note": "rejected in the administration page"}'>Reject</button>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+  <p class="muted small mt-2 mb-0">The requester cannot approve their own request (two-person rule). {{ pending|length }} pending.</p>
+</section>
+
+<section class="card-glass panel mb-4" id="adminUsers">
+  <div class="section-label">Accounts ({{ users.total }})</div>
+  <div class="table-responsive"><table class="table app-table align-middle small mb-0">
+    <thead><tr><th>E-mail</th><th>Status</th><th>Last sign-in (UTC)</th><th>Failed sign-ins</th><th></th></tr></thead>
+    <tbody>{% for u in users.users %}<tr>
+      <td>{{ u.email }}{% if u.platform_admin %} <span class="chip small">admin</span>{% endif %}</td>
+      <td>{{ 'Active' if u.active else 'Deactivated' }}{% if u.sign_in_locked %} · <span class="text-warning">sign-in locked</span>{% endif %}</td>
+      <td>{{ (u.last_login_at or '—')[:16]|replace('T', ' ') }}</td><td>{{ u.failed_logins }}</td>
+      <td class="text-end text-nowrap">{% if u.id != current_user.id|string %}
+        {% if u.active %}<button class="btn btn-sm btn-outline-danger" data-api="POST /api/admin/users/{{ u.id }}/deactivate" data-confirm="Deactivate {{ u.email }}? Their sessions end at once.">Deactivate</button>
+        {% else %}<button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/users/{{ u.id }}/activate">Activate</button>{% endif %}
+        {% if u.sign_in_locked %}<button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/users/{{ u.id }}/unlock-signin">Unlock sign-in</button>{% endif %}
+        {% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted small mt-2 mb-0">Administrator rights are granted only from the command line (python -m webcheck grant-admin).</p>
+</section>
+
+<section class="card-glass panel" id="adminAudit">
+  <div class="section-label">Audit trail (latest 100, all projects)</div>
+  <div class="table-responsive"><table class="table app-table align-middle small mb-0">
+    <thead><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Outcome</th><th>Target</th></tr></thead>
+    <tbody>{% for e in audit %}<tr><td class="text-nowrap">{{ (e.at or '')[:19]|replace('T', ' ') }}</td><td>{{ e.actor_email or 'system' }}</td><td><code>{{ e.action }}</code></td><td>{{ e.outcome }}</td><td class="muted">{{ e.target_type or '' }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/manage.js') }}"></script>{% endblock %}

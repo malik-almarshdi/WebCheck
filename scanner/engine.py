@@ -38,9 +38,22 @@ class ScanOptions:
     check_external_images: bool = False
     request_interval: float = 0.2   # seconds between requests (rate limit)
     max_duration: float = 300.0     # hard limit for one scan, seconds
+    # Phase 5+: extended checks, from the website's test profile (webcheck/test_profiles.py)
+    project_id: str | None = None
+    browser: bool = False            # isolated browser checks (gated by WEBCHECK_BROWSER_TESTING)
+    credential_id: str | None = None  # vault credential to sign in with (opened by the worker only)
+    login_url: str | None = None
+    api_spec_url: str | None = None  # OpenAPI 3 JSON document to test against
+    restricted_paths: tuple = ()     # paths this credential must NOT reach (access control)
+    allow_unsafe_api: bool = False   # POST/PUT/PATCH/DELETE allowed (admin-authorised, audited)
+    security_probes: bool = False    # extended HTTP security checks + safe probes (test profiles turn it on)
+    site_url: str | None = None      # the registered website: the only origin credentials are used on
 
     @classmethod
-    def from_dict(cls, data: dict | None) -> "ScanOptions":
+    def from_dict(cls, data: dict | None, *, extended: bool = False) -> "ScanOptions":
+        """Bounded options from untrusted input. ``extended`` (browser, credential, API, probes) is only ever
+        True for a website's saved test profile (webcheck/test_profiles.py): request bodies and stored scan
+        rows never carry them (review P5R-01: they named another project's credential)."""
         data = data or {}
         values = {}
         for key, (lo, hi, default) in LIMITS.items():
@@ -50,6 +63,17 @@ class ScanOptions:
                 v = default
             values[key] = max(lo, min(hi, v))
         values["check_external_images"] = data.get("check_external_images") is True
+        if not extended:
+            return cls(**values)
+        for key in ("project_id", "credential_id", "login_url", "api_spec_url", "site_url"):
+            v = data.get(key)
+            values[key] = v if isinstance(v, str) and 0 < len(v) <= 2048 else None
+        for key in ("browser", "allow_unsafe_api"):
+            values[key] = data.get(key) is True
+        values["security_probes"] = data.get("security_probes") is True
+        paths = data.get("restricted_paths")
+        values["restricted_paths"] = tuple(p for p in (paths if isinstance(paths, (list, tuple)) else [])
+                                           if isinstance(p, str) and p.startswith("/") and len(p) <= 300)[:20]
         return cls(**values)
 
 
@@ -172,6 +196,10 @@ def _run_scan(url: str, options: ScanOptions, progress, cancel_event, client: Sa
         checks.append(alt_check)
         checks.append(check_js_rendering(crawl))
         checks += check_security_headers(first.final_url, first.headers)
+        if options.security_probes and not stop.is_set():
+            from .security_extra import run_security_checks
+            report("analysis", 96, "Running safe security probes")
+            checks += run_security_checks(client, first.final_url, first, [p.url for p in pages])
 
         if not first.is_html:
             avail_checks[0].findings.append(Finding(

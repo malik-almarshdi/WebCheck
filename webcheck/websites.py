@@ -191,6 +191,15 @@ class WebsiteService:
                 row = self._lock_site(s, user_id, site.id, "website.update")
                 changes = {k: v for k, v in (("name", new_name), ("url", new_url))
                            if getattr(row, k) != v}
+                if row.test_profile and row.url != new_url:
+                    # review R3-01: URLs in the test profile belonged to the old address; a new origin needs
+                    # them set again (an old API document must not drive credentialed calls to the new one)
+                    from scanner.api_tests import origin_of
+                    if origin_of(row.url) != origin_of(new_url):
+                        kept = {k: v for k, v in row.test_profile.items() if k not in ("api_spec_url", "login_url")}
+                        if kept != row.test_profile:
+                            changes["test_profile"] = "sign-in and API document URLs cleared (new origin)"
+                            row.test_profile = kept
                 row.name, row.url, row.normalized_url = new_name, new_url, normalise_url(new_url)
                 row.updated_at = datetime.now(timezone.utc)
                 if changes:
@@ -257,6 +266,7 @@ def website_public(site: Website, latest: Scan | None = None, **extra) -> dict:
             "created_at": site.created_at.isoformat() if site.created_at else None,
             "monitoring": {"enabled": bool(site.monitoring_enabled), "frequency": site.monitoring_frequency,
                            "next_scan_at": site.next_scan_at.isoformat() if site.next_scan_at else None},
+            "test_profile": dict(site.test_profile or {}),
             "latest_scan": scan_public(latest, include_result=False) if latest is not None else None}
     data.update(extra)
     return data
@@ -272,6 +282,9 @@ def start_website_scan(jobs, site: Website, *, trigger: str = "manual", client: 
     meta = {"user_id": actor_id or site.user_id, "website_id": site.id, "trigger": trigger, "owner_session": None}
     if actor_id is not None:
         meta["authorize"] = {"user_id": actor_id, "action": "scan.start"}   # re-checked in the INSERT (R-02)
-    return jobs.start(url, f"site:{site.id}", options or ScanOptions(), client,
+    if options is None:
+        from webcheck.test_profiles import scan_options_for
+        options = scan_options_for(site)
+    return jobs.start(url, f"site:{site.id}", options, client,
                       meta=meta,
                       rate_limited=(trigger == "manual"))
