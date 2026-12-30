@@ -12,4 +12,6 @@ truststore>=0.9              # verify TLS with the OS certificate store (like Ch
 SQLAlchemy>=2.0.30,<3       # tested with 2.0 (Python 3.10) and 2.1 (3.11+); 2.1 needs Python 3.11
 alembic>=1.16,<2             # versioned database migrations (tested with 1.20)
 psycopg[binary]>=3.2,<4      # PostgreSQL driver (psycopg 3; tested with 3.3)
+# Phase 4 credential vault: X25519 + AES-256-GCM (PyCA cryptography, Apache-2.0 OR BSD-3-Clause)
+cryptography>=42,<52
 

@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TEST_ONLY = {"pytest", "pypdf", "cryptography", "iniconfig", "pluggy", "pygments", "cffi", "pycparser"}
+TEST_ONLY = {"pytest", "pypdf", "iniconfig", "pluggy", "pygments"}   # cryptography is runtime (Phase 4 vault)
 
 
 def _pins(name):

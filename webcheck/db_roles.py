@@ -72,11 +72,12 @@ WORKER_TABLE_GRANTS = {
     "alembic_version": "SELECT",
     "environments": "SELECT",                     # Phase 2
     "evidence": "SELECT, INSERT, DELETE",         # produced by scans; retention deletes it
+    "credentials": "SELECT",                      # Phase 4: opened at run time (+ last_used_at below)
 }
 WORKER_COLUMN_GRANTS = {"users": ("id", "is_active")}       # alert recipients only: no e-mail, no hash
 # Review F3-01: a table-level UPDATE let a compromised worker move any website into another project or
 # change its URL. Column UPDATE is enough for the scheduler and for the row locks it takes.
-WORKER_COLUMN_UPDATES = {"websites": ("next_scan_at", "last_scheduled_at")}
+WORKER_COLUMN_UPDATES = {"websites": ("next_scan_at", "last_scheduled_at"), "credentials": ("last_used_at",)}
 
 
 def worker_grant_statements(role: str) -> list[str]:

@@ -22,6 +22,11 @@ Commands:
                          WEBCHECK_WORKER_DB_ROLE when set. Exit status 1 if anything failed.
     deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
     activate-user EMAIL    allow a deactivated account to sign in again. Audited.
+    vault-keygen [--dev] [DIR]  create a credential-vault key pair in DIR (default WEBCHECK_VAULT_KEY_DIR):
+                         <id>.key (private, 0600: scan workers only) and <id>.pub (web app and workers).
+                         --dev marks it as a development key, which production refuses. Needs no database.
+    vault-rekey          (owner's URL, on a host with the private keys) re-seal every credential to the
+                         current vault key; afterwards the old private key can be destroyed.
     unlock-signin EMAIL    clear an address's sign-in lockout (failures and attempts in flight) at once.
                          Needs WEBCHECK_SECRET_KEY (the web app's: the stored keys are HMACs with it).
                          Prints the count before and after. Audited.
@@ -35,6 +40,8 @@ import sys
 
 
 def main(argv: list[str]) -> int:
+    if argv and argv[0] == "vault-keygen":
+        return _vault_keygen(argv[1:])
     url = os.environ.get("WEBCHECK_DATABASE_URL")
     if not url:
         print("Set WEBCHECK_DATABASE_URL first.", file=sys.stderr)
@@ -80,6 +87,8 @@ def main(argv: list[str]) -> int:
         return _set_active(url, argv[1:], cmd == "activate-user")
     if cmd == "unlock-signin":
         return _unlock_signin(url, argv[1:])
+    if cmd == "vault-rekey":
+        return _vault_rekey(url)
     print(__doc__, file=sys.stderr)
     return 2
 
@@ -194,6 +203,47 @@ def _set_active(url: str, args: list[str], value: bool) -> int:
     print(f"{args[0].strip()} is {'active' if value else 'deactivated'}"
           + ("" if value else f"; {revoked} session(s) ended") + ".")
     return 0
+
+
+def _vault_keygen(args: list[str]) -> int:
+    from webcheck import vault
+    dev = "--dev" in args
+    rest = [a for a in args if a != "--dev"]
+    key_dir = rest[0] if rest else os.environ.get("WEBCHECK_VAULT_KEY_DIR")
+    if not key_dir or len(rest) > 1:
+        print("Usage: python -m webcheck vault-keygen [--dev] [DIR]  (or set WEBCHECK_VAULT_KEY_DIR)", file=sys.stderr)
+        return 2
+    try:
+        kid = vault.generate_key(key_dir, dev=dev)
+    except vault.VaultError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Created vault key {kid}{' (development only)' if dev else ''}: {kid}.key is private (scan workers "
+          f"only, mode 600), {kid}.pub goes to the web app. It is now the newest, so the current key.")
+    return 0
+
+
+def _vault_rekey(url: str) -> int:
+    from config import load_settings
+    from webcheck import vault
+    from webcheck.credentials import rekey
+    from webcheck.db import Database
+    settings = load_settings()
+    try:
+        keys = vault.load_keys(settings.vault_key_dir, private=True, production=settings.is_production,
+                               current=settings.vault_current_key)
+    except vault.VaultUnavailable as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    db = Database(url, pool_size=1)
+    try:
+        out = rekey(db, keys)
+    finally:
+        db.dispose()
+    print(f"Re-sealed {out['resealed']} credential(s) to vault key {out['current_key']}"
+          + (f"; {out['without_private_key']} could not be opened (their private key is not here)."
+             if out["without_private_key"] else "."))
+    return 0 if not out["without_private_key"] else 1
 
 
 def _unlock_signin(url: str, args: list[str]) -> int:

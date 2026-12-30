@@ -15,7 +15,7 @@ without the repository owner's approval; `main` is not touched; nothing is deplo
 | 1. Authentication hardening | **Done** (in PR #6, awaiting approval) | `webcheck/ratelimit.py` `FailureLock`, `webcheck/auth.py`, `python -m webcheck unlock-signin` | `tests/test_lockout_issue5.py` (43); independent review: ready (P1A-01/02 fixed) |
 | 2. Platform foundations | **Done** for this pass: environments, evidence storage, retention, account administration; organizations decided (below) | migration `0020`, `webcheck/environments.py`, `evidence.py`, `retention.py`, `users.py`, `web_platform.py` | `tests/test_platform_p2.py` (13) |
 | 3. Browser isolation and egress | **Done** (enforcement and proof); real-target use gated | `webcheck/browser/` | `tests/test_browser_proxy_p3.py` (44), `tests/e2e/test_browser_isolation.py` (4); mutation-checked |
-| 4. Credential vault | Not started | | |
+| 4. Credential vault | **Done**; key decision D-3 documented | `webcheck/vault.py`, `credentials.py`, migration `0021`, CLI `vault-keygen`/`vault-rekey` | `tests/test_vault_p4.py` (20) |
 | 5. Authenticated testing engine | Not started | | |
 | 6. API testing engine | Not started | | |
 | 7. Functional and security checks | Not started (HTTP checks exist from M0/M1) | | |
@@ -47,4 +47,5 @@ without the repository owner's approval; `main` is not touched; nothing is deplo
 | Organizations | **One deployment per organization; projects are the tenant boundary.** No organization layer above projects | RLS, roles and audit already isolate projects; a second tenancy layer would change every policy. Branding is configurable, so each organization can run its own instance | A shared multi-organization service is needed |
 | Evidence storage | In PostgreSQL (`evidence`, ≤ 10 MiB per item), not object storage | Covered by RLS, backups and the restore drill with no new infrastructure or cost | Evidence volume makes the database too large (then: object storage with signed, scan-scoped URLs) |
 | Platform administrators | Granted only from the command line | A stolen administrator session must not be able to create administrators | SSO with group-based roles (D-1) |
+| Key management (D-3) | Asymmetric envelope, key files outside the database; web app public keys only | A compromised web process cannot read credentials; no paid KMS needed | A cloud KMS or HSM is available |
 | Retention | Per project, 7–3650 days, default 365; applied by the worker role | Only the worker role sees every project under RLS | Legal hold requirements |

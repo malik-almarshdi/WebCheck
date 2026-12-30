@@ -201,6 +201,15 @@ read and are purged by the maintenance task, so upgrading clears existing lockou
 those releases already require stopping every old instance (next paragraph), so old and new counters
 never run side by side (review I5-06).
 
+**Credential vault (Phase 4).** Create a key pair on a trusted machine:
+`python -m webcheck vault-keygen /etc/webcheck/vault` (production keys: no `--dev`). Put `<id>.pub` in the
+web app's `WEBCHECK_VAULT_KEY_DIR` and both files in the scan workers' (the `.key` must stay mode 600 and
+owned by the worker's user). Never put a `.key` file on a web server. Back the key directory up
+**separately** from database backups: a database backup without the keys cannot be opened, and keys
+without the database expose nothing. To rotate: create a new pair, deploy the `.pub` to the web app and
+both files to the workers (the newest key id is current), run `python -m webcheck vault-rekey` with the
+owner's database URL on a worker host, then remove the old `.key` everywhere and destroy its backups.
+
 **Browser workers (Phase 3).** Isolated browser runs need, on the worker host:
 
 * util-linux `unshare` (and `setpriv` when the worker runs as root), and unprivileged user namespaces

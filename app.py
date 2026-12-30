@@ -162,6 +162,14 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         app.extensions["webcheck_evidence"] = EvidenceReader(db)
         app.extensions["webcheck_users"] = UserAdminService(db, audit, app.extensions["webcheck_auth"])
         app.register_blueprint(platform_bp)
+        # Phase 4: the web app seals credentials with the vault's PUBLIC keys only (never opens them)
+        from webcheck import vault as _vault
+        from webcheck.credentials import CredentialService
+        keys = None
+        if settings.vault_key_dir:
+            keys = _vault.load_keys(settings.vault_key_dir, private=False, production=settings.is_production,
+                                    current=settings.vault_current_key)
+        app.extensions["webcheck_credentials"] = CredentialService(db, projects, audit, keys)
     if store is None:
         log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
                  extra={"event": "persistence_disabled"})

@@ -30,6 +30,7 @@ ENVIRONMENT_KINDS = ("development", "test", "staging", "production", "other")
 EVIDENCE_KINDS = ("screenshot", "html", "console", "network", "har", "json", "text")
 MAX_EVIDENCE_BYTES = 10 * 1024 * 1024              # per item (migration 0020)
 RETENTION_DAYS_RANGE = (7, 3650)
+CREDENTIAL_KINDS = ("form_login", "http_basic", "bearer_token", "header", "cookie")
 RESULT_SCHEMA_VERSION = 1
 
 
@@ -274,6 +275,35 @@ class RateLimit(Base):
     hits: Mapped[int] = mapped_column(Integer)
 
     __table_args__ = (Index("ix_rate_limits_window", "window_start"),)
+
+
+class Credential(Base):
+    """A credential sealed to the vault's public key (Phase 4, webcheck/vault.py). Nothing secret in the clear."""
+    __tablename__ = "credentials"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(16))
+    fields: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    key_id: Mapped[str] = mapped_column(String(32))
+    version: Mapped[int] = mapped_column(Integer, server_default="1")
+    ephemeral_public: Mapped[bytes] = mapped_column(LargeBinary)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(_in("kind", CREDENTIAL_KINDS), name="ck_credentials_kind"),
+        CheckConstraint("length(btrim(name)) BETWEEN 1 AND 100", name="ck_credentials_name"),
+        CheckConstraint("octet_length(ephemeral_public) = 32 AND octet_length(nonce) = 12 "
+                        "AND octet_length(ciphertext) BETWEEN 17 AND 20000", name="ck_credentials_sealed"),
+        UniqueConstraint("project_id", "name", name="uq_credentials_project_name"),
+    )
 
 
 class Evidence(Base):

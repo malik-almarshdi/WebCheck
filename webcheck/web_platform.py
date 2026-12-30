@@ -206,3 +206,69 @@ def api_admin_unlock(user_id):
     except UserAdminError as exc:
         return _err(str(exc), 409)
     return jsonify({"ok": True, **out})
+
+
+# ---- credential vault (Phase 4): write-only secrets ---------------------------------------------------
+def _creds():
+    return current_app.extensions["webcheck_credentials"]
+
+
+def _vault_call(fn):
+    from webcheck.credentials import CredentialError
+    from webcheck.vault import VaultUnavailable
+    try:
+        return fn()
+    except LookupError:
+        return _err("Not found.", 404)
+    except CredentialError as exc:
+        return _err(str(exc), 400)
+    except VaultUnavailable as exc:
+        return _err(str(exc), 503)
+
+
+@bp.get("/api/projects/<project_id>/credentials")
+@login_required
+def api_credentials(project_id):
+    return _vault_call(lambda: jsonify({"ok": True, "credentials": _creds().list(current_user().id, project_id)}))
+
+
+@bp.post("/api/projects/<project_id>/credentials")
+@login_required
+def api_create_credential(project_id):
+    data = _json()
+    if data is None:
+        return _err("Send a JSON body with 'name', 'kind' and 'fields'.", 400)
+
+    def go():
+        c = _creds().create(current_user().id, project_id, data.get("name"), data.get("kind"), data.get("fields"))
+        return jsonify({"ok": True, "credential": c}), 201
+    return _vault_call(go)
+
+
+@bp.put("/api/projects/<project_id>/credentials/<credential_id>/secret")
+@login_required
+def api_rotate_credential(project_id, credential_id):
+    data = _json()
+    if data is None:
+        return _err("Send a JSON body with 'fields'.", 400)
+    return _vault_call(lambda: jsonify({"ok": True, "credential": _creds().rotate(
+        current_user().id, project_id, credential_id, data.get("fields"))}))
+
+
+@bp.patch("/api/projects/<project_id>/credentials/<credential_id>")
+@login_required
+def api_rename_credential(project_id, credential_id):
+    data = _json()
+    if data is None:
+        return _err("Send a JSON body with 'name'.", 400)
+    return _vault_call(lambda: jsonify({"ok": True, "credential": _creds().rename(
+        current_user().id, project_id, credential_id, data.get("name"))}))
+
+
+@bp.delete("/api/projects/<project_id>/credentials/<credential_id>")
+@login_required
+def api_delete_credential(project_id, credential_id):
+    def go():
+        _creds().delete(current_user().id, project_id, credential_id)
+        return jsonify({"ok": True})
+    return _vault_call(go)

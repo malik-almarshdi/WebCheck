@@ -18,6 +18,15 @@ Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.
 - Tests: 44 proxy tests (no browser) and 4 real-browser isolation tests; CI's browser job enables unprivileged user namespaces to run them.
 - Real-target browser testing remains disabled pending approval.
 
+### Phase 4: credential vault
+- **Sealed by the web app, opened only by workers**: X25519 + HKDF-SHA256 + AES-256-GCM per credential; the web app holds public keys only. Ciphertexts are bound to their row, project, kind, key id and version.
+- `/api/projects/<id>/credentials` (admins manage, testers see metadata; no endpoint returns a secret), rotation (`PUT …/secret`), rename, delete; all audited without secret values.
+- `python -m webcheck vault-keygen [--dev] DIR` and `vault-rekey`; development keys refused in production; private key files must be mode 600.
+- Opened secrets are redacted from every log line while a run holds them.
+- `cryptography` (PyCA, Apache-2.0/BSD) moves from test-only to runtime; both locks updated with the same hashes.
+- `WEBCHECK_BROWSER_TESTING` (`off` by default; `local` for synthetic fixtures outside production); any other value is refused until real-target testing is approved.
+- Migration `0021` (`credentials`, row-level security by project).
+
 ## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
 
 ### Security

@@ -337,12 +337,38 @@ with Chromium's address-space reservations (docs/OPERATIONS.md, browser workers)
 Playwright's `page.route()` is not a security boundary (service workers bypass it): the
 network namespace and the proxy are.
 
-## Credentials for authenticated tests (F-02, not built)
+## Credential vault (F-02, Phase 4)
 
-Not built in P0: nothing needs it until browser automation, which is out of scope. The
-design is envelope encryption (a per-secret data key, wrapped by a key held outside the
-database). The choice between an environment secret and a cloud KMS is decision D-3.
-Secrets must never appear in logs, audit details, reports, screenshots or traces.
+**Decision D-3 (key management), taken as a safe default:** an asymmetric envelope with keys in files
+outside the database. No cloud KMS is required (no cost, no external dependency); the key interface
+(`webcheck/vault.py` `load_keys`) is the one place to add a KMS-backed provider later.
+
+* **Who can do what.** The web app holds only the vault's **public** keys: it seals credentials and can
+  never open one, so a compromised web process (or its database role) cannot read stored secrets. Only
+  the scan workers hold the **private** keys (`<key_id>.key`, refused unless mode 600, no links) and open a
+  credential at the moment a run needs it. People can create, rename, rotate (replace) and delete
+  credentials (project admins) and see their metadata (testers and above); **no endpoint returns a secret
+  value**, and the database holds none in the clear.
+* **Cryptography.** Per credential: a fresh X25519 key pair, ECDH with the vault key, HKDF-SHA256,
+  AES-256-GCM (PyCA `cryptography`, Apache-2.0/BSD). The associated data binds the ciphertext to its
+  credential id, project, kind, key id and version, so a ciphertext copied to another row or project, or
+  replayed after a rotation, does not open (tested by copying one row's ciphertext into another with SQL).
+* **Keys.** `python -m webcheck vault-keygen [--dev] DIR` writes a pair; the newest key id is current
+  (or `WEBCHECK_VAULT_CURRENT_KEY`). Development keys (`--dev`) are refused in production, as is a key
+  directory inside the application's directory. Keys are never in the database or environment variables,
+  and must be backed up separately from database backups (OPERATIONS.md).
+* **Rotation and deletion.** Rotating a credential replaces it (new version, current key). A new vault
+  key plus `python -m webcheck vault-rekey` re-seals everything; destroying the old private key then makes
+  any old ciphertext left in backups or the WAL unreadable (crypto-shredding). Deleting a credential
+  deletes its row; until PostgreSQL reuses the space and the WAL is recycled, the sealed bytes may persist
+  on disk, which is why key retirement is the guarantee, not row deletion.
+* **No secrets in logs, evidence or reports.** Opened values are `Secret` strings (redacted `repr`),
+  registered with the log scrubber for the run (every log line, in plain, URL-encoded and base64 forms)
+  and passed to evidence redaction and the browser's screenshot check (withheld if one is visible).
+  Audit events record names, kinds, field names, key ids and versions only (tested against the stored
+  rows and audit details).
+* **Database.** `credentials` (migration 0021) is under row-level security by project; the worker role
+  may only read it and update `last_used_at`; `verify-db` checks the table and its policy.
 
 ## Authorisation under concurrency (review R-02)
 
