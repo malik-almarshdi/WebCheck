@@ -1,6 +1,6 @@
 # Self-testing: WebCheck scans WebCheck
 
-Branch `feature/self-testing` (from `4ad5fb0` on `feature/m1-quality-platform`). Six rounds, 2026-12-30.
+Branch `feature/self-testing` (from `4ad5fb0` on `feature/m1-quality-platform`). Seven rounds, 2026-12-30. Full suites at `2894557`: 1074 passed, 14 skipped on Python 3.10, 3.11, 3.12 and 3.14; 1104 passed, 14 skipped on 3.13 with the real-browser e2e tests; CI 18/18.
 Everything ran on one isolated machine: loopback addresses only, synthetic accounts and data, databases
 named `webcheck_demo_selftest`, no external sites, no Saha systems, no deployment.
 
@@ -47,7 +47,7 @@ script check), **manual** (review by reading code or results, including an indep
 | 4 | `2dba5fe` | 33/33 | 21/21 | 0 | **13/28, 0/12 flagged (blind, before tuning)** | environmental only |
 | 5 | `b610dce` | 33/33 | 22/22 | 0 | 21/28, 0/12 (tuned) | report page wider than phone (Low), environmental |
 | 6 | `defb127` | 33/33 | 22/22 | 0 | 22/28, 0/12 (tuned) | **environmental only**; manual: wrong UTC labels (R6-1) |
-| 7 | final head | see PR | | | | retest after R6-1 |
+| 7 | `2894557` | 33/33 | 22/22 | 0 | 22/28, 0/12 (tuned) | **environmental only**; R6-1 confirmed fixed in the UI |
 
 **The only honest accuracy figure is round 4's 13/28 (46%)**: the blind benchmark was written by an agent that
 never read the scanner, and round 4 was the first time WebCheck saw it. Rounds 5 and 6 were run after changing
@@ -96,7 +96,7 @@ other parameters), invalid-credential acceptance and CORS on APIs, slow pages, S
 
 ## What can and cannot be claimed
 
-Can: WebCheck ran against itself in every role; the last round reports only environmental findings about
+Can: WebCheck ran against itself in every role; the last round (7) reports only environmental findings about
 WebCheck; script checks for rate limiting, CSRF, SSRF, tenant isolation, role escalation, input validation,
 secret leakage and sign-out pass; on an unseen benchmark it found 13 of 28 defects with no false alarms.
 
