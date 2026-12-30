@@ -253,7 +253,9 @@ def test_a_running_scan_is_cancelled_through_another_process_within_seconds(apps
     assert r.get_json() == {"ok": True, "pending": True}
     assert _wait(lambda: _status(db, sid) == "cancelled", timeout=10)
     assert time.monotonic() - started < 5
-    assert b.extensions["webcheck_workers"].running_ids() == []
+    # the worker saves the final status first, then frees its slot (worker.py): wait for the second step
+    # instead of racing it (seen once under load, Python 3.11)
+    assert _wait(lambda: b.extensions["webcheck_workers"].running_ids() == [], timeout=5)
 
 
 def test_a_queued_scan_is_cancelled_at_once(apps, db, site):

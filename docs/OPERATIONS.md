@@ -180,6 +180,27 @@ does not measure how long a production-sized restore takes.
 
 ## 6. Routine procedures
 
+**Clearing a sign-in lockout early.** An address unlocks by itself 15 minutes after its tenth failure
+(docs/SECURITY.md, sign-in lockout). To clear it sooner, for a user whose identity you have verified:
+
+```sh
+WEBCHECK_DATABASE_URL=... WEBCHECK_SECRET_KEY=... python -m webcheck unlock-signin user@example.com
+```
+
+Use the app role's URL and the web app's `WEBCHECK_SECRET_KEY`: the stored keys are HMACs of the
+address with it, so with another key nothing matches (the command warns when it finds nothing). It
+clears the recorded failures; sign-ins still in progress keep counting until they finish (seconds), so
+a later outcome can never free another attempt's slot (review P1A-01). It prints what it cleared, exits
+1 without changing anything if a sign-in held the address for more than 2 s (run it again), and writes
+an `auth.unlock` audit event in the same transaction (before/after counts, whether an account exists;
+no address), so an unlock that cannot be audited does not happen (review P1A-02). Record who asked for the unlock in your
+ticketing system.
+
+Rows from the earlier approximate counter (bucket prefix `login-fail:`, releases up to P0) are not
+read and are purged by the maintenance task, so upgrading clears existing lockouts. Upgrades from
+those releases already require stopping every old instance (next paragraph), so old and new counters
+never run side by side (review I5-06).
+
 **Upgrading from a version before P1 (schema below 0014).** Stop **every** old web app instance before
 running the migration. Old instances keep running their own stale-scan recovery, which marks every
 scan waiting in the new durable queue as "interrupted" (those rows have no heartbeat). Rolling

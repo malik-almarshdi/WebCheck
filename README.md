@@ -256,7 +256,7 @@ All of these are recorded in the audit trail. Security model, browser isolation 
 - **Accounts.** Register, sign in and sign out.
   - Passwords are stored only as scrypt hashes (N=2^15, r=8, p=3, an OWASP-equivalent setting) and need at least 10 characters; common passwords are refused. Older hashes are upgraded at the next sign-in.
   - Rate limits are stored in PostgreSQL, so they hold across every process:
-    - each e-mail address is locked for 15 minutes after 10 failed sign-ins
+    - each e-mail address is refused while it has 10 failed sign-ins in the last 15 minutes (an exact count; each attempt is reserved before the password is checked, so concurrent attempts can't exceed it, and refused attempts don't extend the lock)
     - each IP address may try 30 sign-ins per 10 minutes and 10 sign-ups per hour
   - The lockout counts failures per address whether or not an account exists, so it doesn't reveal which addresses have accounts. Counters store HMAC keys, never raw IP or e-mail addresses.
   - Every form carries a CSRF token.
@@ -322,7 +322,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 900 tests, all passing
+### Automated tests: 934 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -334,13 +334,13 @@ Version 2.0.0a3 was tested on each Python version in its own virtual environment
 
 | Python | Result |
 |---|---|
-| 3.10 | 877 passed, 16 skipped |
-| 3.11 | 877 passed, 16 skipped |
-| 3.12 | 877 passed, 16 skipped |
-| 3.13 | 886 passed, 14 skipped (browser tests included) |
-| 3.14 | 877 passed, 16 skipped |
+| 3.10 | 911 passed, 16 skipped |
+| 3.11 | 911 passed, 16 skipped |
+| 3.12 | 911 passed, 16 skipped |
+| 3.13 | 920 passed, 14 skipped (browser tests included) |
+| 3.14 | 911 passed, 16 skipped |
 
-Two skips are the browser test modules, which skip themselves when Playwright isn't installed. Fourteen tests need a superuser owner role (they create roles, role memberships and cluster-wide settings to prove the start-up checks refuse them); they run in CI, whose owner role is a superuser, and skip otherwise. With Playwright and Chromium installed and a superuser owner, the full suite gives **900 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
+Two skips are the browser test modules, which skip themselves when Playwright isn't installed. Fourteen tests need a superuser owner role (they create roles, role memberships and cluster-wide settings to prove the start-up checks refuse them); they run in CI, whose owner role is a superuser, and skip otherwise. With Playwright and Chromium installed and a superuser owner, the full suite gives **934 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
 
 P0 regression tests (each reproduces a confirmed issue or pins a new control):
 `test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),

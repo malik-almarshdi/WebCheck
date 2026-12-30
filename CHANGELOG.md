@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
+
+### Security
+- **The sign-in lockout counts failures exactly.** An address is refused while it has 10 failed sign-ins in the last 15 minutes, on both sides of any time boundary. The previous estimate let 10 failures straddling a 15-minute boundary count as 9.994, so an 11th password check ran.
+- **No race under concurrency.** Each attempt is reserved before the password is checked, under a per-address PostgreSQL advisory lock, so at most 10 checks per address start in any 15 minutes, across all processes. Before, concurrent attempts could all pass the check.
+- Refused attempts record nothing, so a lock lasts at most 15 minutes after the failures that caused it. Per-IP limits and identical answers for unknown addresses are unchanged.
+- Time comes from the database clock, so skewed web-process clocks cannot shorten or stretch a lock; a reservation waits at most 2 s on another for the same address and is then answered as locked (429), never a 500.
+- No migration. Counts use the existing `rate_limits` table (bucket prefix `login-lock:`); old `login-fail:` rows are ignored and purged. **Upgrading clears existing lockouts**; upgrades from releases with the old counter already require stopping every old instance (P1), so the two counters never run side by side.
+- **A success no longer frees the slots of guesses in flight** (Phase 1, closes I5-03): attempts are pending until their password check ends; a success clears recorded failures and its own attempt only. Reservations are single-use tokens.
+- **Real and unknown addresses run the same SQL statements** on a failed sign-in (closes I5-09).
+- **`python -m webcheck unlock-signin EMAIL`**: operator unlock of the recorded failures (attempts in flight keep counting until they finish), audited in the same transaction (replaces the Python snippet in OPERATIONS.md).
+- Accepted and documented: targeted lockout of an address remains possible by design (I5-08).
+
+### Tests
+- `tests/test_lockout_issue5.py`: boundaries, the exact threshold, expiry, concurrency (threads, separate app instances and a deterministic blocked-reservation test), reset, enumeration, the per-IP limit, persistence, the app role, the database clock and the bounded wait. Time-dependent tests use a fixed clock (the database-clock and bounded-wait tests use real time on purpose, with bounds, no sleeps); the previously flaky enumeration test uses a fixed clock too.
+
+### Fixed while verifying
+- **A forked process could hang on its first query** (pre-existing): SQLAlchemy configures mappers lazily under a module-wide lock, and a fork while the maintenance thread held it (for example `gunicorn --preload`) left the child blocked forever. Every mapper is now configured when the models are imported; a deterministic test holds the lock across a fork.
+- The cross-process cancel test waits for the worker to free its slot after saving the cancelled status, instead of racing it.
+- The restore drill's cleanup waits up to 60 s for other roles' sessions to end (10 s was too short under heavy load).
+
 ## 2.0.0a3 – Saha QA Platform, P1 platform foundations (unreleased, branch `feature/p1-platform-foundations`)
 
 Durable scan queue with separate workers, PostgreSQL row-level security, and the remaining Low and Informational findings from the P0 review ([issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3)). Migrations `0014`–`0019`. Still no browser automation; no internal target may be approved or connected.

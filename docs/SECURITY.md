@@ -108,6 +108,71 @@ scrypt N=2^15, r=8, p=3 (an OWASP-equivalent setting, 32 MiB per hash), upgraded
 next sign-in for older hashes. Argon2id would need a new dependency (argon2-cffi, MIT):
 decision D-7.
 
+## Sign-in lockout (issue #5)
+
+An e-mail address is refused while it has **10 (`MAX_FAILED`) failed sign-ins in the last 15 minutes
+(`LOCK_MINUTES`)**, whether or not an account exists (`webcheck.ratelimit.FailureLock`, used by
+`AuthService.authenticate`). The answer is HTTP 429 "Too many failed sign-ins for this e-mail address",
+even for the right password.
+
+- **Exact count.** Failures are stored per whole second in `rate_limits` (bucket = `login-lock:` + an
+  HMAC-SHA256 of the normalised address with the secret key; no raw address). A failure recorded in
+  second *t* counts while the current second is below *t* + 900, on both sides of any boundary. The
+  previous counter was an estimate (current window + previous window × remaining share), which let
+  failures straddling a 15-minute boundary add up to less than 10 (issue #5).
+- **Reserved before the password check.** Each attempt first takes a per-address advisory lock
+  (`pg_advisory_xact_lock(int, int)`, a key space separate from the scan queue's), counts the address's
+  *recorded* failures plus *pending* attempts (a second bucket, `login-lock-pending:`) in the window and,
+  if there are fewer than 10, adds itself as pending; only then is the password checked. Exactly one
+  outcome follows, each under the same lock: a failure moves the attempt from pending to recorded; a
+  success deletes the recorded failures and its own pending entry, **but not other attempts still in
+  flight**, which stay counted and are recorded when they fail. So at most 10 password checks per
+  address can start in any 15 minutes, however many requests arrive at once, in however many
+  processes, and a success never makes room for guesses already running (closes review I5-03). An
+  attempt that never reports (a crashed process) stays pending until the window passes (fail closed).
+  Before issue #5 the lock was checked before and counted after the check, so concurrent requests
+  could all pass.
+- **Bounded.** A refused attempt records nothing, so a lock ends 15 minutes after the failures that
+  caused it, however often the address is tried meanwhile; there is no escalation and no permanent lock.
+- **Order and unchanged protections.** The per-IP limit (30 per 10 minutes, `SharedRateLimiter`, an
+  estimate, which is fine for a rate) is checked first, and a request it refuses reserves nothing.
+  Unknown and real addresses take the same path, the same reservation, one password-hash check and the
+  same SQL statements each (an unknown address's failure also runs the per-account `UPDATE`, against an
+  id that cannot exist; tested by recording the statements, closes review I5-09), so the answers are
+  identical. The remaining cost difference (a real row write, about 0.1 ms, review P1A-03) is far below
+  the password hash's own variation (about 20 ms). Audit events and `users.failed_logins` are recorded as before.
+- **One clock.** Failures are stamped and expired with the database's clock (`clock_timestamp()`), so
+  a web process whose clock is skewed cannot shorten or stretch anyone's lock (review I5-02).
+- **Bounded wait.** A reservation waits at most 2 s (`LOCK_WAIT`, `SET LOCAL lock_timeout`) for another
+  one on the same address; past that it is answered as locked (HTTP 429, audited as `locked`), never a
+  500, so requests queued on one address cannot hold pooled connections for long (review I5-01). A reset
+  that times out leaves the failures to expire; the sign-in itself still succeeds.
+- **Operational.** An attempt that fails for a server error after its reservation (for example a
+  database error during the user lookup) counts as a failure. To clear one address's lock early, see
+  OPERATIONS.md §6.
+
+Independent review of the fix (findings I5-01 to I5-10; verdict "ready", nothing above Low):
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| I5-01 | Low | Requests waiting on one address's lock held pooled connections; a slow holder starved other sign-ins, and its waiters got a 500 after the server's lock timeout | **Fixed:** 2 s bounded wait, answered as locked (429, audited); tested |
+| I5-02 | Low | Each process used its own clock; a fast clock expired other processes' failures early, a far-ahead one wrote future rows | **Fixed:** database clock; tested with a skewed host clock |
+| I5-03 | Low | A successful sign-in's reset also removed failures still in flight from concurrent attempts (at most 9 extra checks, only at the moment the real user signs in) | **Fixed (Phase 1):** pending and recorded buckets; a success removes only the recorded failures and its own attempt; a deterministic end-to-end test (9 guesses held inside the password check while the user signs in) gives the attacker exactly 10 checks, and fails with the old reset |
+| I5-04 | Low | App-level boundary tests passed on the old implementation (it ignored the injected clock) | **Fixed:** the tests drive the limiter module's clock too; 16 fail on the old code (re-review count), including all 10 boundary-straddling cases |
+| I5-05 | Info | The "separate processes" test ran two app instances in one process | **Renamed;** the reviewer ran 6 processes × 12 threads × 5 rounds: exactly 10 granted each round |
+| I5-06 | Info | The bucket rename drops existing lockouts at deploy; during a rolling deploy from a version with the old counter, an address can get up to 20 attempts in one window | **Assessed (Phase 1):** the old counter only exists in releases up to P0; P1 (unreleased, same 2.0.0a3) already requires stopping every older instance before migrating (Q-06), so no rolling deploy mixes the two counters. Between versions that both have this counter, rolling deploys are safe: every process shares the same rows and the database clock |
+| I5-07 | Info | Times are whole seconds: a lock can end up to 1 s early | **Documented** (here) |
+| I5-08 | Info | Targeted lockout: 10 requests lock any address for 15 minutes, about 10 more per 15 minutes keep it locked (one IP can hold about 3 addresses) | **Open, accepted residual risk** (see the classification table) |
+| I5-09 | Info | A real account's failure also updated `users.failed_logins`, one extra statement the unknown-address path did not run | **Fixed (Phase 1):** both paths run the same statements; tested by recording every SQL statement of each path |
+| I5-10 | Info (pre-existing defect) | `test_forked_worker_processes…` hung under load. Cause: SQLAlchemy configures mappers lazily under a module-wide lock; a fork while the maintenance thread held it left the child (a pre-forked server worker, as with `gunicorn --preload`) blocked forever on its first query | **Fixed:** `webcheck/models.py` configures every mapper at import, before any thread starts; deterministic test (a thread holds the lock across a fork) hangs 3/3 without the fix |
+| I5-13 | Info (pre-existing, outside this change) | In the worker's run loop (`webcheck/worker.py`), the scan leaves the in-memory running set only after `job_finished` succeeds; if saving raises (for example a database error), the loop logs it but the scan stays listed until shutdown, when `_release_unfinished` acts on it | **Open, recorded** for a follow-up: move the removal into `try/finally` (not changed here, to keep this PR to issue #5) |
+| P1A-01 | Low | (Phase 1 review) An operator unlock deleted pending entries; an attempt in flight could then take a new attempt's entry and free a slot (one extra check) | **Fixed:** an unlock clears recorded failures only; tested (exactly 10 checks around an unlock) |
+| P1A-02 | Low | (Phase 1 review) The unlock's audit event was written in a separate transaction whose failure was ignored | **Fixed:** written in the reset's transaction; a failing audit write changes nothing; tested |
+| P1A-03 | Info | Same statements, slightly different cost (a real row write) | **Documented:** about 0.1 ms against the hash's 20 ms variation |
+| P1A-04 | Info | The unlock message could blame the wrong cause | **Fixed:** reports cleared failures and attempts still in progress separately |
+| I5-12 | Info (test) | `test_a_running_scan_is_cancelled_through_another_process_within_seconds` checked the worker's running set at the instant the scan's status became cancelled; the worker saves the status first and frees its slot just after (by design), so the check raced (once, Python 3.11) | **Fixed:** waits up to 5 s for the slot to clear; 5/5 |
+| I5-11 | Info (test) | The restore drill's cleanup allowed other roles' sessions 10 s to end; under heavy load one took longer and the drill failed after passing | **Fixed:** 60 s, and the failure names the sessions left |
+
 ## Audit trail (F-03)
 
 * `audit_events` records sign-in outcomes (without the attempted e-mail for unknown
@@ -311,6 +376,8 @@ column is for the repository owner.
 | Q-09 | **No RLS on `audit_events`, `users`, `user_sessions`.** Isolation there is the application's filters only. | **Low** (raised from Info at the final verification: one query bug could expose other users' password and session-token hashes) | A query bug in an audit, account or session view, or direct SQL as the web role | Cross-project audit entries (actions, project ids, URLs); other users' account rows, including password hashes (salted scrypt) and session-token hashes | Application filters with route tests; the worker role has no access to `user_sessions` and only `users.id`/`is_active`; passwords and tokens stored only as hashes | **Open, accepted pending sign-off.** `users` and `user_sessions` are read before a user is known (sign-in, session lookup), so RLS needs a separate pre-authentication path: a design change, planned with D-1 (SSO). An RLS policy on `audit_events` (member of its project, or platform admin) is planned for P2. | Accept until P2/D-1 |
 | P1-1 | **Database-connection compromise.** RLS does not stop an attacker who controls the web role's connection: it can set any request context (`webcheck.user_id`, `webcheck.platform_admin`). | **Medium** (raised from Low at the final verification) | Code execution in the web app, or its database credentials | Through the web role's normal grants, all of: read and change every project's rows; **take over any account** (set `users.is_platform_admin`, replace password hashes); **sign in as anyone** (insert `user_sessions` rows); **approve an internal target directly** (update `internal_targets`), skipping the two-person rule. It cannot alter or delete audit events or membership history, register a system role, create tables or schemas, or switch the triggers off; its writes are recorded with `db_role` | Least-privilege grants; production refuses an over-privileged web role, including indirect memberships (the complete privilege policy); audit events record the database role and context; append-only history; internal targets still need the egress gate before any browser use (not built) | **Open, accepted (architectural).** Narrowing it needs per-user database identities, or moving account, session and approval writes behind a separate service or SECURITY DEFINER functions with their own checks: a P2 design item. Network isolation of the database is D-2. | Accept as the documented limit of RLS for P1, or require the narrowing before production |
 | P1-7 | **Hung worker recovery.** A scan stuck inside one non-cooperative call keeps its lease (housekeeping renews it), holds its website's and owner's slot and one worker thread, and if handed back on every stop it never runs out of attempts. | Low | A target that makes the scanner hang in a call with no timeout | One worker thread and one website/owner slot blocked until the worker is restarted; no data loss | The scan engine's total time limit (`max_duration`), per-request HTTP timeouts, SIGTERM hand-back | **Open, fix planned (P2):** a hard deadline (stop and fail a scan running longer than its time limit plus a margin) and a cap on hand-backs. | Accept until P2 |
+| I5-08 | **Targeted sign-in lockout (denial of service).** Anyone can lock any e-mail address for 15 minutes with 10 wrong passwords, and keep it locked with about 10 more per 15 minutes; one IP (30 attempts per 10 minutes) can hold about 3 addresses locked. | Info (inherent in per-address lockout; unchanged by issue #5) | Knowing the victim's e-mail address | The user cannot sign in with a password while it lasts; no data exposure | Bounded: no escalation, refused attempts do not extend it (tested), per-IP limit; operators can clear it (OPERATIONS.md §6) | **Open, accepted.** Lasting fix: SSO or a second factor (D-1), or lockout per (address, client) with a higher per-address ceiling | Accept, or ask for the per-(address, client) design |
+| I5-03 | **Reset cleared in-flight failures.** | Low | — | — | — | **Fixed in Phase 1** (pending and recorded buckets; see the sign-in lockout section) | None |
 | D-1 | **Separate-account target approval.** One person with a platform-admin account and a completely separate project account can approve their own internal-target request. | Accepted risk, residual of R-04 (two-person rule); not rated separately | Two accounts held by one person (sign-up is closed by default in production, so accounts are CLI-created; opening it logs a warning) | An internal target approved by one person instead of two | Two-person rule between accounts; "never a member" rule backed by append-only history; every approval audited with the database role | **Open until D-1** (SSO binding accounts to people). No code fix possible without an identity provider. | Accept until SSO is chosen and deployed |
 
 ### Final hardening round (repository owner's request)
