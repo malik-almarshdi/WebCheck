@@ -3,7 +3,7 @@
 Working record for the "complete WebCheck" directive (2026-12-30). Each phase lists what is built,
 where, how it is verified, and what is left. Work resumes from this file.
 
-**Branches.** Phase 1 is on `fix/issue-5-lockout-window` (PR #6, head `98637d7`). Phases 2–4 are on
+**Branches.** All phases are integrated in `feature/m1-quality-platform` (see Integration below). Historically: Phase 1 was on `fix/issue-5-lockout-window` (PR #6, head `98637d7`). Phases 2–4 are on
 `feature/platform-completion` (draft PR #7); Phases 5–11 on `feature/testing-engines` (stacked on #7), which starts from PR #6's head and merges it; its PR targets
 `feature/m1-quality-platform` and contains PR #6's commits until #6 is merged. Nothing is merged
 without the repository owner's approval; `main` is not touched; nothing is deployed.
@@ -63,16 +63,42 @@ diffs conflict. Merging `feature/m1-quality-platform` into `main` is a separate 
 | Key management (D-3) | Asymmetric envelope, key files outside the database; web app public keys only | A compromised web process cannot read credentials; no paid KMS needed | A cloud KMS or HSM is available |
 | Retention | Per project, 7–3650 days, default 365; applied by the worker role | Only the worker role sees every project under RLS | Legal hold requirements |
 
+## Integration (2026-12-30, approved by the repository owner)
+
+All three pull requests are merged into `feature/m1-quality-platform` with merge commits (no squash, no
+rebase). `main` is unchanged (`4918352`). Nothing is deployed.
+
+| Step | PR | Merged head | Merge commit | CI on the branch after the merge |
+| --- | --- | --- | --- | --- |
+| 1 | #6 sign-in lockout (Phase 1) | `98637d7` | `ac29aa34f36718cc8eb8f7b2c4307b45245d60e0` | 9/9 jobs passed |
+| 2 | #7 platform completion (Phases 2–4) | `0cd4dfa` | `6634822e582a27804c24fc22597ff18eec4d9228` | 9/9 jobs passed; migrations 0001–0021, one head |
+| 3 | #8 testing engines and product (Phases 5–11) | `b6018af` | `163cfad0a09e49dcf79b4386c75d91a6e029f98c` | 9/9 jobs passed; migrations 0001–0023, one head; `verify-db` 24/24 on a fresh database; full suites at `163cfad`: 1051 passed on Python 3.10, 3.11, 3.12 and 3.14, 1079 on 3.13 with the browser tests, none failed |
+
+#8 was retargeted from `feature/platform-completion` to `feature/m1-quality-platform` before its merge; its
+head had all 18 checks passing, and the merge produced a tree identical to its head (no other change).
+
+## Real-target browser testing: the owner's conditions
+
+The owner allows browser testing of real websites **only** when all of these hold:
+
+1. The target's owner has explicitly authorised the testing.
+2. The exact target and the permitted scope are registered.
+3. The existing SSRF and egress protections remain enforced.
+4. Destructive, load or intrusive testing is disabled unless separately authorised.
+
+Saha internal systems remain prohibited until explicit organisational authorisation is obtained.
+
+**State of the code:** real-target browser runs are still refused (`WEBCHECK_BROWSER_TESTING` accepts only
+`off` and `local`). Turning them on needs a small, reviewed change that enforces the conditions in code:
+an authorisation record per website (who authorised, the exact origin and scope, expiry), checked by the worker
+before a browser run; the egress policy scoped to that registered origin; and data-changing API tests still
+requiring their separate confirmation. Until then the safe default stands.
+
 ## Next steps (resume here)
 
-1. Phase 3: done (third review fixed at `1408d93`). Enabling real-target browser testing needs the owner's approval.
-2. Phase 5, the authenticated testing engine, on `webcheck/browser/`:
-   - a `browser` scan type in the durable queue, run only by workers with `WEBCHECK_BROWSER_TESTING=local`
-     (local synthetic fixtures) until real targets are approved;
-   - a login step from a vault credential (opened by the worker; passed to the sandbox on a pipe, not on disk);
-   - a same-scope crawl, form inventory, console and network errors, broken links;
-   - evidence through `EvidenceWriter` with the credential values registered for redaction;
-   - structured findings; tests against a local synthetic app with a login.
-3. Phases 6–11 in order: API testing (OpenAPI, non-destructive by default), security checks catalogue
-   (automated, partially automated, manual), dependency, licence and asset audit, reporting, UI for every
-   new endpoint, and operations documentation.
+Phases 1–11 are complete and integrated. Remaining, each needing a decision or a separate change:
+
+1. Real-target browser testing under the owner's conditions above (authorisation record, enforced in code).
+2. Merging `feature/m1-quality-platform` into `main` (the owner's decision).
+3. Deployment (D-2) and the pending decisions D-1, D-5, D-7, D-8 in `docs/SECURITY.md`.
+4. Accepted residual risks: `docs/SECURITY.md` (P5-01…05, R3-02/03; Info items).

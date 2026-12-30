@@ -638,6 +638,14 @@ The re-verification at `5ca056f` confirmed P1-R01 to P1-R08 fixed with evidence,
 
 ## Gate before authenticated browser testing
 
+**Status (2026-12-30):** items 1–5 are built and independently reviewed (Phases 3–5 and the reviews above).
+Real-target use is additionally bound by the owner's conditions (`docs/PROGRESS.md`): explicit authorisation by
+the target's owner, the exact target and scope registered, SSRF and egress protections enforced, destructive,
+load and intrusive testing off unless separately authorised. Saha internal systems remain prohibited until
+explicit organisational authorisation. Until those conditions are enforced in code, real-target browser runs
+stay refused.
+
+
 All of these, independently reviewed, before any browser automation or internal target is used:
 
 1. F-04: worker network with no route out except the egress proxy (D-2).

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased – platform completion (branch `feature/platform-completion`)
+## Integrated in `feature/m1-quality-platform` (2026-12-30)
+
+PRs #6 (`ac29aa3`), #7 (`6634822`) and #8 (`163cfad`) merged with merge commits, in that order, with the owner's
+approval. `main` is unchanged; nothing is deployed. The sections below describe what each brought.
+
+## Platform completion (PR #7, Phases 2–4; PR #8, Phases 5–11)
 
 Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.md`.
 
@@ -51,7 +56,7 @@ Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.
 - **P3-17 fixed in code**: workers end sandboxes whose worker died and remove stale run directories, without touching live runs.
 - `demo/run_demo.sh`: the whole local demonstration in one command.
 
-## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
+## Sign-in lockout fix (PR #6) ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
 
 ### Security
 - **The sign-in lockout counts failures exactly.** An address is refused while it has 10 failed sign-ins in the last 15 minutes, on both sides of any time boundary. The previous estimate let 10 failures straddling a 15-minute boundary count as 9.994, so an 11th password check ran.
