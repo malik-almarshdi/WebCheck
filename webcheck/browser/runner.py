@@ -260,9 +260,9 @@ class BrowserRunner:
     def sweep(self) -> dict:
         """Clean up after workers that died mid-run (P3-17); safe to call at any time from any worker."""
         ident = self._identity()
-        if ident is None:
-            return {"processes": [], "dirs": []}
-        return sweep_orphans(ident[0], self.base_dir, max_age=self.timeout + 300)
+        # as root the sandboxes run as the browser user; otherwise as this account (development and CI)
+        uid = ident[0] if ident else os.geteuid()
+        return sweep_orphans(uid, self.base_dir, max_age=self.timeout + 300)
 
     def available(self) -> str | None:
         """Why isolated browser runs cannot start here, or None."""

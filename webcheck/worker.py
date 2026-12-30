@@ -22,7 +22,6 @@ Two ways to run it:
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 import weakref
@@ -348,7 +347,7 @@ def main(threads: int) -> int:
     from webcheck.engines import ExtendedEngine
     tasks = [("scheduler", scheduler.tick), ("purge_rate_limits", lambda: purge_old(db)),
              ("retention", lambda: purge_expired_scans(db, audit))]
-    if settings.browser_testing != "off" and os.geteuid() == 0:
+    if settings.browser_testing != "off":
         from webcheck.browser.runner import BrowserRunner, BrowserUnavailable
 
         def browser_sweep():                         # review P3-17: sandboxes of a worker that died
