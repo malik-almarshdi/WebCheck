@@ -139,8 +139,17 @@ class NotificationService:
         return res.rowcount or 0
 
     # -- reading (always the user's own) ----------------------------------------------------------
+    @staticmethod
+    def _current(user_id):
+        """Review R-08: only alerts about websites the user can still see (a removed member's copies
+        stay in the table for the record, but are no longer shown or counted)."""
+        from webcheck.policy import website_ids_where
+        return ((Notification.user_id == user_id)
+                & (Notification.website_id.is_(None) | Notification.website_id.in_(website_ids_where(user_id,
+                                                                                               "website.view"))))
+
     def list_for(self, user_id, limit: int = 50, unread_only: bool = False) -> list[Notification]:
-        q = select(Notification).where(Notification.user_id == user_id)
+        q = select(Notification).where(self._current(user_id))
         if unread_only:
             q = q.where(Notification.read_at.is_(None))
         with self.db.session() as s:
@@ -149,7 +158,7 @@ class NotificationService:
     def unread_count(self, user_id) -> int:
         with self.db.session() as s:
             return s.scalar(select(func.count()).select_from(Notification)
-                            .where(Notification.user_id == user_id, Notification.read_at.is_(None))) or 0
+                            .where(self._current(user_id), Notification.read_at.is_(None))) or 0
 
     def mark_read(self, user_id, notification_id) -> bool:
         try:
@@ -157,12 +166,12 @@ class NotificationService:
         except (TypeError, ValueError):
             return False
         with self.db.session() as s:
-            res = s.execute(update(Notification).where(Notification.id == nid, Notification.user_id == user_id)
+            res = s.execute(update(Notification).where(Notification.id == nid, self._current(user_id))
                             .values(read_at=func.coalesce(Notification.read_at, func.now())))
             return bool(res.rowcount)
 
     def mark_all_read(self, user_id) -> int:
         with self.db.session() as s:
-            res = s.execute(update(Notification).where(Notification.user_id == user_id,
+            res = s.execute(update(Notification).where(self._current(user_id),
                                                        Notification.read_at.is_(None)).values(read_at=func.now()))
             return res.rowcount or 0

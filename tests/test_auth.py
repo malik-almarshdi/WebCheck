@@ -323,10 +323,7 @@ def test_users_never_see_each_others_scans(app, db, site):
         assert other.get(f"/api/scan/{sid}/report.pdf").status_code == 404
         assert other.post(f"/api/scan/{sid}/cancel").status_code == 409
         assert sid not in [s["id"] for s in other.get("/api/scans").get_json()["scans"]]
-    m = app.extensions["webcheck_jobs"]
-    with m._lock:
-        m._jobs.pop(sid)                                       # and from the database, too
-    for other in (bob, anon):
+    for other in (bob, anon):                                  # P1: the database is the only copy
         assert other.get(f"/api/scan/{sid}").status_code == 404
     assert ana.get(f"/api/scan/{sid}").status_code == 200
 

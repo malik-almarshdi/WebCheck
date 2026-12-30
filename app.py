@@ -105,6 +105,25 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                 db.dispose()
                 raise DatabaseError(msg)
             log.warning(msg, extra={"event": "audit_role_not_separated"})
+        rls = db.rls_risk()                         # P1 (F-11): project isolation enforced by the database too
+        if rls:
+            msg = (f"Row-level security does not apply: {rls}. Run the web app as the application role "
+                   "(python -m webcheck grant-app-role) and the scan workers as a separate worker role.")
+            if settings.is_production:
+                db.dispose()
+                raise DatabaseError(msg)
+            log.warning(msg, extra={"event": "rls_not_enforced"})
+        # Final hardening: the complete privilege policy, including indirect role memberships
+        problems = db.privilege_problems("app")
+        if problems:
+            msg = ("The web app's database role breaks the privilege policy: " + "; ".join(problems)
+                   + ". Re-run python -m webcheck grant-app-role <role> with the owner's URL (it also revokes CREATE on "
+                     "schema public and TEMPORARY from PUBLIC), remove any other grant or membership, and check "
+                     "with python -m webcheck verify-db (docs/SECURITY.md).")
+            if settings.is_production:
+                db.dispose()
+                raise DatabaseError(msg)
+            log.warning(msg, extra={"event": "app_role_policy"})
         store = ScanStore(db)
         app.extensions["webcheck_db"] = db
         app.extensions["webcheck_store"] = store
@@ -137,30 +156,84 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
     if store is None:
         log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
                  extra={"event": "persistence_disabled"})
-    jobs = JobManager(listener=store)
+    if store is None:
+        jobs = JobManager()                         # no database: in memory, as in v1.1
+    else:                                           # P1: the durable queue in PostgreSQL (webcheck/queue.py)
+        from webcheck.queue import ScanQueue
+        from webcheck.worker import WorkerPool
+        jobs = ScanQueue(store.db, store, audit=app.extensions["webcheck_audit"],
+                         max_active=settings.max_active_scans, secret=settings.secret_key)
+        # Embedded workers do system work (every project's scans), which row-level security only allows a
+        # worker role: WEBCHECK_WORKER_DATABASE_URL gives them their own connection as that role.
+        worker_store = store
+        if settings.worker_database_url and settings.embedded_workers:
+            from webcheck.db import Database as _Db
+            from webcheck.store import ScanStore as _Store
+            worker_store = _Store(_Db(settings.worker_database_url))
+            worker_store.notifier = None              # set below, with the worker's database
+        # Review P1-R02: the pool's recovery (requeue_stale) and the scheduler's enqueues are system work
+        # too, so they go through a queue on the worker's connection, not the web role's. It shares the
+        # web queue's wake event, so a scan started on a page is claimed at once.
+        worker_queue = jobs
+        if worker_store is not store:
+            worker_queue = ScanQueue(worker_store.db, worker_store, audit=AuditLog(worker_store.db),
+                                     max_active=settings.max_active_scans, secret=settings.secret_key)
+            worker_queue.wake = jobs.wake
+        jobs.pool = WorkerPool(worker_store.db, worker_store, worker_queue, settings.embedded_workers)
+        worker_queue.pool = jobs.pool
+        app.extensions["webcheck_workers"] = jobs.pool
+        app.extensions["webcheck_worker_store"] = worker_store
+        app.extensions["webcheck_worker_queue"] = worker_queue
+        if worker_store is not store:
+            worker_store.notifier = NotificationService(worker_store.db)
+        # Review P1-R03: embedded workers on a role that row-level security restricts see no queue at all.
+        # Review Q-02: in production the embedded workers' role is always checked, like the worker command:
+        # a role that bypasses RLS (owner, superuser, BYPASSRLS) could alter the audit trail.
+        jobs.pool.blind = False
+        if settings.embedded_workers:
+            from webcheck.worker import worker_role_problem
+            problem = worker_role_problem(worker_store.db)
+            subject_to_rls = worker_store.db.rls_risk() is None
+            if problem and (settings.is_production or subject_to_rls):
+                msg = (f"Embedded scan workers cannot work the queue safely: {problem} Set "
+                       "WEBCHECK_WORKER_DATABASE_URL to the worker role, or WEBCHECK_EMBEDDED_WORKERS=0 and run "
+                       "python -m webcheck worker.")
+                if settings.is_production:
+                    raise DatabaseError(msg)
+                log.warning(msg, extra={"event": "embedded_workers_blind"})
+                jobs.pool.blind = True
     app.extensions["webcheck_jobs"] = jobs
     if store is not None:
-        maintenance = Maintenance(store, jobs)
+        maintenance = Maintenance(store, jobs, queue_mode=True)
         from webcheck.scheduler import Scheduler
-        scheduler = Scheduler(store.db, jobs)
-        maintenance.add_task("scheduler", scheduler.tick)
+        scheduler = Scheduler(worker_store.db, app.extensions["webcheck_worker_queue"])   # as the worker role
+        if settings.embedded_workers:                     # otherwise the worker service schedules
+            maintenance.add_task("scheduler", scheduler.tick)
         from webcheck.ratelimit import purge_old
         maintenance.add_task("purge_rate_limits", lambda: purge_old(store.db))
         maintenance.add_task("purge_sessions", app.extensions["webcheck_auth"].sessions.purge)
         app.extensions["webcheck_scheduler"] = scheduler
         app.extensions["webcheck_maintenance"] = maintenance
+        # embedded scan workers: started now in tests (start_background=False runs maintenance by hand,
+        # but scans must still run), and kept alive after fork like the maintenance thread
+        jobs.pool.start()
         if start_background:
             maintenance.start()
 
             @app.before_request
             def keep_maintenance_running():          # threads do not survive fork (gunicorn --preload)
                 maintenance.ensure_running()
+                jobs.pool.ensure_running()
         log.info("persistence enabled", extra={"event": "persistence_enabled"})
 
     def owner_id() -> str:
         if "sid" not in session:
             session["sid"] = uuid.uuid4().hex
             session.permanent = False
+            if store is not None:                   # RLS: later transactions act for this browser session
+                from webcheck.db import set_actor
+                user = g.get("user")
+                set_actor(user.id if user else None, session["sid"], bool(user and user.is_platform_admin))
         return session["sid"]
 
     def client_id() -> str:
@@ -191,16 +264,6 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
                 return job.meta["website_id"] in visible_websites()
             return job.meta.get("user_id") == uid
         return job.meta.get("user_id") is None and job.meta.get("website_id") is None and job.owner == owner_id()
-
-    def may_cancel(job) -> bool:
-        if not can_see(job):
-            return False
-        wid = job.meta.get("website_id")
-        if wid is None:
-            return True
-        from webcheck.policy import allows
-        found = app.extensions["webcheck_websites"].get_with_role(user_id(), wid)
-        return found is not None and allows(found[1], "scan.cancel")
 
     def api_error(message: str, status: int):
         return jsonify({"ok": False, "error": message}), status
@@ -260,6 +323,13 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             elif origin == "null":
                 log.warning("cross-site request blocked", extra={"event": "csrf_blocked", "path": redact_path(request.path)})
                 return api_error("Cross-site request blocked.", 403)
+            # Review R-09: a cross-site HTML form (or a no-cors fetch) can only send these content types,
+            # with or without an Origin header. The JSON API accepts JSON or no body, never these.
+            if request.path.startswith("/api/") and request.mimetype in (
+                    "application/x-www-form-urlencoded", "multipart/form-data", "text/plain"):
+                log.warning("form-type request to the JSON API refused",
+                            extra={"event": "csrf_blocked", "path": redact_path(request.path)})
+                return api_error("Send JSON (Content-Type: application/json).", 415)
 
     @app.after_request
     def security_headers(resp):
@@ -311,8 +381,21 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         if store is None:
             return jsonify({"ok": True, "version": __version__})
         db_ok = store.db.ping()
-        return jsonify({"ok": db_ok, "version": __version__, "database": "ok" if db_ok else "unavailable"}), \
-            (200 if db_ok else 503)
+        body = {"ok": db_ok, "version": __version__, "database": "ok" if db_ok else "unavailable"}
+        if db_ok:                               # P1: is anyone working the queue?
+            from webcheck.worker import live_workers
+            try:
+                body["workers"] = live_workers(store.db)
+                body["queued"] = jobs.pending_count()
+                pool = getattr(jobs, "pool", None)
+                if pool is not None and getattr(pool, "blind", False):      # review P1-R03
+                    body["warning"] = ("This process's embedded scan workers cannot see the queue (their database "
+                                       "role is not a worker role).")
+                elif body["queued"] and not body["workers"]:
+                    body["warning"] = "Scans are queued but no scan worker is running."
+            except Exception:
+                body["workers"] = None
+        return jsonify(body), (200 if db_ok else 503)
 
     # ---- API --------------------------------------------------------------------------
     @app.post("/api/scan")
@@ -340,23 +423,18 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             return resp, status
         except JobLimitError as exc:            # per-session / per-client limits
             return api_error(str(exc), 429)
-        if store is not None:                   # F-03: who scanned what (URL stored with secrets redacted)
-            app.extensions["webcheck_audit"].record_now(actor_id=user_id(), action="scan.start", target_type="scan",
-                                                        target_id=job.id, details={"url": url})
+        # F-03/R-11: with a database the queue writes the scan.start audit event in the enqueue transaction
         return jsonify({"ok": True, "scan": job.public(include_result=False)}), 202
 
     def find_scan(scan_id: str, include_result: bool):
         """The caller's scan as a public dict: live job first, then the database. None if not theirs."""
         if not SCAN_ID_RE.fullmatch(scan_id):
             return None
-        job = jobs.peek(scan_id)
-        if job and can_see(job):
-            return job.public(include_result=include_result)
-        if store is not None:
+        if store is not None:                   # the durable queue: the row is the scan, live or finished
             row = store.get_visible(scan_id, user_id(), owner_id())
-            if row is not None:
-                return scan_public(row, include_result=include_result)
-        return None
+            return scan_public(row, include_result=include_result) if row is not None else None
+        job = jobs.peek(scan_id)
+        return job.public(include_result=include_result) if job and can_see(job) else None
 
     @app.get("/api/scan/<scan_id>")
     def scan_status(scan_id):
@@ -367,54 +445,28 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
     @app.post("/api/scan/<scan_id>/cancel")
     def cancel_scan(scan_id):
-        job = jobs.peek(scan_id) if SCAN_ID_RE.fullmatch(scan_id) else None
-        if job is not None and can_see(job) and not may_cancel(job):
-            from webcheck.policy import Forbidden
-            raise Forbidden()
-        if job is None and store is not None and SCAN_ID_RE.fullmatch(scan_id):
-            return cancel_elsewhere(scan_id)
+        if not SCAN_ID_RE.fullmatch(scan_id):
+            return api_error("Scan is not running.", 409)
+        if store is not None:
+            # visible to the caller (project or own scan), then cancelled in one transaction that re-checks the
+            # role on website scans (N-07) and writes the audit event; any process can do it
+            row = store.get_visible(scan_id, user_id(), owner_id())
+            if row is None or row.status not in ("queued", "running"):
+                return api_error("Scan is not running.", 409)
+            if not jobs.cancel(scan_id, actor_id=user_id()):
+                return api_error("Scan is not running.", 409)
+            return jsonify({"ok": True, "pending": row.status == "running"})
+        job = jobs.peek(scan_id)
         if job is None or not can_see(job) or not jobs.cancel(scan_id, job.owner):
             return api_error("Scan is not running.", 409)
-        if store is not None and user_id() is not None:
-            wid = job.meta.get("website_id")
-            site = app.extensions["webcheck_websites"].get(user_id(), wid) if wid else None
-            app.extensions["webcheck_audit"].record_now(
-                actor_id=user_id(), action="scan.cancel", project_id=site.project_id if site else None,
-                target_type="scan", target_id=scan_id)
         return jsonify({"ok": True})
-
-    def cancel_elsewhere(scan_id: str):
-        """The scan runs in another process: record the request; that process stops it on its next heartbeat."""
-        row = store.get_visible(scan_id, user_id(), owner_id())
-        if row is None or row.status not in ("queued", "running"):
-            return api_error("Scan is not running.", 409)
-        project_id = None
-        if row.website_id is not None:
-            from webcheck.policy import Forbidden, allows
-            found = app.extensions["webcheck_websites"].get_with_role(user_id(), row.website_id)
-            if found is None or not allows(found[1], "scan.cancel"):
-                raise Forbidden()
-            project_id = found[0].project_id
-        if not store.request_cancel(scan_id):
-            return api_error("Scan is not running.", 409)
-        if user_id() is not None:
-            app.extensions["webcheck_audit"].record_now(actor_id=user_id(), action="scan.cancel",
-                                                        project_id=project_id, target_type="scan",
-                                                        target_id=scan_id, details={"cross_process": True})
-        return jsonify({"ok": True, "pending": True}), 202
 
     @app.get("/api/scans")
     def recent_scans():
-        live = {j.id: j.public(include_result=False) for j in jobs.list_where(can_see)}
         if store is None:
-            items = list(live.values())
-        else:   # history from the database; scans still in memory show their live progress
-            items = [live.get(r.id) or scan_public(r, include_result=False)
-                     for r in store.list_visible(user_id(), owner_id(), limit=10)]
-            known = {i["id"] for i in items}
-            items += [v for k, v in live.items() if k not in known]
-            items.sort(key=lambda i: i.get("created") or 0, reverse=True)
-            items = items[:10]
+            items = [j.public(include_result=False) for j in jobs.list_where(can_see)]
+        else:                                   # the database holds live and finished scans alike
+            items = [scan_public(r, include_result=False) for r in store.list_visible(user_id(), owner_id(), limit=10)]
         return jsonify({"ok": True, "scans": items})
 
     @app.get("/api/scan/<scan_id>/report.pdf")

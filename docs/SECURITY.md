@@ -1,12 +1,13 @@
-# Security model (P0)
+# Security model (P0 and P1)
 
 > ⚠️ **Not production-ready for authenticated browser testing.** No browser automation exists or
 > may be enabled, and no internal target may be approved or connected, until every item of the
 > [browser-testing gate](#gate-before-authenticated-browser-testing) is done and independently
-> tested. What is production-ready after P0: the HTTP scanner and the quality platform (accounts,
-> projects and roles, audit trail, monitoring), deployed with the two database roles described below.
+> tested. What is production-ready after P0 and P1: the HTTP scanner and the quality platform
+> (accounts, projects and roles, audit trail, monitoring, the durable scan queue), deployed with the
+> three database roles described below and backed up as in [OPERATIONS.md](OPERATIONS.md).
 
-This describes what is in place on `feature/saha-p0-hardening`, what is not built yet, and
+This describes what is in place on `feature/p1-platform-foundations`, what is not built yet, and
 which decisions are still open. Finding numbers (F-xx) refer to the implementation-readiness
 review. Nothing here assumes anything about Saha's identity provider, infrastructure,
 retention policy or approved internal environments: those are listed under
@@ -37,6 +38,57 @@ retention policy or approved internal environments: those are listed under
   and a snapshot test makes any change to the table a deliberate, reviewed change.
   `tests/test_review_m1.py` walks every route with an id in the URL map as a non-member
   and as an anonymous visitor.
+
+## Row-level security (F-11, P1)
+
+PostgreSQL enforces project isolation as well as the application (migration 0015). Row-level
+security is enabled on projects, project_members, websites, scans, findings, notifications,
+alerted_issues, internal_targets and project_membership_events.
+
+* **Who is asking.** At the start of every transaction the app sets `webcheck.user_id` (the
+  signed-in user), `webcheck.owner_session` (an anonymous visitor's scans) and
+  `webcheck.platform_admin` with `set_config(..., true)`, so the values end with the transaction
+  and cannot leak to the next request on a pooled connection. They are set per request when the
+  user is loaded and reset at teardown. With none set, the policies show nothing.
+* **What the policies allow.** A project's rows are visible to its members; anonymous scans to
+  the session that started them; platform administrators may read and lock (but never change)
+  memberships while deciding on a target. Inserts into another user's project are refused. Global
+  counts for the server-wide scan limits come from a SECURITY DEFINER function, so the limits stay
+  global while the web role sees only its own rows.
+* **Roles.** The owner (migration) role bypasses RLS, as PostgreSQL does for owners. The web app's
+  role is subject to it; **production refuses to start** if that role is a superuser, has
+  BYPASSRLS, is (a member of) the owner, or is registered as a system role. Scan workers run as a
+  separate role registered as a *system* role (`python -m webcheck grant-worker-role ROLE`), which
+  sees every project's rows; `python -m webcheck worker` refuses to start in production if its role
+  is not one, or could alter the audit trail.
+* **Tests** (`tests/test_rls_p1.py`, run as the real roles): with every project filter in
+  `webcheck/policy.py` removed (a simulated query bug), one user still sees nothing of another's
+  projects, while the same bug leaks with the owner role (the baseline); raw SQL as the app role
+  sees, changes and inserts only the actor's rows, and nothing without an actor; the app role
+  cannot register itself as a system role or rewrite the membership history.
+* **Isolation, not roles.** The policies separate projects: they decide which projects' rows a
+  user's requests can reach. Roles within a project (viewer, tester, admin, owner) are enforced by
+  the application (`webcheck/policy.py`, re-checked inside each writing transaction), not by the
+  policies: at the database level any member's request may change the project's rows. A project
+  with no members can be seen and joined only by the user who created it, during creation
+  (`projects.created_by`, set by the database: migrations 0018 and 0019, review P1-R06 and V5);
+  orphaned and existing projects cannot be claimed.
+* **Functions.** Every trigger and SECURITY DEFINER function runs with
+  `search_path = pg_catalog, public, pg_temp`, and `grant-app-role` revokes TEMPORARY on the
+  database from PUBLIC, so no temporary table can shadow what they read or write (review P1-R01,
+  migration 0017). `verify-db` checks both.
+* **Limit.** RLS catches query bugs in the application. It does not stop an attacker who controls
+  the web role's connection, who can set any request context; it limits that attacker to the
+  web role's grants (no UPDATE or DELETE on the audit trail, no system role).
+
+## Scan queue and workers (F-09, F-19, P1)
+
+Scans are rows in PostgreSQL (`scans.status = 'queued'`), started in one transaction with their
+audit event and the per-owner and server-wide limits (taken under an advisory lock, so concurrent
+starts on several app instances cannot exceed them). Workers claim with `FOR UPDATE SKIP LOCKED`,
+hold a lease renewed by a heartbeat, and a scan whose worker died is requeued (at most 3 attempts)
+or failed. Cancellation re-checks the caller's role in the same transaction and reaches a scan on
+any worker within seconds. Details and tests: [WORKER_ARCHITECTURE.md](WORKER_ARCHITECTURE.md).
 
 ## Sessions (F-06)
 
@@ -79,10 +131,18 @@ decision D-7.
   or holds UPDATE, DELETE or TRUNCATE on it. Development and testing log a warning instead.
   The check also refuses a role that is a *member* of the owner role, even NOINHERIT (review
   N-03), and one holding TRIGGER on the table.
-* **Remaining limits:** whoever holds the owner's credentials can still purge or drop the
-  table; and the app role can insert events with any `at` and actor fields (review N-04), so
-  those fields are the app's claims. Shipping events to an external, write-once log store, and
-  forcing `at = now()` in an insert trigger, are the next steps (D-2).
+* **Server-set fields (review N-04, migration 0016).** A BEFORE INSERT trigger sets `at = now()`
+  for every role but the table owner (so the app cannot backdate events; operators importing an
+  archive run as the owner), and records `db_role` (the PostgreSQL role that wrote the row) and
+  `context_user_id` (the user the request was acting for, from the RLS context). The functions
+  behind these triggers pin their `search_path`, and the app role may not create temporary tables,
+  so the trigger cannot be fooled by a shadowing table (independent review of P1, P1-R01; migration
+  0017). The time and `db_role` are the database's; `actor_id`, details and the context are the
+  application's claims (a compromised web role controls them).
+* **Remaining limits:** whoever holds the owner's credentials can still purge or drop the table;
+  `actor_id`, `details` and the request context are still set by the app, so a compromised app
+  role can write misleading events (with the right time). A hash chain or an external, write-once
+  log store is the next step (D-2).
 
 ## Outbound connections
 
@@ -125,10 +185,11 @@ stay blocked.
   rights are granted from the command line and audited, and every approval records both
   accounts. SSO that ties accounts to people (D-1) closes this.
 
-  **Retention dependency (review N-10):** the "never a member" rule reads the membership
-  history (`project.create`, `member.add`, `member.role_change`, `member.remove`) from
-  `audit_events`. Any retention purge decided under D-4 must keep those events, or the history
-  must first move to its own never-purged table; otherwise a former member becomes eligible again.
+  **Membership history (review N-10, P1).** The "never a member" rule reads
+  `project_membership_events`, an append-only table filled by a database trigger on every
+  membership change (who, which role, by whom; backfilled from the audit trail by migration 0015),
+  and the audit trail as well. Audit retention (D-4) therefore no longer affects the rule. The
+  history table may only be emptied by the owner role and is kept by every downgrade.
 * Tests: `tests/test_egress_targets.py`, including the "never reachable" probe suite.
 
 **Not built (depends on D-2, D-3, D-5):**
@@ -167,22 +228,33 @@ Tests: `tests/test_review_round2.py`.
 * **Database outage:** requests that need the database answer 503 with `Retry-After`; nobody
   is signed in while it is down, and a sign-out that cannot reach the server says so (the
   session is ended on the next successful sign-out). The anonymous scanner page still loads.
-* **Concurrent website delete and scan save (review N-09, Low):** deleting a website while one
-  of its scans is being saved can deadlock in PostgreSQL. One side is cancelled: the delete
-  answers 503 (retry it), or that scan's alerts are skipped (logged as `notify_failed`).
-  No data is corrupted. Fix planned: lock the website first when saving a scan.
+* **Concurrent website delete and scan save (review N-09, fixed in P1):** saving a scan locks its
+  website (FOR KEY SHARE) before the scan row, the same order a delete takes, so the two no longer
+  deadlock: one waits for the other. Test: `tests/test_queue_p1.py`.
+* **Worker loss:** a killed worker's running scans are requeued once their lease is stale (5
+  minutes), at most 3 attempts. A worker stopped with SIGTERM gives its scans up to 60 s, then
+  hands the unfinished ones straight back to the queue. Each lease names one claim
+  (`<worker>#<random nonce>`), so a thread whose scan was requeued and claimed again, even within the
+  same process, can no longer renew or save it (P1-4).
 * **Rollback (review R-03):** downgrades never delete data to fit. Below 0008 the downgrade
   refuses while websites lack a creator, a user has one address in two projects, or team
   projects exist; 0009 and 0010 refuse while the audit trail or target records hold rows.
-  Rolling back past 0009 would remove the audit trail, so export it first. Known limit
-  (review N-05): the checks run step by step, so a refused rollback from head stops after the
-  later, harmless steps (0013 to 0011) have run; upgrade again to return to head.
+  Rolling back past 0009 would remove the audit trail, so export it first. 0014 refuses while
+  scans are queued or running, 0015 while membership history exists, and 0016 while audit events
+  record their writer. **Pre-flight (review N-05, fixed in P1):** every check on the way to the
+  destination runs before the first step, so a refused downgrade changes nothing and lists all
+  the reasons (`webcheck/migration_preflight.py`).
+* **Backups and restore:** [OPERATIONS.md](OPERATIONS.md). `python -m webcheck verify-db` checks a
+  restored database still has its policies, triggers, functions and role separation; the
+  dump-restore-verify drill runs in CI (`tests/test_restore_drill.py`).
 
 ## Supply chain (F-15)
 
-Actions pinned to commit SHAs, `requirements-lock.txt` with hashes (CPython 3.12) installed
-in CI with `--require-hashes`, a CycloneDX SBOM from the audit job, and pinned lint and
-audit tools. Open: the `postgres:16` CI image is tag-pinned, not digest-pinned. Automated
+Actions pinned to commit SHAs; `requirements-lock.txt` (runtime packages only, review R-13) with
+hashes (CPython 3.12) for production installs, and `requirements-test-lock.txt` for CI's locked job,
+both installed with `--require-hashes` and kept identical on every runtime pin by
+`tests/test_locks.py`; a CycloneDX SBOM from the audit job; pinned lint and audit tools.
+The CI PostgreSQL service image is pinned by digest (`postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084`), the digest the tag resolved to in CI on 2026-12-29; update it deliberately. Automated
 dependency updates (Dependabot) are free but change repository behaviour, so they are not
 enabled here.
 
@@ -192,27 +264,123 @@ enabled here.
 frame-ancestors 'none'; ...`. No inline scripts, styles or event handlers. A test keeps
 templates and scripts that way.
 
-## Open findings (Low and Informational)
+## Findings register (Low and Informational)
 
-From the independent review of PR #2. None blocks P0; each is tracked in
-[issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3).
+From the independent review of PR #2, tracked in
+[issue #3](https://github.com/malik-almarshdi/WebCheck/issues/3). P1 status:
 
-| ID | Severity | Finding | Planned fix |
+| ID | Severity | Finding | Status (P1) |
 | --- | --- | --- | --- |
-| R-08 | Low | Members removed from a project keep its alerts (site URL, scan time) | Hide or delete them on removal, or filter by current membership |
-| R-09 | Low | State-changing API routes with no body accept non-JSON requests without an `Origin` header (cross-site protection rests on the Origin check and SameSite cookies) | Require `application/json` or a CSRF header on every state-changing API route |
-| R-10 | Low | Target requests accept malformed host names and any port (22, 5432, 6379) | Validate LDH/IDNA labels; HTTP(S) ports only unless a decision says otherwise |
-| R-11 | Low | Some audit writes are best-effort (`scan.start`, `scan.cancel`, `authz.denied`) | Same transaction as the action, or fail the request |
-| R-13 | Low | Lock file includes test packages; CI `postgres:16` image pinned by tag only | Split runtime and test locks; pin the image digest |
-| R-14 | Info | Viewers see internal-target requests; members see each other's e-mail; owners can probe whether an e-mail has an account | Admin-only target listing |
-| N-04 | Low | The app role can insert audit events with any `at` or actor values | BEFORE INSERT trigger forcing `at = now()`; write-once log store later |
-| N-05 | Low | A refused rollback stops at an intermediate revision | Run all refusal checks before the first downgrade step |
-| N-07 | Low | Scan cancel does not re-check the role inside a transaction | Re-check in the `request_cancel` update |
-| N-08 | Low | Azure WireServer `168.63.129.16` counts as public | Add to the shared never-allowed list if Azure hosting is possible (D-2) |
-| N-09 | Low | Website delete during a scan save can deadlock (503 on one side) | Lock the website first when saving a scan |
-| N-10 | Low | Retention could erase the membership history the approval rule reads | Keep those events, or move the history to its own table (D-4) |
-| — | Info | The TRIGGER-privilege part of the production audit-role check has no test | Add one |
-| — | Accepted risk | A fully separate second account can approve its holder's own target | SSO binding accounts to people (D-1) |
+| R-08 | Low | Members removed from a project keep its alerts | **Fixed:** alerts about a website are shown, counted and markable only while the user may see it |
+| R-09 | Low | State-changing API routes accept non-JSON bodies without an `Origin` header | **Fixed:** form-type bodies (urlencoded, multipart, text/plain) get 415 on `/api/` |
+| R-10 | Low | Target requests accept malformed host names and any port | **Fixed:** LDH labels, IDN as punycode, names IDNA would change are refused; ports 80, 443, 8080, 8443 only (others need D-5) |
+| R-11 | Low | Some audit writes are best-effort | **Fixed:** `scan.start` and `scan.cancel` in the same transaction as the change. `authz.denied` stays best-effort (a refusal has no change to share a transaction with) |
+| R-13 | Low | Lock file includes test packages; CI image pinned by tag | **Fixed:** runtime-only production lock, separate test lock. Image digest: see Supply chain |
+| R-14 | Info | Viewers see internal-target requests; members see each other's e-mail; owners can probe whether an e-mail has an account | **Partly fixed:** target listing is admin-only. **Open:** member e-mails are visible to members, and adding a member reveals whether the e-mail has an account (needs invitations, D-8) |
+| N-04 | Low | The app role can insert audit events with any `at` or actor values | **Partly fixed:** the database sets `at` and records the writing role and request user. **Open:** `actor_id` and details remain the app's claims (hash chain / write-once store, D-2) |
+| N-05 | Low | A refused rollback stops at an intermediate revision | **Fixed** in `migrations/env.py`: every step's check runs before the first step (the first fix ran it only from the migrations that refuse, so a downgrade from head still committed 0019–0017 first: independent review Q-01) |
+| N-07 | Low | Scan cancel does not re-check the role inside a transaction | **Fixed** in the queue's cancel transaction |
+| N-08 | Low | Azure WireServer `168.63.129.16` counts as public | **Fixed:** in the shared never-allowed list |
+| N-09 | Low | Website delete during a scan save can deadlock | **Fixed:** lock order |
+| N-10 | Low | Retention could erase the membership history the approval rule reads | **Fixed:** own append-only table |
+| — | Info | The TRIGGER-privilege part of the production audit-role check has no test | **Fixed:** `tests/test_issue3_p1.py` |
+| — | Accepted risk | A fully separate second account can approve its holder's own target | **Open until D-1** (SSO binding accounts to people) |
+
+New in P1 (P1-4 fixed; the rest open and accepted for now):
+
+| ID | Severity | Risk | Mitigation / plan |
+| --- | --- | --- | --- |
+| P1-1 | **Medium** (raised from Low at the final verification) | RLS does not stop an attacker who controls the web role (it can set any request context) | Role grants still apply; production refuses a privileged web role; network-level isolation of the database (D-2) |
+| P1-2 | Low | The worker role sees every project's rows (it must, to run their scans) and processes untrusted web content | Least-privilege grants (review Q-04): no sessions, no writes to accounts, projects, members or targets; separate credentials; production refuses a worker role that can alter the audit trail or bypass RLS |
+| P1-3 | Info | Restoring an older backup brings back revoked sessions, removed members and revoked approvals | Runbook step: re-apply security changes from the audit trail, or revoke all sessions (OPERATIONS.md §3) |
+| P1-4 | Low | A lease named the worker process, not the claim: a scan requeued and claimed again by another thread of the same process could be saved by both | **Fixed:** the lease is `<worker>#<random nonce>`; `tests/test_review_p1.py` fails without it |
+| P1-5 | Info | A bodiless cross-site request carries no Content-Type, so the R-09 check does not see it; the Origin check and SameSite cookies still block it | None needed now |
+| P1-7 | Low | A scan that hangs a worker and is handed back on every SIGTERM keeps its attempt count, so it is never marked failed by attempts | See the classification above (hard deadline and hand-back cap planned for P2) |
+| P1-6 | Info | The N-04 trigger also sets `db_role` and `context_user_id` for the owner, so re-importing an archive with plain INSERTs loses the original values (pg_restore is unaffected: it creates triggers after loading data) | Import with the trigger disabled, as the owner |
+
+## Remaining risks: classification for the merge decision
+
+None of these is accepted silently. Every severity is the one the finding was raised with; none
+has been lowered. "Prerequisite" says what an attacker or operator must already have. The decision
+column is for the repository owner.
+
+| ID | Risk | Severity (as raised) | Prerequisite | Impact if it happens | In place now | Status and plan | Decision needed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Q-06 | **Migration downtime.** Upgrading from a pre-P1 version to schema 0014 needs every old web instance stopped first: old instances' stale-scan recovery marks every scan in the new queue "interrupted". | Low | An operator doing a rolling upgrade from M1 or P0 | Queued scans fail during the upgrade window (no data loss; users re-run them) | Documented (OPERATIONS.md, CHANGELOG upgrade steps) | **Open, operational.** Needs one planned stop of the web tier for this one upgrade; later upgrades can roll. No code fix planned. | Accept a short planned outage for the P1 upgrade |
+| Q-08 | **Project existence disclosure.** The SECURITY DEFINER functions (`webcheck_scan_counts`, `webcheck_project_is_empty`, `webcheck_project_claimable`) answer for any id, so whoever runs SQL as the web role learns whether a project or website id exists and how many scans it has active. | Info | Direct SQL as the web role (a compromised app or an injection bug), plus the target's random UUID. Not reachable through the HTTP API: ids reach these functions only after the route's own visibility check (`_site_or_404`), or are the caller's own owner key | Existence and activity of another project; no names, URLs, results or data | Ids are random UUIDv4; functions are fingerprinted by verify-db | **Open, accepted pending sign-off.** Fix planned (P2): answer only for ids visible to the request's user. | Accept as Info until P2, or ask for the fix before merge |
+| Q-09 | **No RLS on `audit_events`, `users`, `user_sessions`.** Isolation there is the application's filters only. | **Low** (raised from Info at the final verification: one query bug could expose other users' password and session-token hashes) | A query bug in an audit, account or session view, or direct SQL as the web role | Cross-project audit entries (actions, project ids, URLs); other users' account rows, including password hashes (salted scrypt) and session-token hashes | Application filters with route tests; the worker role has no access to `user_sessions` and only `users.id`/`is_active`; passwords and tokens stored only as hashes | **Open, accepted pending sign-off.** `users` and `user_sessions` are read before a user is known (sign-in, session lookup), so RLS needs a separate pre-authentication path: a design change, planned with D-1 (SSO). An RLS policy on `audit_events` (member of its project, or platform admin) is planned for P2. | Accept until P2/D-1 |
+| P1-1 | **Database-connection compromise.** RLS does not stop an attacker who controls the web role's connection: it can set any request context (`webcheck.user_id`, `webcheck.platform_admin`). | **Medium** (raised from Low at the final verification) | Code execution in the web app, or its database credentials | Through the web role's normal grants, all of: read and change every project's rows; **take over any account** (set `users.is_platform_admin`, replace password hashes); **sign in as anyone** (insert `user_sessions` rows); **approve an internal target directly** (update `internal_targets`), skipping the two-person rule. It cannot alter or delete audit events or membership history, register a system role, create tables or schemas, or switch the triggers off; its writes are recorded with `db_role` | Least-privilege grants; production refuses an over-privileged web role, including indirect memberships (the complete privilege policy); audit events record the database role and context; append-only history; internal targets still need the egress gate before any browser use (not built) | **Open, accepted (architectural).** Narrowing it needs per-user database identities, or moving account, session and approval writes behind a separate service or SECURITY DEFINER functions with their own checks: a P2 design item. Network isolation of the database is D-2. | Accept as the documented limit of RLS for P1, or require the narrowing before production |
+| P1-7 | **Hung worker recovery.** A scan stuck inside one non-cooperative call keeps its lease (housekeeping renews it), holds its website's and owner's slot and one worker thread, and if handed back on every stop it never runs out of attempts. | Low | A target that makes the scanner hang in a call with no timeout | One worker thread and one website/owner slot blocked until the worker is restarted; no data loss | The scan engine's total time limit (`max_duration`), per-request HTTP timeouts, SIGTERM hand-back | **Open, fix planned (P2):** a hard deadline (stop and fail a scan running longer than its time limit plus a margin) and a cap on hand-backs. | Accept until P2 |
+| D-1 | **Separate-account target approval.** One person with a platform-admin account and a completely separate project account can approve their own internal-target request. | Accepted risk, residual of R-04 (two-person rule); not rated separately | Two accounts held by one person (sign-up is closed by default in production, so accounts are CLI-created; opening it logs a warning) | An internal target approved by one person instead of two | Two-person rule between accounts; "never a member" rule backed by append-only history; every approval audited with the database role | **Open until D-1** (SSO binding accounts to people). No code fix possible without an identity provider. | Accept until SSO is chosen and deployed |
+
+### Final hardening round (repository owner's request)
+
+| ID | Item | Status |
+| --- | --- | --- |
+| FH-1 | The worker's start-up did not refuse a role that is (directly or indirectly) a member of a superuser or otherwise privileged role (raised Low in the re-check of F3) | **Fixed:** `webcheck/db_policy.py`, enforced by the worker's start-up |
+| FH-2 | Start-up checks covered parts of the privilege policy | **Fixed:** one complete policy for both start-ups and verify-db: attributes (SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB, REPLICATION) of the role and of every role it is a member of, directly or indirectly, NOINHERIT included; owner and powerful predefined-role memberships; every table and column privilege against the role's allow-list, through every membership; TEMPORARY/CREATE on the database and CREATE on `public`; `session_replication_role`; system-role status |
+| FH-3 | Two row-lock tests used a one-second pause | **Fixed:** deterministic: they wait until PostgreSQL reports the request blocked by the test's transaction (`pg_blocking_pids`), and fail with an explicit message if it never blocks |
+| FH-5 | (final verification N-1, Low) Default privileges (`ALTER DEFAULT PRIVILEGES`) were not checked, and re-running the grant step did not remove TRUNCATE/TRIGGER/REFERENCES | **Fixed:** the policy flags default privileges aimed at the role, its memberships or PUBLIC; `grant-app-role` revokes TRUNCATE, REFERENCES and TRIGGER on all tables; tested |
+| FH-6 | (N-2, Low) Rights on schemas other than public were not checked at start-up | **Fixed:** the policy flags USAGE or CREATE on any other schema; tested |
+| FH-7 | (N-3, Low) A database where PUBLIC may create in schema public (PostgreSQL 14 and older) was refused with the wrong advice | **Fixed:** the grant steps run `REVOKE CREATE ON SCHEMA public FROM PUBLIC`, and the refusal names that; tested that re-running the grant steps clears it |
+| FH-8 | (N-4, Low) The `session_replication_role` lookup could pick a lower-priority "origin" row | **Fixed:** any applicable setting that is not "origin" is flagged; tested where the owner is a superuser (CI) |
+| FH-9 | (Info) `pg_monitor`, `pg_read_all_settings`, `pg_read_all_stats` were not on the powerful-role list | **Fixed:** added |
+| FH-10 | (re-check of FH-5..9, Low) Where the migration role owns neither the database nor schema public, the grant steps cannot revoke PUBLIC's rights (PostgreSQL only warns), and the refusal's advice could not work | **Fixed:** `grant-app-role` / `grant-worker-role` check the result against the policy and exit 1 listing what is left and who must fix it; OPERATIONS.md says to run them as the owner of the database and of public; tested |
+| FH-11 | (CI, Python 3.14, once) `test_two_workers_never_claim_the_same_scan` failed: one pool drained all 30 instant scans before the second pool started. A race in the test's "work was shared" assertion (the no-double-claim guarantee held) | **Fixed:** deterministic barrier: scans wait until all 12 worker threads hold one; 10/10 runs pass |
+| — | (Info, by design) The policy is strict: any default privilege aimed at the app or worker role, and any other schema they can use (for example a shared `extensions` schema), is refused | **Documented:** keep WebCheck in its own database (OPERATIONS.md) |
+| FH-4 | No tests that each start-up check refuses each unsafe configuration | **Fixed:** `tests/test_startup_policy_p1.py` (37 cases; 12 need a superuser owner and run in CI, verified locally once with the owner temporarily superuser, then reverted), including the real `python -m webcheck worker` refusing in production |
+
+Final independent review of PR #4 at `c1cc2ea` (third reviewer, findings F3-01 to F3-06):
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| F3-01 | Medium | The worker role could update every column of any website (move it into another project, change its URL) | **Fixed:** SELECT on websites plus UPDATE on `next_scan_at` and `last_scheduled_at` only; verify-db checks it; tested |
+| F3-02 | Medium | verify-db and the start-up checks used `has_table_privilege`, which ignores column grants: a column INSERT on `webcheck_system_roles` let the app role become a system role (bypassing RLS) while every check passed | **Fixed:** column-capable privileges are checked on any column (`has_any_column_privilege`) in verify-db, `rls_risk` and `audit_tamper_risk`; four escalations tested |
+| F3-03 | Low | `ALTER ROLE ALL SET session_replication_role = replica` (superuser only) switches every protective trigger off; verify-db did not look at cluster-wide role settings | **Fixed:** verify-db includes `ALTER ROLE ALL` settings and checks `session_replication_role = origin`; the web app and the worker refuse to start otherwise; tested where the owner is a superuser (CI) |
+| F3-04 | Low | The R-11 test only checked that the audit event existed | **Fixed:** a failing audit write must leave no scan |
+| F3-05 | Low | No test for the server-wide cap under RLS | **Fixed:** two users, cap 1, the second start is refused |
+| F3-06 | Info | Runbook described the worker's grants wrongly; no stop-timeout guidance | **Fixed:** OPERATIONS.md (grants, stop timeout above 60 s, preload mode, clocks) |
+
+Also from that review: the FOR SHARE locks in the enqueue and cancel role re-checks are now tested (a demotion in progress must be waited for); a web role that is a member of a superuser or BYPASSRLS role is refused. Recorded, not changed: the scans policy matches `owner_session = ''` for a transaction with no actor (the app never writes such rows; hardening), the enqueue holds the server-wide advisory lock while it waits for a membership row lock (one slow membership change briefly delays all starts), and `/healthz` shows the queue depth publicly.
+
+Independent review of the complete P1 diff (second reviewer, findings Q-01 to Q-10):
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| Q-01 | Medium | The N-05 pre-flight ran only from refusing migrations: a downgrade from head committed 0019, 0018 and 0017 (undoing P1-R01 and P1-R06) before 0016 refused, while saying nothing had changed; its test accepted the intermediate revision | **Fixed:** checks run from `env.py` before the first step; the test asserts the database stays at head with the protections intact |
+| Q-02 | Medium | Production accepted embedded workers connected as the owner or a superuser | **Fixed:** always checked in production (also BYPASSRLS) |
+| Q-03 | Medium | verify-db checked only that policies and triggers exist | **Fixed:** exact policy set, policy-expression hash (PostgreSQL 16; WARN on other versions), hash of every protected function body, and (after two re-checks) the exact trigger set with each trigger's function, type, enabled state "O", no WHEN condition, no column list, no arguments and its function in `public`: a REPLICA trigger, an extra trigger, a re-pointed, re-typed or conditional trigger, `UPDATE OF` columns or a same-named function in another schema all FAIL |
+| Q-04 | Medium | The worker role could write every table, including `users` (platform-admin flag) and `user_sessions` | **Fixed:** least-privilege worker grants (no sessions, no account, project or member writes; `users` id and is_active only); verify-db checks them |
+| Q-05 | Low | Two P1-4 lease checks had no failing test | **Fixed:** tests for lease renewal and for a stopping pool that must not release another worker's scan |
+| Q-06 | Low | During an upgrade, pre-P1 instances fail every durable-queue scan | **Documented:** stop all old instances before migrating to 0014 (OPERATIONS.md) |
+| Q-07 | Low | The lease `<worker>#<attempt>` could repeat after a hand-back | **Fixed:** random per-claim nonce; tested |
+| Q-08 | Info | The definer functions answer about any project or website id (existence/activity oracle for a user who knows another project's id) | **Open, accepted:** ids are random UUIDs; restricting the functions is planned |
+| Q-09 | **Low** (raised from Info at the final verification) | `audit_events`, `users` and `user_sessions` are not under RLS; a query bug in the project audit view could leak across projects | **Open:** the audit view filters by project in the application; an RLS policy on `audit_events` is planned |
+| Q-10 | Info | Stale drill record and N-05 status; progress text of a cancelled hand-back | **Fixed** |
+| Q-11 | Medium | (re-check) The env.py pre-flight crashed `alembic stamp` to an older revision | **Fixed:** stamp steps are skipped; tested |
+| Q-13 | Medium | (final check) A rewrite rule (`DO INSTEAD NOTHING` on audit or membership-history inserts) or an inherited child table holding forged audit rows passed verify-db; a deferred constraint trigger did too (harmless) | **Fixed:** verify-db fails on any user rewrite rule, any child of a WebCheck table, any WebCheck table or protected function not owned by the owner role, and any constraint or deferrable protected trigger; tested (the ownership check has no failing test: the local owner cannot hand ownership to another role) |
+| Q-14 | Medium | (final check) A schema searched before `public` (one named after the app role, or set by `ALTER DATABASE/ROLE … SET search_path`) holding views over WebCheck's tables let the app role read other projects' rows (a view runs with its owner's rights, and the owner bypasses RLS); verify-db passed | **Fixed:** every WebCheck connection pins `search_path=public,pg_temp`; verify-db fails on any extra schema and on any preset database or role setting (search_path, `webcheck.*` defaults or others); reproduced and tested (the app role sees 1 other-project website with the pin removed, 0 with it) |
+| Q-12 | Info | (re-check) Offline `--sql` downgrades failed with an unclear error, after part of the script was written | **Fixed:** refused before any SQL is written when the plan crosses a migration that checks for data loss; others still produce their SQL |
+
+Also from that review, hardening without a reproduced failure: a member of a system role is now refused as a web role (test runs where the owner may create roles, as in CI); worker and maintenance threads clear any request actor when they start.
+
+Independent review of P1 (findings P1-R01 to P1-R08):
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| P1-R01 | Medium | Temporary tables could shadow the tables trigger and definer functions use (backdated audit events, unrecorded membership changes, wider RLS, system role) | **Fixed:** pinned search_path (0017), TEMP revoked, verify-db checks; `tests/test_review_p1.py` |
+| P1-R02 | Medium | Embedded workers under RLS never recovered stale scans and the embedded scheduler never queued scans | **Fixed:** both use a queue on the worker role's connection |
+| P1-R03 | Medium | Embedded workers on the app role ran nothing, silently | **Fixed:** refused in production, warned otherwise, reported by `/healthz` |
+| P1-R04 | Low | The N-09 test could not fail | **Fixed:** checks PostgreSQL's deadlock count and the alert path; fails 3/3 without the lock |
+| P1-R05 | Low | Website create, project rename and add-member could deadlock | **Fixed:** project row locked first; test fails 5/5 without it |
+| P1-R06 | Low | RLS does not encode roles; an empty project was open to any signed-in user | **Fixed** (empty projects) and **documented** (roles are the application's, above) |
+| P1-R07 | Low | `verify-db` missed NOINHERIT members of the owner and some grants | **Fixed:** MEMBER check, history and system-role grants, TEMP, function search paths |
+| P1-R08 | Low | Docs overstated SIGTERM handling and audit attribution | **Fixed** wording (OPERATIONS.md, SECURITY.md, WORKER_ARCHITECTURE.md, README) |
+| V5 | Low | (re-review) A client could set `projects.created_by` on insert, or a member change it | **Fixed:** a trigger sets it from the request context and keeps it on update (migration 0019) |
+| V6 | Info | (re-review) Revoking TEMPORARY from PUBLIC affects every role on the database | **Documented** in OPERATIONS.md (grant it explicitly to roles that need it) |
+| V7 | Info | (re-review) A scan of a website deleted meanwhile answered 503 | **Fixed:** 404 "Website not found" |
+
+The re-verification at `5ca056f` confirmed P1-R01 to P1-R08 fixed with evidence, and found V5 to V7.
 
 ## Gate before authenticated browser testing
 

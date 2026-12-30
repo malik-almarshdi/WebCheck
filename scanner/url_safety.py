@@ -38,6 +38,7 @@ METADATA_SUFFIXES = (".metadata.google.internal",)
 NEVER_ALLOWED_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",          # unspecified, loopback, link-local (AWS/GCP/Azure/Oracle metadata)
     "100.100.100.200/32",                                   # Alibaba Cloud metadata
+    "168.63.129.16/32",                                     # Azure WireServer (host agent, DNS, health): N-08
     "192.0.0.0/24",                                         # IETF protocol assignments (incl. Oracle 192.0.0.192)
     "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",     # multicast, reserved, broadcast
     "::/128", "::1/128", "fe80::/10", "ff00::/8",            # unspecified, loopback, link-local, multicast

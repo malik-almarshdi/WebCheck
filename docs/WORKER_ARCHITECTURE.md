@@ -1,58 +1,82 @@
-# Scan workers: current state and the path to a separate worker service
+# Scan workers and the durable queue
 
-Status: groundwork in P0 (findings F-09 and F-19). The separate worker service itself is
-phase P2 of the readiness plan and is **not** built yet.
-
-## Today (after P0)
-
-Scans still run on a fixed pool of threads inside each web process (`jobs.JobManager`).
-What P0 changed so that this can move out of the web process without another redesign:
-
-| Concern | Before P0 | After P0 |
-| --- | --- | --- |
-| Database I/O under the manager lock | The INSERT ran inside the lock; other requests waited (3.02 s measured) | Slot reserved under the lock, INSERT outside it (0.009 s measured) |
-| Who holds a scan | Implicit: whichever process has it in memory | `scans.lease_owner` names the process (host:pid:random, new after fork) |
-| A stalled process wakes after recovery | Its scan kept running and its save overwrote the recovered row | Next heartbeat finds the lease gone: the scan stops and is not saved |
-| Cancel | Only in the process holding the scan (409 elsewhere) | Any process: sets `scans.cancel_requested_at`; the holder stops it on its next heartbeat (progress: about every 15 s; queued: next maintenance tick, about 60 s) |
-| Limits | Per process, in memory | Unchanged (still per process); see "Remaining" |
-
-## Target design (P2)
+Status: built in P1 (findings F-09 and F-19; review N-07, N-09, R-11). HTTP scans only: browser
+workers are not built and may not be enabled (docs/SECURITY.md, browser-testing gate).
 
 ```
-web process ──INSERT scans(status=queued)──▶ PostgreSQL ◀──claim / heartbeat / save── worker process(es)
-     ▲                                          │
-     └──────────── reads status ────────────────┘
+web app (any number) ──enqueue──▶ PostgreSQL: scans (status queued/running) ◀──claim / heartbeat / save── workers
+         ▲                              │                                                (python -m webcheck worker)
+         └──── status, cancel ──────────┘
 ```
 
-1. **The web process only enqueues.** `POST /api/scan` and website scans insert a
-   `queued` row (all limits checked in SQL in the same transaction) and return.
-2. **Workers claim with `FOR UPDATE SKIP LOCKED`:**
+Without a database, WebCheck keeps the v1.1 in-memory `jobs.JobManager` (one process, nothing
+persisted). Everything below applies when `WEBCHECK_DATABASE_URL` is set.
+
+## How a scan moves
+
+1. **Enqueue** (`webcheck/queue.py`, `ScanQueue.start`): one transaction takes a server-wide
+   advisory lock, re-checks the caller's project role, checks the limits, inserts the row as
+   `queued` and writes the `scan.start` audit event. Limits hold across every app instance:
+   * one active scan per owner (`owner_key`: the user, the anonymous browser session or the
+     website), backed by the partial unique index `uq_scans_owner_active`;
+   * one active scan per website (`uq_scans_website_active`);
+   * `WEBCHECK_MAX_ACTIVE_SCANS` queued + running scans server-wide (counted by a SECURITY DEFINER
+     function, so the count is global under row-level security);
+   * the per-client start rate limit, shared through the database.
+2. **Claim** (`webcheck/worker.py`): manual scans before scheduled ones, then oldest first:
    ```sql
    UPDATE scans SET status = 'running', lease_owner = :me, heartbeat_at = now(), attempts = attempts + 1
-   WHERE id = (SELECT id FROM scans WHERE status = 'queued' ORDER BY created_at
-               FOR UPDATE SKIP LOCKED LIMIT 1)
+   WHERE id = (SELECT id FROM scans WHERE status = 'queued' AND available_at <= now()
+               ORDER BY priority, created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
    RETURNING *;
    ```
-   No two workers can claim the same row, and a crashed worker's row is recovered by
-   the existing heartbeat rule (`recover_stale`), now keyed on the lease.
-3. **Leases, heartbeats, saves and cancel requests work exactly as they do after P0.**
-   They are already written against the database, not process memory.
-4. **Limits move into SQL:** one active scan per website (already a partial unique
-   index), one per owner, and a server-wide cap (`SELECT count(*) ... FOR UPDATE` on a
-   small `scan_capacity` row, or an advisory lock), so they hold across any number of
-   web and worker processes.
-5. **Retries:** at most N attempts for scans that failed because a worker died; a scan
-   that failed on its own merits is not retried.
-6. **Deployment:** `python -m webcheck worker` as its own service with its own
-   resource limits. Browser workers (P3/P4) are a second worker type on an isolated
-   network that reaches targets only through the egress proxy (docs/SECURITY.md).
+   No two workers can claim the same row.
+3. **Run:** progress heartbeats (about every second while scanning, at most every 15 s) renew the
+   lease. Start, heartbeat and save only change the row while it still names this worker, so a
+   stalled worker never resumes or overwrites a recovered scan.
+4. **Save:** results, findings and alerts in one transaction. The website row is locked
+   (FOR KEY SHARE) before the scan row, the same order a website delete takes, so the two cannot
+   deadlock (N-09).
+5. **Cancel** (any app instance): a queued scan is cancelled at once; a running one gets
+   `cancel_requested_at` and stops at its worker's next heartbeat (about a second). The caller's
+   role is re-checked in the same transaction, which also writes the `scan.cancel` event (N-07,
+   R-11).
+6. **Recover:** every 20 s each worker renews its leases, retries saves that failed, and puts back
+   running scans whose heartbeat stopped more than 5 minutes ago, with a back-off of 15 s × attempts.
+   After 3 attempts, or if a cancel was requested, the scan is marked failed instead. A worker
+   stopped with SIGTERM stops claiming, gives running scans up to 60 s to finish, hands the rest
+   straight back to the queue (attempt not counted) and exits. Each lease names one claim,
+   `<worker>#<random nonce>`, so an earlier claim of a requeued scan can never renew or save it.
 
-## Remaining before P2 (tracked)
+Workers register in `scan_workers` (id, host, threads, last seen); `/healthz` lists the live ones
+and warns when scans are queued but none is running.
 
-* The per-owner and server-wide limits are still per process (F-09). With several
-  gunicorn workers each holds its own queue cap.
-* Scans still run in the web process, so a heavy scan competes with page requests.
-* A cancel request for a **queued** scan in another process waits for that process's
-  next maintenance tick (up to about 60 s).
-* Infrastructure for the worker service (container, process manager) depends on
-  decision D-2.
+## Deployment
+
+| Setting | Default | Production default |
+| --- | --- | --- |
+| `WEBCHECK_EMBEDDED_WORKERS` | 3 worker threads inside each web process | 0 (run `python -m webcheck worker` separately; a warning is logged otherwise) |
+| `WEBCHECK_WORKER_DATABASE_URL` | unset (embedded workers use the app's URL) | the worker role's URL, if embedded workers are used at all |
+| `WEBCHECK_MAX_ACTIVE_SCANS` | 3 running + the queue cap | same |
+| `python -m webcheck worker --threads N` | 3 threads | as needed; run several processes to scale |
+
+The worker service connects as the worker role (docs/SECURITY.md, row-level security) and needs no
+inbound network access. How it is run (container, process manager, host) is decision D-2.
+
+## Tests
+
+`tests/test_queue_p1.py` runs several app instances and real worker processes against one
+database: a scan enqueued in one process runs in another; 30 scans over 3 workers, none claimed
+twice; SIGTERM exits cleanly; SIGKILL, then the scan is requeued and run as attempt 2; per-owner and
+server-wide caps across processes; manual before scheduled; cancel across processes within 5 s;
+the N-07 cancel race; the atomic `scan.start` audit event; the N-09 deadlock (made to fail by
+removing the lock); `/healthz`; production defaults. `tests/test_worker_leases.py` covers leases
+and stale-worker recovery.
+
+## Remaining
+
+* Browser workers (a second worker type on an isolated network, reaching targets only through
+  the egress proxy) are not built; see the gate in docs/SECURITY.md.
+* A worker that is alive but stuck inside one request keeps renewing its lease until the scan's
+  own time limits end it.
+* Queue metrics beyond `/healthz` (wait times, attempts) are not exported yet.

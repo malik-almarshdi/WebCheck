@@ -79,6 +79,8 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(100))
     personal_owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # who created it (set by the database from the request context; migration 0018, review P1-R06)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), server_default=text("webcheck_uid()"))
 
     __table_args__ = (
         Index("uq_projects_personal_owner", "personal_owner_id", unique=True,
@@ -164,6 +166,12 @@ class Scan(Base):
     lease_owner: Mapped[str | None] = mapped_column(String(64))
     # set by a cancel request handled in any process; the holding process sees it on its next heartbeat
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # P1 durable queue (webcheck/queue.py): one active scan per owner_key across every process;
+    # workers claim by (priority, created_at) once available_at has passed; attempts counts claims.
+    owner_key: Mapped[str | None] = mapped_column(String(100))
+    priority: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     findings: Mapped[list["Finding"]] = relationship(back_populates="scan", cascade="all, delete-orphan",
                                                      passive_deletes=True, order_by="Finding.position")
@@ -179,6 +187,9 @@ class Scan(Base):
         Index("uq_scans_website_active", "website_id", unique=True,
               postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
         Index("ix_scans_active_heartbeat", "heartbeat_at", postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
+        Index("uq_scans_owner_active", "owner_key", unique=True,
+              postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES) + " AND owner_key IS NOT NULL")),
+        Index("ix_scans_claim", "priority", "created_at", postgresql_where=text("status = 'queued'")),
     )
 
 
@@ -284,6 +295,9 @@ class AuditEvent(Base):
     client: Mapped[str | None] = mapped_column(String(64))
     request_id: Mapped[str | None] = mapped_column(String(64))
     details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    # Set by the database (migration 0016, review N-04), never by the application:
+    db_role: Mapped[str | None] = mapped_column(String(63))
+    context_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
     __table_args__ = (
         CheckConstraint(_in("outcome", AUDIT_OUTCOMES), name="ck_audit_events_outcome"),
@@ -353,4 +367,48 @@ class UserSession(Base):
         Index("uq_user_sessions_token_hash", "token_hash", unique=True),
         Index("ix_user_sessions_user_active", "user_id", postgresql_where=text("revoked_at IS NULL")),
         Index("ix_user_sessions_expires", "expires_at"),
+    )
+
+
+class ScanWorker(Base):
+    """A running scan-worker pool (P1): for health checks and operations, not for correctness."""
+    __tablename__ = "scan_workers"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)          # host:pid:random (= lease owner)
+    threads: Mapped[int] = mapped_column(SmallInteger)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_scan_workers_seen", "last_seen_at"),)
+
+
+class SystemRole(Base):
+    """Database roles that row-level security treats as system (the scan workers). P1, F-11."""
+    __tablename__ = "webcheck_system_roles"
+
+    rolname: Mapped[str] = mapped_column(String(63), primary_key=True)
+
+
+MEMBERSHIP_EVENTS = ("add", "role_change", "remove")
+
+
+class ProjectMembershipEvent(Base):
+    """Every membership change, written by a database trigger on project_members (P1, N-10).
+
+    Append-only (UPDATE always refused; DELETE/TRUNCATE only by the owner role) and never part of
+    audit retention: the "never a member" rule for target approvals reads it (webcheck/egress.py).
+    """
+    __tablename__ = "project_membership_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    event: Mapped[str] = mapped_column(String(16))
+    role: Mapped[str | None] = mapped_column(String(16))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+    __table_args__ = (
+        CheckConstraint(_in("event", MEMBERSHIP_EVENTS), name="ck_project_membership_events_event"),
+        Index("ix_project_membership_events_project_user", "project_id", "user_id"),
     )

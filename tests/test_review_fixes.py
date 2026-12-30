@@ -145,7 +145,8 @@ def test_same_origin_post_is_allowed(client, site):
 
 
 def test_api_input_validation(client):
-    assert client.post("/api/scan", data="url=x", content_type="application/x-www-form-urlencoded").status_code == 400
+    # review R-09: form bodies are refused before the route runs (415), so a cross-site form cannot reach it
+    assert client.post("/api/scan", data="url=x", content_type="application/x-www-form-urlencoded").status_code == 415
     assert client.post("/api/scan", json=["not", "a", "dict"]).status_code == 400
     assert client.post("/api/scan", json={"url": 123}).status_code == 400
 

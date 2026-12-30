@@ -238,7 +238,7 @@ def _reset(database_url):
     db = Database(database_url, pool_size=1)
     try:
         tables = ", ".join(t for t in ("users", "projects", "project_members", "websites", "scans", "audit_events",
-                                       "internal_targets", "user_sessions"))
+                                       "internal_targets", "user_sessions", "project_membership_events"))
         with db.engine.begin() as c:
             c.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     finally:

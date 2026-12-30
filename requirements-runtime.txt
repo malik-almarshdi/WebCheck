@@ -1,0 +1,15 @@
+# Runtime dependencies only (production). requirements.txt adds the test tools.
+# Hash-locked in requirements-lock.txt (review R-13: the production lock holds no test packages).
+Flask>=3.0,<4
+requests>=2.32,<3            # 2.32+: needed for the OS trust-store hook
+urllib3>=2.2,<3              # pinned: scanner/pinned_connection.py extends urllib3 2.x connection internals
+beautifulsoup4>=4.12,<5
+reportlab>=4.0,<6
+arabic-reshaper>=3.0,<4      # PDF: join Arabic letters correctly
+python-bidi>=0.5,<1          # PDF: right-to-left text ordering
+truststore>=0.9              # verify TLS with the OS certificate store (like Chrome/curl)
+# M1 persistence (used only when WEBCHECK_DATABASE_URL is set)
+SQLAlchemy>=2.0.30,<3       # tested with 2.0 (Python 3.10) and 2.1 (3.11+); 2.1 needs Python 3.11
+alembic>=1.16,<2             # versioned database migrations (tested with 1.20)
+psycopg[binary]>=3.2,<4      # PostgreSQL driver (psycopg 3; tested with 3.3)
+

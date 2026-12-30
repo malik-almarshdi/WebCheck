@@ -41,10 +41,7 @@ def _start(site):
     """Start a manual scan (caller checked scan.start); returns (job, None) or (None, (message, status, retry))."""
     try:
         job = start_website_scan(_jobs(), site, trigger="manual", client=request.remote_addr or "unknown",
-                                 actor_id=current_user().id)
-        if _audit() is not None:
-            _audit().record_now(actor_id=current_user().id, action="scan.start", project_id=site.project_id,
-                                target_type="scan", target_id=job.id, details={"website_id": site.id})
+                                 actor_id=current_user().id)      # the queue audits it in the same transaction
         return job, None
     except ServerBusyError as exc:
         return None, (str(exc), 503, exc.retry_after)
@@ -55,6 +52,8 @@ def _start(site):
         return None, (msg, 429, None)
     except UnsafeURLError as exc:
         return None, (str(exc), 400, None)
+    except LookupError:                                       # the website was deleted meanwhile
+        return None, ("Website not found.", 404, None)
     except DatabaseError:
         return None, ("Scan history is temporarily unavailable. Please try again shortly.", 503, None)
 

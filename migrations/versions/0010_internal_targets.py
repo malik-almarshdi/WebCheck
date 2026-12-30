@@ -5,6 +5,8 @@ Revises: 0009
 Create Date: 2026-12-29
 """
 from alembic import op
+
+from webcheck.migration_preflight import preflight_downgrade, step_refusal
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
@@ -45,12 +47,16 @@ def upgrade() -> None:
     op.create_index('ix_internal_targets_status', 'internal_targets', ['status'], unique=False)
 
 
-def downgrade() -> None:
+def downgrade_refusal(conn) -> str | None:
     # Review R-03: refuse rather than drop internal-target requests and approvals.
-    count = op.get_bind().scalar(sa.text("SELECT count(*) FROM internal_targets"))
-    if count:
-        raise RuntimeError(f"Refusing to downgrade: internal_targets holds {count} row(s) (internal-target requests and approvals), which this "
-                           "step would delete. Export them and remove them deliberately first.")
+    count = conn.scalar(sa.text("SELECT count(*) FROM internal_targets"))
+    return (f"internal_targets holds {count} row(s) (internal-target requests and approvals), which would be "
+            "deleted" if count else None)
+
+
+def downgrade() -> None:
+    preflight_downgrade()
+    step_refusal(downgrade_refusal)
     op.drop_index('ix_internal_targets_status', table_name='internal_targets')
     op.drop_index('ix_internal_targets_project_host', table_name='internal_targets')
     op.drop_table('internal_targets')

@@ -9,9 +9,17 @@ Commands:
     grant-admin EMAIL    make an account a platform administrator (approves internal
                          targets, sees the full audit log). Audited.
     revoke-admin EMAIL   remove platform administrator rights. Audited.
+    worker [--threads N] run scan workers (default 3 threads) until SIGTERM: the separate
+                         service that works the durable scan queue (docs/WORKER_ARCHITECTURE.md).
+    grant-worker-role ROLE  (owner's URL) the scan workers' role: least-privilege grants, and listed as
+                         a system role that row-level security lets see every project's rows.
     grant-app-role ROLE  (run with the owner/migration role's URL) give the application's
                          database role what it needs, with only INSERT and SELECT on
                          audit_events. migrate re-applies it when WEBCHECK_APP_DB_ROLE is set.
+    verify-db            (read-only) check the schema revision, row-level security, policies,
+                         append-only triggers, definer functions and roles; run after every
+                         restore (docs/OPERATIONS.md). Also checks WEBCHECK_APP_DB_ROLE and
+                         WEBCHECK_WORKER_DB_ROLE when set. Exit status 1 if anything failed.
     deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
     activate-user EMAIL    allow a deactivated account to sign in again. Audited.
 
@@ -35,11 +43,29 @@ def main(argv: list[str]) -> int:
     cfg = alembic_config(url)
     if cmd == "migrate":
         command.upgrade(cfg, argv[1] if len(argv) > 1 else "head")
-        if os.environ.get("WEBCHECK_APP_DB_ROLE"):
-            return _grant_app_role(url, [os.environ["WEBCHECK_APP_DB_ROLE"]])
+        if os.environ.get("WEBCHECK_APP_DB_ROLE") and _grant_app_role(url, [os.environ["WEBCHECK_APP_DB_ROLE"]]):
+            return 2
+        if os.environ.get("WEBCHECK_WORKER_DB_ROLE"):
+            return _grant_app_role(url, [os.environ["WEBCHECK_WORKER_DB_ROLE"]], worker=True)
         return 0
+    if cmd == "worker":
+        threads = 3
+        if len(argv) >= 3 and argv[1] == "--threads":
+            try:
+                threads = max(1, min(32, int(argv[2])))
+            except ValueError:
+                print("Usage: python -m webcheck worker [--threads N]", file=sys.stderr)
+                return 2
+        from webcheck.worker import main as worker_main
+        return worker_main(threads)
     if cmd == "grant-app-role":
         return _grant_app_role(url, argv[1:])
+    if cmd == "grant-worker-role":
+        return _grant_app_role(url, argv[1:], worker=True)
+    if cmd == "verify-db":
+        from webcheck.db_verify import main as verify_main
+        return verify_main(url, os.environ.get("WEBCHECK_APP_DB_ROLE"), os.environ.get("WEBCHECK_WORKER_DB_ROLE"),
+                           print_fingerprints="--print-fingerprints" in argv[1:])
     if cmd == "current":
         command.current(cfg)
         return 0
@@ -107,21 +133,36 @@ def _set_admin(url: str, args: list[str], value: bool) -> int:
     return 0
 
 
-def _grant_app_role(url: str, args: list[str]) -> int:
+def _grant_app_role(url: str, args: list[str], worker: bool = False) -> int:
     from webcheck.db import Database
-    from webcheck.db_roles import apply_app_role_grants
+    from webcheck.db_roles import apply_app_role_grants, apply_worker_role_grants
     if len(args) != 1:
-        print("Usage: python -m webcheck grant-app-role ROLE", file=sys.stderr)
+        print(f"Usage: python -m webcheck {'grant-worker-role' if worker else 'grant-app-role'} ROLE", file=sys.stderr)
         return 2
     db = Database(url, pool_size=1)
     try:
-        apply_app_role_grants(db.engine, args[0])
+        (apply_worker_role_grants if worker else apply_app_role_grants)(db.engine, args[0])
+        # Final verification (Low): check the result against the complete policy, so a grant step that
+        # could not take effect (e.g. the migration role owns neither the database nor schema public, and
+        # PostgreSQL only warns) is reported here instead of as a start-up refusal later.
+        from webcheck.db_policy import privilege_problems
+        with db.engine.connect() as c:
+            problems = privilege_problems(c, "worker" if worker else "app", args[0])
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     finally:
         db.dispose()
-    print(f"Granted application access to role {args[0]} (audit_events: INSERT and SELECT only).")
+    if problems:
+        print(f"Grants applied, but role {args[0]} still breaks the privilege policy, so WebCheck will refuse "
+              "to start with it in production:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        print("Fix these as the database or schema owner (for example: REVOKE CREATE ON SCHEMA public FROM "
+              "PUBLIC; REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC), then run this again.", file=sys.stderr)
+        return 1
+    print(f"Granted {'scan-worker' if worker else 'application'} access to role {args[0]} "
+          "(audit_events: INSERT and SELECT only); it meets the privilege policy.")
     return 0
 
 

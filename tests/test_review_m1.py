@@ -321,7 +321,7 @@ def test_forked_worker_processes_get_their_own_connections_and_maintenance(datab
 
 def test_a_result_that_could_not_be_saved_is_retried_not_lost(app, db, site, monkeypatch):
     from sqlalchemy.exc import OperationalError
-    from test_history import LINK, new_site, run
+    from test_history import LINK, new_site
     from webcheck.models import Scan
     script = _scripted(monkeypatch, [LINK])
     c = app.test_client()
@@ -338,11 +338,15 @@ def test_a_result_that_could_not_be_saved_is_retried_not_lost(app, db, site, mon
         return real_rows(scan_id, findings)
 
     monkeypatch.setattr(store, "_finding_rows", failing_once)
-    sid = run(c, db, wid, script, [LINK])
+    script.queue.append(([LINK], "available"))
+    sid = c.post(f"/api/websites/{wid}/scan").get_json()["scan"]["id"]
+    end = __import__("time").time() + 20
+    while __import__("time").time() < end and sid not in store.unsaved_ids():
+        __import__("time").sleep(0.02)
     with db.session() as s:
         assert s.get(Scan, sid).status in ("queued", "running")      # the save failed
         s.execute(text("update scans set heartbeat_at = now() - interval '1 hour' where id = :i"), {"i": sid})
-    app.extensions["webcheck_maintenance"].tick()
+    app.extensions["webcheck_workers"].housekeeping()                 # P1: worker housekeeping retries saves
     with db.session() as s:
         row = s.get(Scan, sid)
     assert row.status == "completed" and row.result is not None, f"result lost: {row.status}"
@@ -371,11 +375,11 @@ def test_a_scan_of_a_deleted_website_finishes_quietly(app, db, site, monkeypatch
     assert c.delete(f"/api/websites/{wid}").status_code == 200       # deleted while scanning
     caplog.clear()
     release.set()
-    m = app.extensions["webcheck_jobs"]
+    m, pool = app.extensions["webcheck_jobs"], app.extensions["webcheck_workers"]
     end = __import__("time").time() + 10
-    while __import__("time").time() < end and m.peek(sid).status in ("queued", "running"):
+    while __import__("time").time() < end and pool.running_ids():
         __import__("time").sleep(0.02)
-    assert m.peek(sid).status == "completed"
+    assert not pool.running_ids() and m.peek(sid) is None      # P1: the scan went with its website
     errors = [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
     assert errors == [], [r.getMessage() for r in errors]
 
@@ -404,12 +408,14 @@ def test_a_crashed_scan_does_not_block_monitoring_after_recovery(app, db, site, 
     with db.session() as s:
         w = s.get(W, __import__("uuid").UUID(wid))
         s.add(Scan(id="d" * 32, url=w.url, status="running", user_id=w.user_id, website_id=w.id,
-                   heartbeat_at=func.now() - timedelta(minutes=30)))          # its process died
+                   heartbeat_at=func.now() - timedelta(minutes=30),          # its worker died...
+                   attempts=__import__("webcheck.queue", fromlist=["x"]).MAX_ATTEMPTS))  # ...on its last attempt
         s.execute(update(W).values(next_scan_at=func.now() - timedelta(minutes=1)))
     assert app.extensions["webcheck_scheduler"].tick()["already_running"] == 1   # blocked by the dead row
     with db.session() as s:
         s.execute(update(W).values(next_scan_at=func.now() - timedelta(minutes=1)))
-    app.extensions["webcheck_maintenance"].tick()                              # recover first, then schedule
+    app.extensions["webcheck_workers"].housekeeping()                          # P1: recovery by the workers
+    app.extensions["webcheck_maintenance"].tick()                              # then schedule
     with db.session() as s:
         statuses = dict(s.execute(select(Scan.id, Scan.status)).all())
     assert statuses.pop("d" * 32) == "failed"
@@ -466,7 +472,8 @@ def test_production_warnings_for_risky_but_valid_settings(database_url):
     w = " ".join(load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote, "WEBCHECK_REGISTRATION": "open",
                                 "WEBCHECK_REQUIRE_LOGIN": "0"}).warnings)
     assert "sslmode" in w and "WEBCHECK_REGISTRATION=open" in w and "WEBCHECK_REQUIRE_LOGIN=0" in w
-    ok = load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote + "?sslmode=require"})   # P0: sign-in by default
+    ok = load_settings({**PROD, "WEBCHECK_DATABASE_URL": remote + "?sslmode=require",     # P0: sign-in by default
+                        "WEBCHECK_EMBEDDED_WORKERS": "3"})                            # P1: else a worker warning
     assert ok.warnings == () and ok.require_login is True
     assert load_settings(PROD).warnings == ()                                     # v1.1 production unchanged
 

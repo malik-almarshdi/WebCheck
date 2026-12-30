@@ -212,7 +212,7 @@ export WEBCHECK_DATABASE_URL="postgresql://webcheck:<password>@localhost:5432/we
 # 2. Create or upgrade the schema (run again after every update)
 python -m webcheck migrate
 
-# 3. Start WebCheck as usual
+# 3. Start WebCheck as usual (it runs its own scan workers in development)
 python app.py
 ```
 
@@ -225,22 +225,27 @@ python -m webcheck create-user maryam@saha.example
 python -m webcheck grant-admin  security-lead@saha.example   # platform administrator (approves internal targets)
 python -m webcheck deactivate-user leaver@saha.example       # blocks sign-in and ends every session at once
 python -m webcheck grant-app-role webcheck_app               # with the owner's URL: the app role's grants
+python -m webcheck grant-worker-role webcheck_worker         # with the owner's URL: the scan workers' role
+python -m webcheck worker --threads 3                        # a scan worker service (as the worker role)
+python -m webcheck verify-db                                 # read-only check of schema, RLS, triggers and roles
 ```
 
 All of these are recorded in the audit trail. Security model, browser isolation requirements and pending decisions: [docs/SECURITY.md](docs/SECURITY.md).
 
 ### Deploying to production
 
-- **Install:** `python -m pip install --require-hashes -r requirements-lock.txt` (CPython 3.12): every package is pinned with its hashes.
-- **Two database roles:** run migrations as the owner, and the app as a separate role with `python -m webcheck grant-app-role <role>` (only INSERT and SELECT on the audit trail). Production refuses to start if the app's role could alter the audit trail ([docs/SECURITY.md](docs/SECURITY.md)).
+- **Install:** `python -m pip install --require-hashes -r requirements-lock.txt` (CPython 3.12): runtime packages only, each pinned with its hashes.
+- **Three database roles:** run migrations as the owner; the web app as a separate role (`grant-app-role`: only INSERT and SELECT on the audit trail, subject to row-level security); the scan workers as a third role (`grant-worker-role`). Production refuses to start if the app's role could alter the audit trail or bypass row-level security, and the worker refuses a role that is not registered for it ([docs/SECURITY.md](docs/SECURITY.md)). Setting `WEBCHECK_APP_DB_ROLE` and `WEBCHECK_WORKER_DB_ROLE` makes `migrate` re-apply both roles' grants.
+- **Scan workers:** run `python -m webcheck worker` as its own service (as many processes as needed). In production the web app runs none itself (`WEBCHECK_EMBEDDED_WORKERS=0`). Scans wait in PostgreSQL, so a restart loses nothing ([docs/WORKER_ARCHITECTURE.md](docs/WORKER_ARCHITECTURE.md)).
+- **Backups:** `pg_dump --format=custom` plus point-in-time recovery; restore and check with `verify-db` as in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 - **HTTPS:** serve WebCheck over HTTPS. In production the session cookie is `__Host-session`: Secure, HttpOnly, SameSite=Lax, valid only for this host. Sessions are kept on the server: one ends 7 days after sign-in or after 24 hours unused, and signing out ends it at once, even for a copied cookie.
 - **Reverse proxy:** behind one, set `WEBCHECK_TRUST_PROXY` to the number of proxies, and make sure WebCheck can't be reached directly. Otherwise every user shares the proxy's address for rate limits; WebCheck logs a warning when it sees forwarded headers without a trusted proxy.
 - **Sign-in required:** in production with a database, the scanner and its API need sign-in by default, like the rest of the platform. `WEBCHECK_REQUIRE_LOGIN=0` opens the scanner to visitors (with a start-up warning).
 - **Remote database:** use `?sslmode=require` (or `verify-full`) in `WEBCHECK_DATABASE_URL`. Production start-up warns about this, about open registration and about anonymous scanning.
 - **Several processes:** gunicorn with several workers, `--preload` included, is supported:
-  - sign-in limits, monitoring and alerts are coordinated through the database
+  - sign-in limits, monitoring, alerts and the scan queue are coordinated through the database
   - each worker opens its own database connections and starts its own maintenance thread
-  - each process runs up to 3 scans at a time (limits are per process until the separate worker service: [docs/WORKER_ARCHITECTURE.md](docs/WORKER_ARCHITECTURE.md))
+  - the per-user, per-website and server-wide scan limits (`WEBCHECK_MAX_ACTIVE_SCANS`) hold across all processes
   - a scan can be cancelled through any process
 - **Migrations:** `python -m webcheck migrate` takes a database lock, so several instances may run it at once.
 
@@ -296,23 +301,28 @@ All of these are recorded in the audit trail. Security model, browser isolation 
 | `notifications` | In-app alerts; `dedupe_key` is unique per user |
 | `alerted_issues` | When each issue of a website was last alerted (no repeats within 7 days) |
 | `rate_limits` | Shared rate-limit counters (sliding window); keys are HMACs |
+| `scan_workers` | Live scan workers (host, threads, last seen) |
+| `project_membership_events` | Append-only history of membership changes (the two-person approval rule reads it) |
+| `webcheck_system_roles` | Database roles row-level security treats as system roles (the scan workers) |
 
-The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0013`. Each can be downgraded, and a test checks that the models and migrations match.
+The schema is created and changed only by the Alembic migrations in `migrations/versions/`, `0001` to `0019`. Each can be downgraded; a downgrade that would lose data refuses before changing anything, and a test checks that the models and migrations match. Row-level security on every project table (migration `0015`) makes PostgreSQL enforce project isolation too ([docs/SECURITY.md](docs/SECURITY.md)).
 
 ### Reliability
 
 - **Saved before shown as finished.** A finished scan is saved before it's shown as finished, so a scan that reads "completed" is already stored. A database error when a scan starts refuses the start with HTTP 503 and leaves nothing behind. An error while saving, scoring or alerting is logged and never breaks the scan itself.
-- **Crashes and restarts.** The process running a scan keeps a heartbeat and a lease on it. Scans whose heartbeat stops, after a crash or restart, are marked failed after 5 minutes, which also works safely with several processes. A process that stalled and wakes up after that stops its scan and never overwrites the recovered result.
-- **No waiting on the database under the job lock.** Starting a scan saves it without holding the lock that other requests need (before P0 one slow save delayed another user's scan list by 3 s; now about 0.01 s).
+- **Durable queue.** A started scan is a `queued` row in PostgreSQL, so restarting the web app or a worker loses nothing. Workers claim scans with `FOR UPDATE SKIP LOCKED` (manual before scheduled), so no scan runs twice.
+- **Crashes and restarts.** The worker running a scan keeps a heartbeat and a lease on it. A scan whose heartbeat stops for 5 minutes goes back to the queue, and fails after 3 attempts. A worker that stalled and wakes up after that stops its scan and never overwrites the recovered result. SIGTERM stops a worker cleanly: it stops claiming, gives running scans up to 60 s and puts the rest straight back in the queue.
+- **Cancel** reaches a scan on any worker within about a second; a queued scan is cancelled at once.
+- **No deadlock between deleting a website and saving its scan** (both lock the website first).
 - **Timeouts.** Database sessions use `lock_timeout = 10s` and `statement_timeout = 60s`, so a lock conflict or a runaway query raises an error instead of hanging.
-- **Failed saves are retried.** If the database is briefly unreachable when a scan finishes, the result is kept in memory and the save is retried every minute. Meanwhile the scan isn't mistaken for a crashed one.
+- **Failed saves are retried.** If the database is briefly unreachable when a scan finishes, the result is kept in memory and the worker retries the save; meanwhile its lease is renewed, so the scan isn't mistaken for a crashed one.
 - **Forked workers.** Workers created by fork (`gunicorn --preload`) never reuse their parent's database connections.
 
 ---
 
 ## Testing and verification
 
-### Automated tests: 743 tests, all passing
+### Automated tests: 900 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -320,23 +330,27 @@ python -m pytest -q
 
 The suite starts its own local test website with deliberate problems, so it needs **no internet access**.
 
-Version 2.0.0a2 was tested on each Python version in a new virtual environment (`pip install -r requirements.txt`) against PostgreSQL 16, with the database tests required and a separate application database role (`WEBCHECK_TEST_APP_DATABASE_URL`):
+Version 2.0.0a3 was tested on each Python version in its own virtual environment (`pip install -r requirements.txt`) against PostgreSQL 16.15, with the database tests required and separate application and worker database roles (`WEBCHECK_TEST_APP_DATABASE_URL`, `WEBCHECK_TEST_WORKER_DATABASE_URL`):
 
 | Python | Result |
 |---|---|
-| 3.10 | 734 passed, 2 skipped |
-| 3.11 | 734 passed, 2 skipped |
-| 3.12 | 734 passed, 2 skipped |
-| 3.13 | 743 passed (browser tests included) |
-| 3.14 | 734 passed, 2 skipped |
+| 3.10 | 877 passed, 16 skipped |
+| 3.11 | 877 passed, 16 skipped |
+| 3.12 | 877 passed, 16 skipped |
+| 3.13 | 886 passed, 14 skipped (browser tests included) |
+| 3.14 | 877 passed, 16 skipped |
 
-The 2 skips are the browser test modules, which skip themselves when Playwright isn't installed. With Playwright and Chromium installed, the full suite gives **743 passed**.
+Two skips are the browser test modules, which skip themselves when Playwright isn't installed. Fourteen tests need a superuser owner role (they create roles, role memberships and cluster-wide settings to prove the start-up checks refuse them); they run in CI, whose owner role is a superuser, and skip otherwise. With Playwright and Chromium installed and a superuser owner, the full suite gives **900 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
 
 P0 regression tests (each reproduces a confirmed issue or pins a new control):
 `test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),
 `test_sessions_revocation.py` (copied-cookie revocation), `test_lock_io.py` (database I/O under the job lock),
 `test_worker_leases.py` (leases, cross-process cancel), `test_route_coverage.py` (audit and role checks generated from the URL map), `test_review_round2.py` (fixes from the independent review), `test_p0_hardening.py` (hashing, defaults, CSP,
 development bypass, concurrent migrations).
+
+P1 tests: `test_queue_p1.py` (durable queue across processes and real worker processes: SIGTERM, SIGKILL recovery, caps, cancel, N-09 deadlock),
+`test_rls_p1.py` (row-level security as the real roles, with the application's project filters removed), `test_issue3_p1.py` (the issue #3 findings), `test_review_p1.py` (the independent review of P1),
+`test_restore_drill.py` (dump, restore, `verify-db`), `test_locks.py` (production and test locks agree).
 
 ### Browser tests: 9/9 passed
 
@@ -358,11 +372,12 @@ They run in CI on every push. To run them locally, install `requirements-dev.txt
 
 ### Continuous integration
 
-GitHub Actions (`.github/workflows/ci.yml`) runs four jobs on every push and pull request:
+GitHub Actions (`.github/workflows/ci.yml`) runs these jobs on every push and pull request:
 - **lint:** ruff
-- **test:** the full suite on Python 3.10 to 3.14, against a PostgreSQL 16 service; a missing database fails the job
+- **test:** the full suite on Python 3.10 to 3.14, against a PostgreSQL 16 service (pinned by digest) with separate app and worker roles; a missing database fails the job
+- **locked:** the suite installed from the hash-locked test lock; also checks the production lock installs without test packages
 - **e2e:** the browser tests in Chromium, also with PostgreSQL; a missing browser fails the job
-- **audit:** `pip-audit` for known vulnerabilities in the dependencies
+- **audit:** `pip-audit` for known vulnerabilities in the dependencies and both locks, plus a CycloneDX SBOM
 
 ### Not verified
 
@@ -526,7 +541,7 @@ Only `GET` and `HEAD` requests are sent. Forms are never submitted, and nothing 
 ### Protection of the WebCheck app itself
 
 - Each browser session sees only its own scans and reports. Other sessions get a 404.
-- State-changing requests must come from the same origin (Origin check against CSRF), and the session cookie is `SameSite=Lax`.
+- State-changing requests must come from the same origin (Origin check against CSRF), the JSON API refuses form-type bodies (415), and the session cookie is `SameSite=Lax`.
 - WebCheck's own pages use a strict Content-Security-Policy (`script-src 'self'`), `X-Frame-Options: DENY` and `nosniff`.
 - All data from scanned sites is escaped before it is displayed, in both the HTML and the PDF.
 
@@ -545,6 +560,10 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_TRUST_PROXY` | `0` | How many trusted reverse proxies sit in front of the app (`1` = one proxy, as in v1.0; up to `5`). Client IPs are then taken from `X-Forwarded-For` through Werkzeug `ProxyFix`, ignoring spoofed values. |
 | `WEBCHECK_SCANS_PER_10_MIN` | `20` | Scans each client IP may start per 10 minutes |
 | `WEBCHECK_MAX_QUEUED_SCANS` | `10` | Scans that may wait for one of the 3 workers, server-wide (1–100). Beyond that, new starts get HTTP 503. |
+| `WEBCHECK_MAX_ACTIVE_SCANS` | `3` + `WEBCHECK_MAX_QUEUED_SCANS` | With a database: queued + running scans across all processes (1–1000). Beyond that, new starts get HTTP 503. |
+| `WEBCHECK_EMBEDDED_WORKERS` | `3`; **`0` in production** | With a database: scan worker threads inside each web process (0–32). With 0, run `python -m webcheck worker` separately (a warning is logged). |
+| `WEBCHECK_WORKER_DATABASE_URL` | empty | The scan workers' role, for workers embedded in the web process (row-level security lets it see every project). Never printed. |
+| `WEBCHECK_APP_DB_ROLE` / `WEBCHECK_WORKER_DB_ROLE` | empty | For `migrate` (re-applies these roles' grants) and `verify-db` (checks them) |
 | `WEBCHECK_WAKE_WAIT_SECONDS` | `90` | How long to wait for a sleeping site (a hosting cold start) before reporting it as temporarily unavailable (0–240) |
 | `WEBCHECK_LOG_FORMAT` | `text`; **`json` in production** | `json` writes one JSON object per line, for log collectors |
 | `WEBCHECK_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. Polling and static-file requests are logged at `DEBUG`. |
@@ -654,6 +673,9 @@ logging_config.py          Structured JSON/text logging with request ids
 jobs.py                    Scan jobs: fixed worker pool, bounded queue, per-session ownership, limits (thread-safe)
 version.py                 Application version
 pyproject.toml             Project metadata, pytest and ruff settings
+requirements-runtime.txt   Runtime dependencies (production)
+requirements-lock.txt      Hash-locked runtime dependencies (production install)
+requirements-test-lock.txt Hash-locked runtime + test dependencies (CI)
 requirements.txt           Runtime + test dependencies
 requirements-dev.txt       Lint, audit and browser-test tools
 .github/workflows/ci.yml   CI: lint, tests (Python 3.10–3.14, PostgreSQL 16), browser tests, dependency audit
@@ -768,12 +790,9 @@ The tests use a local fixture website and cover:
 - **`robots.txt` isn't read.** Crawl rules aren't consulted. The page limit, depth limit, 5-minute cap and rate limiting keep the load on a site low.
 - `srcset` / `<picture>` sources, CSS background images and `<link>` assets aren't checked.
 - Security headers are checked on the start page only.
-- Without `WEBCHECK_DATABASE_URL`, scans live in memory: they're lost on restart and need a single process. With the database they're stored. Scans still **run** inside the web process's worker pool, so a scan that was running when that process stopped is marked failed (after 5 minutes) rather than resumed.
-- With several processes, scan **starts** are still limited per process: 20 per IP per 10 minutes and 3 running scans each. Sign-in and sign-up limits are shared.
-- Signing out ends the session in that browser. A copy of the cookie taken earlier stays valid until it expires, at most 7 days after sign-in; "sign out everywhere" ends every copy at once.
+- Without `WEBCHECK_DATABASE_URL`, scans live in memory: they're lost on restart and need a single process. With the database they wait in a durable queue. A scan that was **running** when its worker stopped is restarted from the beginning (up to 3 attempts), not resumed where it was.
 - On a shared computer, anonymous scans made in the browser just before someone signs in move into that person's account.
 - Registration says when an e-mail address is already taken. It's rate limited, and closed by default in production.
-- Cancelling a scan works from the process that is running it. With several web processes behind a load balancer, a cancel request that reaches another process answers "not running".
 - Alerts are in-app only. E-mail or chat delivery needs an SMTP server or webhook to be chosen first.
 - Scanned data is kept until the website or account is deleted; there's no automatic retention clean-up yet.
 - In the PDF, Arabic and Hebrew text is shaped and ordered correctly within lines. Complex scripts that need other shaping engines (for example Indic scripts) may not display correctly.

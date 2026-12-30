@@ -131,6 +131,8 @@ class AuthService:
             with self.db.session() as s:
                 s.add(user)
                 s.flush()
+                from webcheck.db import apply_actor
+                apply_actor(s, user_id=user.id)                         # RLS: this transaction acts for the new user
                 ProjectService(self.db).ensure_personal(s, user.id)     # every account has a personal project
                 if self.audit is not None:
                     self.audit.record(s, actor_id=user.id, actor_email=user.email, action="account.register",
@@ -275,7 +277,11 @@ def _start_session(user: User) -> None:
     session["sid"] = uuid.uuid4().hex
     session.permanent = True
     if old_sid:
-        service.claim_session_scans(old_sid, user.id)
+        from webcheck.db import acting_as
+        with acting_as(user.id, old_sid):                # RLS: the anonymous session's scans, now the user's
+            service.claim_session_scans(old_sid, user.id)
+    from webcheck.db import set_actor
+    set_actor(user.id, session["sid"], bool(user.is_platform_admin))
 
 
 def create_blueprint(settings) -> Blueprint:
@@ -286,8 +292,10 @@ def create_blueprint(settings) -> Blueprint:
 
     @bp.before_app_request
     def load_user():
+        from webcheck.db import set_actor
         g.user = None
         g.session_id = None
+        set_actor(None, session.get("sid"))          # RLS: anonymous unless a valid session says otherwise
         if session.get("uid") or session.get("st"):
             found = current_app.extensions["webcheck_auth"].sessions.load(session.get("st"))
             if found is None or str(found[0].id) != session.get("uid"):
@@ -295,6 +303,12 @@ def create_blueprint(settings) -> Blueprint:
                 session.clear()                      # revoked, expired, idle, deactivated or pre-P0 cookie
             else:
                 g.user, g.session_id = found[0], found[1].id
+                set_actor(g.user.id, session.get("sid"), bool(g.user.is_platform_admin))
+
+    @bp.teardown_app_request
+    def forget_actor(exc=None):
+        from webcheck.db import reset_actor
+        reset_actor()
 
     @bp.app_context_processor
     def inject_auth():

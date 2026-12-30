@@ -16,10 +16,10 @@ SECRET = "s" * 48
 OPTS = {"max_pages": 4, "max_depth": 1}
 
 
-def _make_app(db, tmp_path):
+def _make_app(db, tmp_path, **env):
     from app import create_app
     a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
-                                  "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_DATABASE_URL": db.url}),
+                                  "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_DATABASE_URL": db.url, **env}),
                    start_background=False)
     a.config.update(TESTING=True, REPORTS_DIR=str(tmp_path / "reports"))
     return a
@@ -29,8 +29,8 @@ def _make_app(db, tmp_path):
 def apps(db, tmp_path):
     made = []
 
-    def make():
-        a = _make_app(db, tmp_path)
+    def make(**env):
+        a = _make_app(db, tmp_path, **env)
         made.append(a)
         return a
 
@@ -104,7 +104,6 @@ def test_scan_survives_a_restart_with_identical_api_and_pdf(apps, db, site):
     restarted = apps()                                        # new process: empty memory, same database
     c2 = restarted.test_client()
     _transfer_session(c1, c2)
-    assert restarted.extensions["webcheck_jobs"].peek(scan["id"]) is None
     again = c2.get(f"/api/scan/{scan['id']}").get_json()["scan"]
     assert again["status"] == "completed"
     assert again["result"] == scan["result"] and again["summary"] == scan["summary"]
@@ -115,13 +114,11 @@ def test_scan_survives_a_restart_with_identical_api_and_pdf(apps, db, site):
     assert [s["id"] for s in listed] == [scan["id"]] and "result" not in listed[0]
 
 
-def test_scan_survives_in_memory_eviction(apps, db, site, monkeypatch):
+def test_scan_is_served_from_the_database(apps, db, site, monkeypatch):
+    """P1: with the durable queue there is no in-memory copy to evict; the row is the scan."""
     app = apps()
     c = app.test_client()
     scan = _run_scan(c, site)
-    m = app.extensions["webcheck_jobs"]
-    with m._lock:                                             # simulate the 4-hour TTL removing it
-        m._jobs.pop(scan["id"])
     got = c.get(f"/api/scan/{scan['id']}").get_json()["scan"]
     assert got["result"] == scan["result"]
 
@@ -140,9 +137,6 @@ def test_another_session_cannot_see_stored_scans(apps, db, site):
     owner, stranger = app.test_client(), app.test_client()
     scan = _run_scan(owner, site)
     stranger.get("/")                                         # has its own session
-    m = app.extensions["webcheck_jobs"]
-    with m._lock:
-        m._jobs.pop(scan["id"])                               # force the database path
     assert stranger.get(f"/api/scan/{scan['id']}").status_code == 404
     assert stranger.get(f"/api/scan/{scan['id']}/report.pdf").status_code == 404
     assert stranger.get("/api/scans").get_json()["scans"] == []
@@ -190,27 +184,41 @@ def test_parallel_starts_from_one_session_store_exactly_one_scan(apps, db, site,
 # ---- failures --------------------------------------------------------------------------------
 def test_database_failure_at_start_returns_503_and_leaves_nothing_behind(apps, db, site, monkeypatch):
     app = apps()
-    store = app.extensions["webcheck_store"]
+    m = app.extensions["webcheck_jobs"]
+    audit = app.extensions["webcheck_audit"]
 
-    def broken(job):
-        raise OperationalError("INSERT", {}, Exception("connection refused"))
-
-    monkeypatch.setattr(store, "_insert", broken)
+    def failing_record(*a, **kw):                             # fails inside the enqueue transaction, after the
+        raise OperationalError("INSERT", {}, Exception("connection refused"))   # INSERT and the rate-limit hit
+    monkeypatch.setattr(audit, "record", failing_record)
     c = app.test_client()
     r = c.post("/api/scan", json={"url": site + "/"})
     assert r.status_code == 503 and "temporarily unavailable" in r.get_json()["error"]
-    m = app.extensions["webcheck_jobs"]
     assert m.stored_count() == 0 and m.pending_count() == 0
-    assert not m._starts or all(len(q) == 0 for q in m._starts.values()), "refused start used rate-limit quota"
+    with db.session() as s:                                   # the rate-limit hit was rolled back with it
+        assert s.scalar(text("select count(*) from rate_limits where bucket like 'scan-start:%'")) == 0
 
 
-def test_a_save_error_after_the_scan_does_not_break_the_scan(apps, db, site, monkeypatch):
+def test_a_save_error_after_the_scan_is_retried_not_lost(apps, db, site, monkeypatch):
+    """P1: the result lives in the worker until saved; a failed save is retried by housekeeping."""
     app = apps()
     store = app.extensions["webcheck_store"]
-    monkeypatch.setattr(store, "job_finished", lambda job: (_ for _ in ()).throw(RuntimeError("disk full")))
+    real_save, calls = store._save, {"n": 0}
+
+    def failing_once(job):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("disk full")
+        return real_save(job)
+    monkeypatch.setattr(store, "_save", failing_once)
     c = app.test_client()
-    scan = _run_scan(c, site)
-    assert scan["status"] == "completed" and scan["result"]       # the user still gets the live result
+    sid = c.post("/api/scan", json={"url": site + "/"}).get_json()["scan"]["id"]
+    end = time.time() + 30
+    while time.time() < end and not store.unsaved_ids():
+        time.sleep(0.05)
+    assert store.unsaved_ids() == [sid] and _row(db, sid).status == "running"   # not shown as finished
+    app.extensions["webcheck_workers"].housekeeping()
+    scan = c.get(f"/api/scan/{sid}").get_json()["scan"]
+    assert scan["status"] == "completed" and scan["result"] and calls["n"] == 2
 
 
 def test_cancelled_waiting_scan_is_stored_as_cancelled(apps, db, site, monkeypatch):
@@ -237,15 +245,23 @@ def _insert(db, sid, status, heartbeat_age):
         s.add(Scan(id=sid, url="https://example.com/", status=status, owner_session="x", heartbeat_at=hb))
 
 
-def test_stale_scans_are_marked_failed_and_fresh_ones_are_left_alone(apps, db):
-    app = apps()
-    _insert(db, "1" * 32, "running", STALE_AFTER_SECONDS + 60)       # its process died
+def test_stale_scans_are_requeued_or_failed_and_fresh_ones_are_left_alone(apps, db):
+    """P1: a running scan whose worker died goes back to the queue until MAX_ATTEMPTS, then fails.
+    Queued scans wait in the database however long it takes (no heartbeat needed)."""
+    from webcheck.queue import MAX_ATTEMPTS
+    app = apps(WEBCHECK_EMBEDDED_WORKERS="0")                         # nobody claims during the test
+    _insert(db, "1" * 32, "running", STALE_AFTER_SECONDS + 60)       # its worker died, first attempt
+    _insert(db, "5" * 32, "running", STALE_AFTER_SECONDS + 60)       # ...on its last attempt
     _insert(db, "2" * 32, "queued", STALE_AFTER_SECONDS + 60)
-    _insert(db, "3" * 32, "running", 10)                              # another live process
+    _insert(db, "3" * 32, "running", 10)                              # another live worker
     _insert(db, "4" * 32, "completed", STALE_AFTER_SECONDS + 999)
-    app.extensions["webcheck_maintenance"].tick()
-    assert _row(db, "1" * 32).status == "failed" and _row(db, "1" * 32).error == INTERRUPTED_ERROR
-    assert _row(db, "2" * 32).status == "failed"
+    with db.session() as s:
+        s.execute(text("update scans set attempts = 1 where id = :a"), {"a": "1" * 32})
+        s.execute(text("update scans set attempts = :m where id = :b"), {"m": MAX_ATTEMPTS, "b": "5" * 32})
+    assert app.extensions["webcheck_jobs"].requeue_stale() == {"requeued": 1, "failed": 1}
+    assert _row(db, "1" * 32).status == "queued" and _row(db, "1" * 32).lease_owner is None
+    assert _row(db, "5" * 32).status == "failed" and _row(db, "5" * 32).error == INTERRUPTED_ERROR
+    assert _row(db, "2" * 32).status == "queued"
     assert _row(db, "3" * 32).status == "running"
     assert _row(db, "4" * 32).status == "completed"
 

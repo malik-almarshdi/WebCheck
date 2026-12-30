@@ -126,17 +126,18 @@ def test_concurrent_starts_never_exceed_capacity(fast_scan):
 
 # ---- through the app, with PostgreSQL (the review's reproduction) ---------------------------------
 def test_other_users_scan_list_is_not_blocked_by_a_slow_insert(db, tmp_path, site, monkeypatch):
+    """P1: the enqueue transaction (holding the queue's advisory lock) runs slowly; reads take no lock."""
     from test_auth import make_app, register
     app = make_app(db, tmp_path)
-    store = app.extensions["webcheck_store"]
-    real_insert = store._insert
+    queue = app.extensions["webcheck_jobs"]
+    real_authorize = queue._authorize
     entered = threading.Event()
 
-    def slow_insert(job):
+    def slow_authorize(s, meta):
         entered.set()
         time.sleep(3)
-        real_insert(job)
-    monkeypatch.setattr(store, "_insert", slow_insert)
+        real_authorize(s, meta)
+    monkeypatch.setattr(queue, "_authorize", slow_authorize)
     ana, bob = app.test_client(), app.test_client()
     register(ana)
     register(bob, email="bob@example.com")

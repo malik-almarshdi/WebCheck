@@ -10,6 +10,8 @@ Revises: 0008
 Create Date: 2026-12-29
 """
 from alembic import op
+
+from webcheck.migration_preflight import preflight_downgrade, step_refusal
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
@@ -60,12 +62,16 @@ def upgrade() -> None:
                "FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only()")
 
 
-def downgrade() -> None:
+def downgrade_refusal(conn) -> str | None:
     # Review R-03: refuse rather than drop the security audit trail.
-    count = op.get_bind().scalar(sa.text("SELECT count(*) FROM audit_events"))
-    if count:
-        raise RuntimeError(f"Refusing to downgrade: audit_events holds {count} row(s) (the security audit trail), which this "
-                           "step would delete. Export them and remove them deliberately first.")
+    count = conn.scalar(sa.text("SELECT count(*) FROM audit_events"))
+    return (f"audit_events holds {count} row(s) (the security audit trail), which would be deleted"
+            if count else None)
+
+
+def downgrade() -> None:
+    preflight_downgrade()
+    step_refusal(downgrade_refusal)
     op.execute("DROP TRIGGER audit_events_no_truncate ON audit_events")
     op.execute("DROP TRIGGER audit_events_no_update_delete ON audit_events")
     op.execute("DROP FUNCTION audit_events_append_only()")
