@@ -107,8 +107,15 @@ def test_two_workers_never_claim_the_same_scan(apps, db, site, monkeypatch):
         return row
     monkeypatch.setattr(w, "claim_next", counting)
     monkeypatch.setattr(jobs, "START_RATE_LIMIT", (1000, 600))       # 30 starts from one test client
-    monkeypatch.setattr(jobs, "run_scan", lambda url, o, progress=None, cancel_event=None: Script.__call__(
-        type("S", (), {"queue": [([], "available")]})(), url, o))
+    # Barrier (final hardening): every scan waits until all 12 worker threads have claimed one, so the three
+    # pools are provably claiming at the same time; without it the first pool could drain all 30 instant
+    # scans before the second pool started (a race in the test, not in the queue).
+    gate = threading.Event()
+
+    def held(url, o, progress=None, cancel_event=None):
+        assert gate.wait(60)
+        return Script.__call__(type("S", (), {"queue": [([], "available")]})(), url, o)
+    monkeypatch.setattr(jobs, "run_scan", held)
     web = apps("web", WEBCHECK_EMBEDDED_WORKERS="0", WEBCHECK_MAX_ACTIVE_SCANS="100")
     sids = []
     for i in range(30):
@@ -116,6 +123,9 @@ def test_two_workers_never_claim_the_same_scan(apps, db, site, monkeypatch):
         sids.append(c.post("/api/scan", json={"url": site + f"/p{i}"}).get_json()["scan"]["id"])
     for name in ("w1", "w2", "w3"):
         apps(name, WEBCHECK_EMBEDDED_WORKERS="4")
+    assert _wait(lambda: len(claims) >= 12, timeout=60), claims   # all 12 threads hold a scan at once
+    assert len({wid for _, wid in claims}) == 3                   # every pool is claiming
+    gate.set()
     assert _wait(lambda: all(_status(db, s) == "completed" for s in sids), timeout=60)
     ids = [c[0] for c in claims]
     assert sorted(ids) == sorted(sids), "a scan was claimed twice or not at all"

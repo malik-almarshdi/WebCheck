@@ -142,13 +142,27 @@ def _grant_app_role(url: str, args: list[str], worker: bool = False) -> int:
     db = Database(url, pool_size=1)
     try:
         (apply_worker_role_grants if worker else apply_app_role_grants)(db.engine, args[0])
+        # Final verification (Low): check the result against the complete policy, so a grant step that
+        # could not take effect (e.g. the migration role owns neither the database nor schema public, and
+        # PostgreSQL only warns) is reported here instead of as a start-up refusal later.
+        from webcheck.db_policy import privilege_problems
+        with db.engine.connect() as c:
+            problems = privilege_problems(c, "worker" if worker else "app", args[0])
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     finally:
         db.dispose()
+    if problems:
+        print(f"Grants applied, but role {args[0]} still breaks the privilege policy, so WebCheck will refuse "
+              "to start with it in production:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        print("Fix these as the database or schema owner (for example: REVOKE CREATE ON SCHEMA public FROM "
+              "PUBLIC; REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC), then run this again.", file=sys.stderr)
+        return 1
     print(f"Granted {'scan-worker' if worker else 'application'} access to role {args[0]} "
-          "(audit_events: INSERT and SELECT only).")
+          "(audit_events: INSERT and SELECT only); it meets the privilege policy.")
     return 0
 
 

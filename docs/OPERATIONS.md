@@ -31,10 +31,13 @@ default could mislead connections): a schema searched first could shadow
 its tables. WebCheck's own connections pin `search_path=public,pg_temp`, and verify-db fails on
 either (review Q-14). Keep other applications' objects in their own database.
 
-**Temporary tables.** `grant-app-role` revokes TEMPORARY on the WebCheck database from PUBLIC
+**Temporary tables and schema public.** `grant-app-role` revokes TEMPORARY on the WebCheck database, and
+CREATE on schema public, from PUBLIC
 (review P1-R01), which affects **every** role on that database, not only WebCheck's: a reporting or
-monitoring role that needs temporary tables there must be granted TEMPORARY explicitly. The app,
-the workers, migrations and `pg_dump` need none.
+monitoring role that needs temporary tables, or to create objects in public, there must be granted
+that explicitly. The app, the workers, migrations and `pg_dump` need neither. Run the grant commands
+as the owner of the database and of schema public: if the migration role owns neither, PostgreSQL only
+warns, nothing is revoked, and `grant-app-role` / `grant-worker-role` exit 1 listing what is left.
 
 **Creating the roles on a managed PostgreSQL service.** Create the app and worker roles in SQL as the
 owner (`CREATE ROLE webcheck_app LOGIN PASSWORD '...'`), then run `grant-app-role` / `grant-worker-role`.

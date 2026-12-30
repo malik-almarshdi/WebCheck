@@ -243,3 +243,26 @@ def test_start_up_refuses_privileged_memberships_and_attributes(db, app_role_url
     finally:
         _run(db, [s.format(**fmt) for s in teardown])
     assert _policy(db, kind, role) == []
+
+
+# ---- the grant commands report what they could not fix (final verification, Low) -------------------------
+@pytest.mark.parametrize("command,kind", [("grant-app-role", "app"), ("grant-worker-role", "worker")])
+def test_the_grant_commands_exit_non_zero_when_the_role_still_breaks_the_policy(db, app_role_url, worker_role_url,
+                                                                               command, kind):
+    r = _roles(db, app_role_url, worker_role_url)
+    role = r[kind]
+    env = {**os.environ, "WEBCHECK_DATABASE_URL": db.url}
+
+    def grant():
+        return subprocess.run([sys.executable, "-m", "webcheck", command, role], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=120)
+    ok = grant()
+    assert ok.returncode == 0 and "meets the privilege policy" in ok.stdout, ok.stdout + ok.stderr
+    _run(db, ["CREATE SCHEMA zz_extra_test", f'GRANT USAGE ON SCHEMA zz_extra_test TO "{role}"'])
+    try:                                              # something the grant step does not (and should not) undo
+        bad = grant()
+        assert bad.returncode == 1, bad.stdout + bad.stderr
+        assert "still breaks the privilege policy" in bad.stderr and "zz_extra_test" in bad.stderr
+    finally:
+        _run(db, ["DROP SCHEMA zz_extra_test CASCADE"])
+    assert grant().returncode == 0

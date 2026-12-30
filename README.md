@@ -322,7 +322,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 898 tests, all passing
+### Automated tests: 900 tests, all passing
 
 ```bash
 python -m pytest -q
@@ -334,13 +334,13 @@ Version 2.0.0a3 was tested on each Python version in its own virtual environment
 
 | Python | Result |
 |---|---|
-| 3.10 | 875 passed, 16 skipped |
-| 3.11 | 875 passed, 16 skipped |
-| 3.12 | 875 passed, 16 skipped |
-| 3.13 | 884 passed, 14 skipped (browser tests included) |
-| 3.14 | 875 passed, 16 skipped |
+| 3.10 | 877 passed, 16 skipped |
+| 3.11 | 877 passed, 16 skipped |
+| 3.12 | 877 passed, 16 skipped |
+| 3.13 | 886 passed, 14 skipped (browser tests included) |
+| 3.14 | 877 passed, 16 skipped |
 
-Two skips are the browser test modules, which skip themselves when Playwright isn't installed. Fourteen tests need a superuser owner role (they create roles, role memberships and cluster-wide settings to prove the start-up checks refuse them); they run in CI, whose owner role is a superuser, and skip otherwise. With Playwright and Chromium installed and a superuser owner, the full suite gives **898 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
+Two skips are the browser test modules, which skip themselves when Playwright isn't installed. Fourteen tests need a superuser owner role (they create roles, role memberships and cluster-wide settings to prove the start-up checks refuse them); they run in CI, whose owner role is a superuser, and skip otherwise. With Playwright and Chromium installed and a superuser owner, the full suite gives **900 passed**. The restore drill needs `pg_dump` and `pg_restore` and skips without them.
 
 P0 regression tests (each reproduces a confirmed issue or pins a new control):
 `test_projects_roles.py` (roles, policy, audit), `test_egress_targets.py` (egress policy, target approvals),
