@@ -33,6 +33,7 @@ APP_TABLES = {                                   # table -> allowed privileges (
     "alembic_version": {"SELECT"},
     "project_membership_events": {"SELECT"},
     "webcheck_system_roles": {"SELECT"},
+    "evidence": {"SELECT"},                        # Phase 2: produced by the workers, read by the web app
 }
 
 

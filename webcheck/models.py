@@ -17,8 +17,8 @@ from datetime import datetime
 
 import uuid
 
-from sqlalchemy import (BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, MetaData,
-                        SmallInteger, String, Text, func, text)
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index,
+                        Integer, LargeBinary, MetaData, SmallInteger, String, Text, UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -26,6 +26,10 @@ SCAN_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
 ACTIVE_SCAN_STATUSES = ("queued", "running")
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 MONITORING_FREQUENCIES = ("daily", "weekly")
+ENVIRONMENT_KINDS = ("development", "test", "staging", "production", "other")
+EVIDENCE_KINDS = ("screenshot", "html", "console", "network", "har", "json", "text")
+MAX_EVIDENCE_BYTES = 10 * 1024 * 1024              # per item (migration 0020)
+RETENTION_DAYS_RANGE = (7, 3650)
 RESULT_SCHEMA_VERSION = 1
 
 
@@ -81,10 +85,33 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # who created it (set by the database from the request context; migration 0018, review P1-R06)
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), server_default=text("webcheck_uid()"))
+    # Phase 2: scans older than this (with findings and evidence) are deleted (webcheck/retention.py)
+    retention_days: Mapped[int] = mapped_column(Integer, server_default="365")
 
     __table_args__ = (
         Index("uq_projects_personal_owner", "personal_owner_id", unique=True,
               postgresql_where=text("personal_owner_id IS NOT NULL")),
+        CheckConstraint("retention_days BETWEEN 7 AND 3650", name="ck_projects_retention_days"),
+    )
+
+
+class Environment(Base):
+    """A project's named environment (Phase 2). Websites may belong to one of their own project's."""
+    __tablename__ = "environments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(60))
+    kind: Mapped[str] = mapped_column(String(16), server_default="other")
+    description: Mapped[str] = mapped_column(Text, server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(_in("kind", ENVIRONMENT_KINDS), name="ck_environments_kind"),
+        CheckConstraint("length(btrim(name)) BETWEEN 1 AND 60", name="ck_environments_name"),
+        UniqueConstraint("project_id", "name", name="uq_environments_project_name"),
+        UniqueConstraint("project_id", "id", name="uq_environments_project_id"),
     )
 
 
@@ -123,12 +150,17 @@ class Website(Base):
     monitoring_frequency: Mapped[str] = mapped_column(String(8), server_default="daily")
     next_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Phase 2: an environment of the same project (composite FK; deleting it clears only this column)
+    environment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
     __table_args__ = (
         CheckConstraint(_in("monitoring_frequency", MONITORING_FREQUENCIES), name="ck_websites_frequency"),
         Index("ix_websites_due", "next_scan_at", postgresql_where=text("monitoring_enabled")),
         Index("uq_websites_project_url", "project_id", "normalized_url", unique=True),
         Index("ix_websites_project_name", "project_id", "name"),
+        Index("ix_websites_environment", "environment_id"),
+        ForeignKeyConstraint(["project_id", "environment_id"], ["environments.project_id", "environments.id"],
+                             name="fk_websites_environment", ondelete="SET NULL (environment_id)"),
     )
 
 
@@ -183,6 +215,7 @@ class Scan(Base):
         Index("ix_scans_owner_session_created", "owner_session", text("created_at DESC")),
         Index("ix_scans_user_created", "user_id", text("created_at DESC")),
         Index("ix_scans_website_created", "website_id", text("created_at DESC")),
+        Index("ix_scans_finished_at", "finished_at"),                 # retention (Phase 2)
         # never two overlapping scans of one website, even across processes
         Index("uq_scans_website_active", "website_id", unique=True,
               postgresql_where=text(_in("status", ACTIVE_SCAN_STATUSES))),
@@ -241,6 +274,33 @@ class RateLimit(Base):
     hits: Mapped[int] = mapped_column(Integer)
 
     __table_args__ = (Index("ix_rate_limits_window", "window_start"),)
+
+
+class Evidence(Base):
+    """An artefact a scan produced (Phase 2): screenshot, HTML, console or network log, JSON or text.
+
+    Stored in PostgreSQL so row-level security (through its scan), backups and the restore drill cover
+    it. Written by the scan workers only; the web role may read it. Redaction happens before storing
+    (webcheck/evidence.py)."""
+    __tablename__ = "evidence"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(100))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(_in("kind", EVIDENCE_KINDS), name="ck_evidence_kind"),
+        CheckConstraint(f"size_bytes BETWEEN 0 AND {MAX_EVIDENCE_BYTES} AND size_bytes = octet_length(data)",
+                        name="ck_evidence_size"),
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="ck_evidence_sha256"),
+        Index("ix_evidence_scan", "scan_id"),
+    )
 
 
 class Finding(Base):

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from sqlalchemy import text
 
 RLS_TABLES = ("projects", "project_members", "websites", "scans", "findings", "notifications",
-              "alerted_issues", "internal_targets", "project_membership_events")
+              "alerted_issues", "internal_targets", "project_membership_events", "environments", "evidence")
 PINNED_FUNCTIONS = ("audit_events_append_only", "audit_events_server_fields", "project_membership_events_append_only",
                     "project_membership_record", "webcheck_uid", "webcheck_is_system", "webcheck_is_platform_admin",
                     "webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
@@ -51,6 +51,7 @@ POLICIES = {                                      # (table, name, command); all 
     ("project_membership_events", "project_membership_events_read", "SELECT"),
     ("projects", "projects_create", "INSERT"), ("projects", "projects_platform_admin_read", "SELECT"),
     ("projects", "projects_read_write", "ALL"), ("scans", "scans_visible", "ALL"), ("websites", "websites_member", "ALL"),
+    ("environments", "environments_member", "ALL"), ("evidence", "evidence_of_visible_scans", "ALL"),
 }
 TRIGGER_DEFS = {                                  # (table, trigger) -> (function, tgtype); every one enabled "O"
     ("audit_events", "audit_events_no_truncate"): ("audit_events_append_only", 34),
@@ -63,10 +64,10 @@ TRIGGER_DEFS = {                                  # (table, trigger) -> (functio
 }
 # Policy expressions are printed by the server, and the printing can differ between major versions: the hash
 # is checked on the version WebCheck is tested on, and reported (not passed) on others.
-POLICY_EXPR_SHA256 = {16: "8a29839def7940d3"}
+POLICY_EXPR_SHA256 = {16: "0f730fa93d3b4564"}
 
 COUNTED = ("users", "projects", "project_members", "websites", "scans", "findings", "audit_events",
-           "project_membership_events", "internal_targets")
+           "project_membership_events", "internal_targets", "environments", "evidence")
 
 
 # Review F3-02: has_table_privilege ignores column-level grants; a column INSERT on webcheck_system_roles was

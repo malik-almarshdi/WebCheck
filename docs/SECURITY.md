@@ -168,6 +168,30 @@ Independent review of the fix (findings I5-01 to I5-10; verdict "ready", nothing
 | I5-12 | Info (test) | `test_a_running_scan_is_cancelled_through_another_process_within_seconds` checked the worker's running set at the instant the scan's status became cancelled; the worker saves the status first and frees its slot just after (by design), so the check raced (once, Python 3.11) | **Fixed:** waits up to 5 s for the slot to clear; 5/5 |
 | I5-11 | Info (test) | The restore drill's cleanup allowed other roles' sessions 10 s to end; under heavy load one took longer and the drill failed after passing | **Fixed:** 60 s, and the failure names the sessions left |
 
+## Environments, evidence, retention and account administration (Phase 2)
+
+- **Environments** belong to a project (row-level security like websites). A website can only point at
+  an environment of its own project: the database enforces it with a composite foreign key, so even a
+  query bug cannot link projects. Viewers see environments, admins manage them; every change is audited.
+- **Evidence** (screenshots, page HTML, console and network logs) is stored in PostgreSQL, covered by
+  row-level security through its scan (like findings), by backups and by the restore drill.
+  - Only the workers write it: the web role has SELECT only (UPDATE, DELETE and INSERT revoked; tested
+    as the real role), so a compromised web process cannot forge or erase evidence.
+  - Redacted *before* it is stored: every secret the run registered (in plain, URL-encoded and base64
+    forms), credential headers (Authorization, Cookie, Set-Cookie, X-API-Key, …) and `password=`/`token=`
+    pairs. Screenshots are masked by the browser before capture (Phase 5).
+  - Downloads are attachments with `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
+    default-src 'none'; sandbox` and `Cache-Control: private, no-store`; stored HTML is served as text, so
+    it can never run in WebCheck's origin. Each item records its SHA-256 (also sent as a header), and the
+    database checks the size against the data (≤ 10 MiB).
+- **Retention.** Each project keeps finished scans for `retention_days` (7–3650, default 365; owners
+  set it). The worker role deletes expired scans with their findings and evidence, in batches, and audits
+  each run with the counts. Queued and running scans are never deleted; the audit trail and membership
+  history are not affected.
+- **Account administration** (platform administrators only, checked on the server): list accounts,
+  deactivate (ends every session at once; not one's own account) and reactivate, and clear a sign-in
+  lockout. All audited. Granting administrator rights stays on the command line.
+
 ## Audit trail (F-03)
 
 * `audit_events` records sign-in outcomes (without the attempted e-mail for unknown

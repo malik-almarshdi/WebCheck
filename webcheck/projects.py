@@ -252,7 +252,8 @@ class ProjectService:
 
 def project_public(project: Project, role: str) -> dict:
     return {"id": str(project.id), "name": project.name, "personal": project.personal_owner_id is not None,
-            "role": role, "created_at": project.created_at.isoformat() if project.created_at else None}
+            "role": role, "created_at": project.created_at.isoformat() if project.created_at else None,
+            "retention_days": project.retention_days}
 
 
 __all__ = ["Forbidden", "ProjectError", "ProjectService", "project_public"]

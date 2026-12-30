@@ -50,6 +50,11 @@ PERMISSIONS: dict[str, str] = {
     "target.request": "admin",
     "project.rename": "owner",
     "project.members.manage": "owner",
+    # Phase 2
+    "environment.view": "viewer",
+    "environment.manage": "admin",
+    "evidence.view": "viewer",
+    "project.retention": "owner",
 }
 
 # actions only a platform administrator may take (no project role grants them)

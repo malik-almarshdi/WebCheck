@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased – platform completion (branch `feature/platform-completion`)
+
+Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.md`.
+
+### Phase 2: platform foundations
+- **Environments** per project (`/api/projects/<id>/environments`); websites can be assigned to one of their project's environments (`PUT /api/projects/<id>/websites/<id>/environment`). Composite foreign key: never another project's.
+- **Evidence storage** (`/api/scan/<id>/evidence`, `/api/evidence/<id>/download`): redacted before storage, read-only for the web role, served as sandboxed attachments with a SHA-256.
+- **Retention** per project (`/api/projects/<id>/retention`, owners, 7–3650 days, default 365), applied by the worker role and audited.
+- **Account administration** for platform administrators (`/api/admin/users`, deactivate, activate, unlock sign-in), audited.
+- Migration `0020` (downgrade refuses while environments, evidence or custom retention settings exist).
+- Decision: one deployment per organization; projects are the tenant boundary (`docs/PROGRESS.md`).
+
 ## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
 
 ### Security
