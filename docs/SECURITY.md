@@ -328,7 +328,7 @@ column is for the repository owner.
 | FH-10 | (re-check of FH-5..9, Low) Where the migration role owns neither the database nor schema public, the grant steps cannot revoke PUBLIC's rights (PostgreSQL only warns), and the refusal's advice could not work | **Fixed:** `grant-app-role` / `grant-worker-role` check the result against the policy and exit 1 listing what is left and who must fix it; OPERATIONS.md says to run them as the owner of the database and of public; tested |
 | FH-11 | (CI, Python 3.14, once) `test_two_workers_never_claim_the_same_scan` failed: one pool drained all 30 instant scans before the second pool started. A race in the test's "work was shared" assertion (the no-double-claim guarantee held) | **Fixed:** deterministic barrier: scans wait until all 12 worker threads hold one; 10/10 runs pass |
 | — | (Info, by design) The policy is strict: any default privilege aimed at the app or worker role, and any other schema they can use (for example a shared `extensions` schema), is refused | **Documented:** keep WebCheck in its own database (OPERATIONS.md) |
-| FH-4 | No tests that each start-up check refuses each unsafe configuration | **Fixed:** `tests/test_startup_policy_p1.py` (27 cases; 10 need a superuser owner and run in CI), including the real `python -m webcheck worker` refusing in production |
+| FH-4 | No tests that each start-up check refuses each unsafe configuration | **Fixed:** `tests/test_startup_policy_p1.py` (37 cases; 12 need a superuser owner and run in CI, verified locally once with the owner temporarily superuser, then reverted), including the real `python -m webcheck worker` refusing in production |
 
 Final independent review of PR #4 at `c1cc2ea` (third reviewer, findings F3-01 to F3-06):
 
