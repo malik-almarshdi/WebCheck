@@ -15,6 +15,7 @@
 
 ### Fixed while verifying
 - **A forked process could hang on its first query** (pre-existing): SQLAlchemy configures mappers lazily under a module-wide lock, and a fork while the maintenance thread held it (for example `gunicorn --preload`) left the child blocked forever. Every mapper is now configured when the models are imported; a deterministic test holds the lock across a fork.
+- The cross-process cancel test waits for the worker to free its slot after saving the cancelled status, instead of racing it.
 - The restore drill's cleanup waits up to 60 s for other roles' sessions to end (10 s was too short under heavy load).
 
 ## 2.0.0a3 – Saha QA Platform, P1 platform foundations (unreleased, branch `feature/p1-platform-foundations`)
