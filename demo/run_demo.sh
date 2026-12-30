@@ -26,6 +26,8 @@ import os, sys
 from sqlalchemy.engine import make_url
 for key in ("WEBCHECK_DATABASE_URL", "WEBCHECK_APP_DATABASE_URL", "WEBCHECK_WORKER_DATABASE_URL"):
     u = make_url(os.environ[key])
+    if u.query:                           # review UI-09: query parameters (host=, dbname=, service=) override these
+        sys.exit(f"{key}: query parameters are not accepted in the demo")
     if (u.host or "localhost") not in ("127.0.0.1", "localhost", "::1") or not (u.database or "").startswith("webcheck_demo"):
         sys.exit(f"{key}: the demo runs only on a local database named webcheck_demo* (got {u.host}/{u.database})")
 PYCHECK
@@ -56,8 +58,8 @@ trap cleanup EXIT
 
 echo "== demo shop, web app, worker"
 chmod 755 "$RUN" "$RUN/vault"; chmod 644 "$RUN"/vault/*.pub      # private keys stay 0600 (worker only)
-"${AS_USER[@]}" $PY demo/demo_app.py --port 8800 >"$RUN/demo.log" 2>&1 & pids+=($!)
-WEBCHECK_DATABASE_URL="$WEBCHECK_APP_DATABASE_URL" "${AS_USER[@]}" $PY app.py >"$RUN/web.log" 2>&1 & pids+=($!)
+${AS_USER[@]+"${AS_USER[@]}"} $PY demo/demo_app.py --port 8800 >"$RUN/demo.log" 2>&1 & pids+=($!)
+WEBCHECK_DATABASE_URL="$WEBCHECK_APP_DATABASE_URL" ${AS_USER[@]+"${AS_USER[@]}"} $PY app.py >"$RUN/web.log" 2>&1 & pids+=($!)
 WEBCHECK_DATABASE_URL="$WEBCHECK_WORKER_DATABASE_URL" $PY -m webcheck worker --threads 1 >"$RUN/worker.log" 2>&1 & pids+=($!)
 for _ in $(seq 1 30); do curl -sf --noproxy '*' http://127.0.0.1:5000/healthz >/dev/null && break; sleep 1; done
 

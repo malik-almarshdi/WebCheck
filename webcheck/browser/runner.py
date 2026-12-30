@@ -138,12 +138,25 @@ def _argv(pid: int) -> list[str]:
 OWNER_FILE = "owner.json"
 
 
+def _here() -> dict:
+    """This process's PID namespace and boot: a PID and start time mean something only within both (UI-08)."""
+    try:
+        ns = os.stat("/proc/self/ns/pid")
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            return {"pidns": f"{ns.st_dev}:{ns.st_ino}", "boot": f.read().strip()}
+    except OSError:
+        return {}
+
+
 def write_owner(run_dir: str) -> None:
     """Record which worker process owns a run (root-only file in the run directory, never mounted inside)."""
+    start = _start_time(os.getpid())
+    if start is None:                     # UI-10: no record (never swept as orphaned) rather than a wrong one
+        return
     path = os.path.join(run_dir, OWNER_FILE)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"pid": os.getpid(), "start": _start_time(os.getpid())}, f)
+        json.dump({"pid": os.getpid(), "start": start, **_here()}, f)
 
 
 def _owner_alive(run_dir: str) -> bool | None:
@@ -155,6 +168,11 @@ def _owner_alive(run_dir: str) -> bool | None:
         pid, start = int(owner["pid"]), owner.get("start")
     except (OSError, ValueError, KeyError, TypeError):
         return None
+    here = _here()
+    if not here or owner.get("pidns") != here.get("pidns"):
+        return True                       # another PID namespace's worker (or unknown): never judged from here
+    if owner.get("boot") != here.get("boot"):
+        return False                      # written before a reboot: that worker is certainly gone
     return start is not None and _start_time(pid) == start
 
 
@@ -183,7 +201,9 @@ def sweep_orphans(uid: int, base_dir: str | None = None, max_age: float = 600.0)
     directory in their arguments (the outer ``unshare`` and the namespace's init carry it; killing the init ends
     every process in the run's PID namespace) and killed through a pidfd after re-checking user and arguments.
     Runs of live workers, including a worker that is PID 1 in a container, are never touched; no other process is
-    ever signalled. Run directories without an owner record (older versions) are removed after ``max_age``."""
+    ever signalled. Runs recorded by a worker in another PID namespace are never judged (UI-08). Run
+    directories without an owner record (older versions) are removed after ``max_age``; a browser-user process
+    that names a stale run directory in its arguments is killed with it."""
     killed, removed = [], []
     base = base_dir or tempfile.gettempdir()
     try:

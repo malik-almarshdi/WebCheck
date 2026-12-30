@@ -501,6 +501,10 @@ found in the pages; the items below are fixed):
 | UI-05 | Low–Medium | The demo walkthrough honoured proxy variables (sign-ins could leave loopback) | Proxies ignored (`trust_env=False`, proxy variables unset, `curl --noproxy`) |
 | UI-06 | Low | The demo script accepted any database, inherited host/debug settings, ran everything as root and interpolated URLs into Python | Refuses non-loopback databases not named `webcheck_demo*`, forces loopback host and no debugger, runs the web app and demo shop as the invoking user, reads URLs from the environment, account file mode 600 |
 | UI-07 | Info | Page sections hid database errors | Only "not allowed" and "vault not configured" leave a section out; other errors fail the page |
+| UI-08 | Low–Medium (re-review) | Workers in different PID namespaces sharing one run-directory base could sweep each other's live runs | The owner record carries the PID namespace and boot id; runs from another namespace are never judged, runs from before a reboot are gone |
+| UI-09 | Low (re-review) | The demo's database guard could be bypassed with URL query parameters (`host=`, `dbname=`) | Query parameters are refused |
+| UI-10 | Info (re-review) | An unreadable start time could mark a live run as orphaned | No owner record is written then (never swept as orphaned) |
+| UI-11 | Info (re-review) | Sweep side effects; `set -u` with an empty array on old bash | Documented in `sweep_orphans`; array expansion made safe |
 
 Remaining risks (Phases 5–9):
 

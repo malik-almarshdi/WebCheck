@@ -40,15 +40,21 @@ def _sandbox_like(run_dir):
 def test_orphans_are_killed_live_runs_and_unrelated_processes_kept(tmp_path):
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()                                                  # a worker that existed and is gone
-    orphan_dir = _run_dir(tmp_path, "wcb-orphan", {"pid": dead.pid, "start": 1})
+    from webcheck.browser.runner import _here
+    here = _here()
+    orphan_dir = _run_dir(tmp_path, "wcb-orphan", {"pid": dead.pid, "start": 1, **here})
+    foreign = _run_dir(tmp_path, "wcb-foreign", {"pid": dead.pid, "start": 1, **here, "pidns": "0:0"})
     live_dir = _run_dir(tmp_path, "wcb-live", "self")            # this test process is the "worker"
-    recycled = _run_dir(tmp_path, "wcb-recycled", {"pid": os.getpid(), "start": (_start_time(os.getpid()) or 0) + 1})
+    recycled = _run_dir(tmp_path, "wcb-recycled", {"pid": os.getpid(), "start": (_start_time(os.getpid()) or 0) + 1,
+                                                   **here})
+    rebooted = _run_dir(tmp_path, "wcb-rebooted", {"pid": os.getpid(), "start": _start_time(os.getpid()),
+                                                   **here, "boot": "another-boot"})
     legacy_new = _run_dir(tmp_path, "wcb-legacy-new", None)
     legacy_old = _run_dir(tmp_path, "wcb-legacy-old", None)
     os.utime(legacy_old, (time.time() - 3600, time.time() - 3600))
     other = tmp_path / "not-a-run"
     other.mkdir()
-    procs = {d: _sandbox_like(d) for d in (orphan_dir, live_dir, recycled)}
+    procs = {d: _sandbox_like(d) for d in (orphan_dir, live_dir, recycled, foreign)}
     unrelated = _sandbox_like(tmp_path / "elsewhere")             # browser user, but no run of ours
     time.sleep(0.5)
     try:
@@ -56,8 +62,10 @@ def test_orphans_are_killed_live_runs_and_unrelated_processes_kept(tmp_path):
         time.sleep(0.3)
         assert procs[orphan_dir].poll() is not None and procs[recycled].poll() is not None   # PID reused: orphan
         assert procs[live_dir].poll() is None and unrelated.poll() is None
-        assert sorted(out["dirs"]) == ["wcb-legacy-old", "wcb-orphan", "wcb-recycled"]
-        assert live_dir.exists() and legacy_new.exists() and other.exists()
+        assert procs[foreign].poll() is None                    # another PID namespace's run: never judged (UI-08)
+        assert sorted(out["dirs"]) == ["wcb-legacy-old", "wcb-orphan", "wcb-rebooted", "wcb-recycled"]
+        assert live_dir.exists() and legacy_new.exists() and other.exists() and foreign.exists()
+        assert not rebooted.exists()                            # recorded before a reboot: gone
     finally:
         for p in (*procs.values(), unrelated):
             p.kill()
