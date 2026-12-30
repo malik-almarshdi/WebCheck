@@ -33,12 +33,21 @@ SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
 INNER_UID = INNER_GID = 1000
 NEW_ROOT = "/run/webcheck-root"            # built on a private tmpfs over /run before pivoting
 RUN_MOUNT = "/run/webcheck-run"            # the run directory, inside the new root
+CODE_MOUNT = "/opt/webcheck-code"          # only the `webcheck` package is bound under it (review P3-09)
 ETC_FILES = ("passwd", "group", "nsswitch.conf", "hosts", "localtime", "ld.so.cache", "ld.so.conf",
              "ld.so.conf.d", "fonts", "ssl", "ca-certificates", "alternatives", "mime.types", "os-release")
 DEV_NODES = ("null", "zero", "full", "random", "urandom")
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_REMOUNT, MS_BIND, MS_REC, MS_PRIVATE = 0x1, 0x2, 0x4, 0x20, 0x1000, 0x4000, 0x40000
 MNT_DETACH = 2
 SYS_PIVOT_ROOT = {"x86_64": 155, "aarch64": 41}.get(platform.machine())
+SYS_MOUNT_SETATTR = 442                    # same number on x86_64 and aarch64 (Linux 5.12+)
+AT_FDCWD, AT_RECURSIVE = -100, 0x8000
+MOUNT_ATTR_RDONLY, MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 0x1, 0x2, 0x4
+
+
+class _MountAttr(ctypes.Structure):
+    _fields_ = [("attr_set", ctypes.c_uint64), ("attr_clr", ctypes.c_uint64), ("propagation", ctypes.c_uint64),
+                ("userns_fd", ctypes.c_uint64)]
 
 _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 
@@ -63,7 +72,24 @@ def _bind(src: str, dst: str, readonly: bool = True) -> None:
             open(dst, "w").close()
     _mount(src, dst, None, MS_BIND | MS_REC)
     if readonly:
-        _mount(None, dst, None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
+        _readonly_recursive(dst)
+
+
+def _readonly_recursive(path: str) -> None:
+    """Read-only, nosuid, nodev for the mount *and every submount under it* (review P3-11: a plain remount
+    only changes the top mount, so a volume mounted inside a bound tree stayed writable)."""
+    attr = _MountAttr(MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, 0, 0, 0)
+    if _libc.syscall(SYS_MOUNT_SETATTR, AT_FDCWD, path.encode(), AT_RECURSIVE, ctypes.byref(attr),
+                     ctypes.sizeof(attr)) == 0:
+        return
+    targets = [path]                                  # older kernels: every mount at or below path, top first
+    with open("/proc/self/mountinfo") as f:
+        for line in f:
+            mp = line.split()[4]
+            if mp.startswith(path.rstrip("/") + "/"):
+                targets.append(mp)
+    for t in sorted(targets, key=len):
+        _mount(None, t, None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
 
 
 def _place(src: str, newroot: str, readonly: bool = True) -> None:
@@ -82,22 +108,23 @@ def _place(src: str, newroot: str, readonly: bool = True) -> None:
     _bind(src, dst, readonly)
 
 
-def build_root(run_dir: str, ro_paths: list[str]) -> None:
+def build_root(run_dir: str, ro_paths: list[str], code_package: str) -> None:
     _mount(None, "/", None, MS_REC | MS_PRIVATE)                      # nothing propagates back to the host
-    keep = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    keep = os.open(run_dir, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)    # no read permission needed (0711)
     try:
         _mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=4m")
         os.makedirs(NEW_ROOT)
         _mount("tmpfs", NEW_ROOT, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=16m")
         r = NEW_ROOT
+        os.makedirs(r + "/tmp", exist_ok=True)        # before the binds, so nothing bound under /tmp is hidden (P3-16)
+        _mount("tmpfs", r + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256m")
         for top in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32"):
             _place(top, r)
         for f in ETC_FILES:
             _place(os.path.join("/etc", f), r)
         for p in sorted(set(ro_paths), key=len):
             _place(p, r)
-        os.makedirs(r + "/tmp", exist_ok=True)
-        _mount("tmpfs", r + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256m")
+        _bind(code_package, r + CODE_MOUNT + "/" + os.path.basename(code_package))   # the package, not the app dir
         os.makedirs(r + "/dev", exist_ok=True)
         _mount("tmpfs", r + "/dev", "tmpfs", MS_NOSUID, "mode=0755,size=1m")
         for node in DEV_NODES:
@@ -128,17 +155,16 @@ def loopback_up() -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 1:
-        print("usage: python -m webcheck.browser.sandbox RUN_DIR [READ_ONLY_PATH...]", file=sys.stderr)
+    if len(argv) < 2:
+        print("usage: python -m webcheck.browser.sandbox RUN_DIR CODE_PACKAGE [READ_ONLY_PATH...]", file=sys.stderr)
         return 2
-    code_dir = os.getcwd()                   # the application code (the runner starts us there; bound read-only)
-    build_root(argv[0], argv[1:])
-    os.chdir(code_dir)
+    build_root(argv[0], argv[2:], argv[1])
+    os.chdir(CODE_MOUNT)                     # `python -m webcheck.browser.child` finds the package here only
     loopback_up()
     pid = os.fork()                          # PID 1 stays as the reaper; its exit ends the whole namespace
     if pid == 0:
         os.execvpe("unshare", ["unshare", "--user", f"--map-user={INNER_UID}", f"--map-group={INNER_GID}",
-                               sys.executable, "-E", "-s", "-m", "webcheck.browser.child", RUN_MOUNT],
+                               sys.executable, "-E", "-s", "-m", "webcheck.browser.child", RUN_MOUNT + "/work"],
                    {**os.environ, "HOME": RUN_MOUNT, "TMPDIR": "/tmp"})
     status = 0
     while True:                              # reap everything; return when the child is done

@@ -34,6 +34,7 @@ from webcheck import egress
 log = logging.getLogger("webcheck.browser.proxy")
 
 MAX_HEADER_BYTES = 64 * 1024
+MAX_REQUEST_BODY = 10 * 1024 * 1024        # per plain-HTTP request (review P3-13: streamed, never buffered whole)
 _HOST_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-.")
 
 
@@ -269,7 +270,11 @@ class EgressProxy:
             if len(head) > MAX_HEADER_BYTES:
                 await self._reply(writer, 431, "request headers too large")
                 return
-            lines = head.decode("latin-1").split("\r\n")
+            text = head.decode("latin-1")
+            if "\n" in text.replace("\r\n", "") or "\r" in text.replace("\r\n", ""):
+                await self._reply(writer, 400, "bare CR or LF in the request head")     # review P3-15
+                return
+            lines = text.split("\r\n")
             parts = lines[0].split(" ")
             if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
                 await self._reply(writer, 400, "malformed request line")
@@ -304,12 +309,7 @@ class EgressProxy:
                 await self._reply(writer, 400, "malformed URL")
                 return
             port = port or 80
-            upstream = await self._open(host, port, method)
-            if upstream is None:
-                await self._reply(writer, 403, "destination not allowed")
-                return
-            up_reader, upstream_writer = upstream
-            headers, length = [], 0
+            headers, length, seen_length = [], 0, False
             for line in lines[1:]:
                 if not line:
                     continue
@@ -319,27 +319,44 @@ class EgressProxy:
                     await self._reply(writer, 411, "send a Content-Length instead of chunked request bodies")
                     return
                 if name == "content-length":
-                    try:
-                        length = int(value.strip())
-                    except ValueError:
-                        length = -1
-                    if not 0 <= length <= self.limits.max_bytes:
-                        await self._reply(writer, 400, "invalid Content-Length")
+                    if seen_length:                              # duplicates could frame a second request (P3-15)
+                        await self._reply(writer, 400, "more than one Content-Length")
+                        return
+                    seen_length = True
+                    v = value.strip()
+                    length = int(v) if v.isdigit() else -1
+                    if not 0 <= length <= MAX_REQUEST_BODY:
+                        await self._reply(writer, 413 if length > 0 else 400, "invalid or too large Content-Length")
                         return
                 if name.startswith("proxy-") or name in ("connection", "keep-alive", "upgrade"):
                     continue
                 headers.append(line)
+            upstream = await self._open(host, port, method)      # only once the request head is valid
+            if upstream is None:
+                await self._reply(writer, 403, "destination not allowed")
+                return
+            up_reader, upstream_writer = upstream
             request = f"{method} /{path} {version}\r\n" + "\r\n".join(headers) + "\r\nConnection: close\r\n\r\n"
             upstream_writer.write(request.encode("latin-1"))
-            if length:
-                body = await asyncio.wait_for(reader.readexactly(length), self.limits.idle_seconds)
+            remaining = length
+            while remaining:                                     # streamed in bounded chunks, charged as read
+                chunk = await asyncio.wait_for(reader.read(min(65536, remaining)), self.limits.idle_seconds)
+                if not chunk:
+                    return
+                remaining -= len(chunk)
                 with self._lock:
-                    self.bytes += len(body)
-                upstream_writer.write(body)
+                    self.bytes += len(chunk)
+                    over = self.bytes > self.limits.max_bytes
+                if over:
+                    self._event(host=None, port=None, allowed=False, reason="byte limit for this run reached")
+                    return
+                upstream_writer.write(chunk)
+                await upstream_writer.drain()
             await upstream_writer.drain()
             # nothing more is read from the client: a pipelined second request is never forwarded (P3-05)
             await self._pipe(None, writer, up_reader, upstream_writer)
-        except (ConnectionError, asyncio.CancelledError):
+        except (ConnectionError, asyncio.CancelledError, asyncio.IncompleteReadError, asyncio.TimeoutError,
+                asyncio.LimitOverrunError):
             pass
         finally:
             with self._lock:

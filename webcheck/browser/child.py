@@ -129,6 +129,13 @@ def run(run_dir: str) -> int:
     result["readable"] = {p: _readable(p) for p in job.get("read_paths", [])}
     result["root_entries"] = sorted(os.listdir("/"))
     result["write_root"] = _writable("/webcheck-write-test")
+    result["writable"] = {p: _writable(os.path.join(p, "webcheck-write-test")) for p in job.get("write_paths", [])}
+    if job.get("rename_ctl"):                       # tests: the socket directory must not be replaceable (P3-14)
+        try:
+            os.rename(os.path.join(os.path.dirname(run_dir), "ctl"), os.path.join(run_dir, "stolen-ctl"))
+            result["ctl_renamed"] = True
+        except OSError:
+            result["ctl_renamed"] = False
     if job.get("escapee"):                          # tests: a double-forked, setsid process that tries to outlive us
         _spawn_escapee(str(job["escapee"]))
         for _ in range(50):
@@ -138,7 +145,7 @@ def run(run_dir: str) -> int:
     result["processes"] = _processes()
     result["listings"] = {d: _listing(d) for d in job.get("list_dirs", [])}
     from webcheck.browser.relay import Relay
-    relay = Relay(os.path.join(run_dir, "ctl", "proxy.sock")).start()
+    relay = Relay(os.path.join(os.path.dirname(run_dir), "ctl", "proxy.sock")).start()   # run_dir is .../work
     secrets = [s for s in job.get("secrets", []) if isinstance(s, str) and len(s) >= 4]
     try:
         from playwright.sync_api import sync_playwright

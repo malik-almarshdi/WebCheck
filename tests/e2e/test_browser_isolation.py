@@ -229,3 +229,75 @@ def test_a_run_that_overstays_is_killed_and_leaves_nothing_behind(world, tmp_pat
     assert not [n for n in os.listdir(tmp_path) if n.startswith("wcb-")]       # run directory removed
     time.sleep(1)
     assert not _run_processes()
+
+
+
+def test_the_application_directory_and_sys_path_are_not_exposed(world, tmp_path):
+    """Review P3-09/P3-10: reports and dotfiles in the app directory, and sys.path directories, stay hidden."""
+    import sys
+    import tempfile
+
+    from webcheck.browser import runner as rmod
+    site, secret, policy = world
+    planted = []
+    for rel in ("reports/wcb-planted-report.pdf", ".env-wcb-planted"):
+        path = os.path.join(rmod.ROOT, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("DATABASE_URL=postgresql://app:FAKE@db/x")
+        os.chmod(path, 0o644)
+        planted.append(path)
+    extra = tempfile.mkdtemp(prefix="wcb-syspath-")
+    os.chmod(extra, 0o755)
+    with open(os.path.join(extra, "notes.txt"), "w") as f:
+        f.write("not for the sandbox")
+    os.chmod(os.path.join(extra, "notes.txt"), 0o644)
+    sys.path.insert(0, extra)
+    try:
+        assert extra not in _runner(tmp_path).read_only_paths()
+        r = _runner(tmp_path).run({"pages": [], "read_paths": [*planted, os.path.join(extra, "notes.txt")],
+                                   "rename_ctl": True}, policy)
+    finally:
+        sys.path.remove(extra)
+        for p in planted:
+            os.unlink(p)
+        import shutil
+        shutil.rmtree(extra, ignore_errors=True)
+    assert r.ok, (r.data, r.stderr)
+    assert not any(r.data["readable"].values()), r.data["readable"]
+    assert r.data["ctl_renamed"] is False                              # review P3-14
+
+
+def test_a_socket_where_the_sandbox_looks_refuses_the_run(tmp_path):
+    """Review P3-11: a read-only mount does not stop connect()."""
+    import socket as _s
+    import tempfile
+    browsers = tempfile.mkdtemp(prefix="wcb-browsers-")
+    os.chmod(browsers, 0o755)
+    sock = _s.socket(_s.AF_UNIX)
+    sock.bind(os.path.join(browsers, "trap.sock"))
+    try:
+        problem = BrowserRunner(browsers_path=browsers, base_dir=str(tmp_path)).available()
+        assert problem and "trap.sock" in problem
+    finally:
+        sock.close()
+        import shutil
+        shutil.rmtree(browsers, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="mounting a test submount needs root")
+def test_submounts_inside_shown_paths_are_read_only_too(world, tmp_path):
+    """Review P3-11: a plain remount only made the top mount read-only."""
+    import subprocess
+    site, secret, policy = world
+    real = BrowserRunner().browsers_path
+    sub = os.path.join(real, "wcb-submount-test")
+    os.makedirs(sub, exist_ok=True)
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=1777", "tmpfs", sub], check=True)
+    try:
+        r = _runner(tmp_path).run({"pages": [], "write_paths": [sub, real]}, policy)
+        assert r.ok, (r.data, r.stderr)
+        assert r.data["writable"] == {sub: False, real: False}
+    finally:
+        subprocess.run(["umount", sub], check=False)
+        os.rmdir(sub)

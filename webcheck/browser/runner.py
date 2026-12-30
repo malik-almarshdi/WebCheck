@@ -37,6 +37,7 @@ from webcheck.browser.proxy import EgressPolicy, EgressProxy, Limits
 log = logging.getLogger("webcheck.browser")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CODE_PACKAGE = os.path.join(ROOT, "webcheck")      # the only part of the application the sandbox sees
 MAX_RESULTS_BYTES = 20 * 1024 * 1024
 MAX_FILE_BYTES = 10 * 1024 * 1024
 _FILE = re.compile(r"^(page|shot)-\d{1,4}\.(html|png)$")
@@ -87,11 +88,14 @@ def _limits():
 
 
 def _read_untrusted(path: str, limit: int, dir_fd: int | None = None) -> bytes:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    # O_NONBLOCK: opening a planted FIFO must not block the worker (review P3-12); then regular files only
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
         st = os.fstat(fd)
         if not os.path.stat.S_ISREG(st.st_mode) or st.st_size > limit:
             raise ValueError("not a regular file within the size limit")
+        import fcntl
+        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
         chunks, total = [], 0
         while True:
             chunk = os.read(fd, 1 << 20)
@@ -144,8 +148,11 @@ class BrowserRunner:
         for ro in self.read_only_paths():                  # the new root shows these; run dirs must not be in them
             if base == ro or base.startswith(ro.rstrip("/") + "/"):
                 return f"the run directory base {base!r} is inside {ro!r}, which every run can read"
+        sockets = self._sockets_in_shown_paths()
+        if sockets:
+            return f"Unix sockets under paths the sandbox shows (it could connect to them): {', '.join(sockets[:5])}"
         if ident is not None:                         # these must be reachable by the browser user
-            for target in (base, ROOT, self.browsers_path):
+            for target in (base, CODE_PACKAGE, self.browsers_path):
                 if not _traversable(target):
                     return f"the browser user cannot reach {target!r} (a parent directory has no search permission for others)"
         try:
@@ -155,13 +162,13 @@ class BrowserRunner:
         return None
 
     def read_only_paths(self) -> list[str]:
-        """What the sandbox's minimal root shows (read-only) besides /usr, the merged-usr links and a few /etc
-        files: the application code, the Python installation and packages, and the browsers."""
+        """What the sandbox's minimal root shows (read-only) besides /usr, the merged-usr links, a few /etc files
+        and the ``webcheck`` package: a fixed allowlist (the Python installation, its site-packages and the
+        browsers). Never the application directory (reports, dotfiles: review P3-09) and nothing derived from
+        ``sys.path`` (a script or PYTHONPATH directory would be exposed: review P3-10)."""
         import site
-        paths = {ROOT, self.browsers_path, sys.prefix, sys.base_prefix,
-                 os.path.dirname(os.path.realpath(sys.executable))}
+        paths = {self.browsers_path, sys.prefix, sys.base_prefix, os.path.dirname(os.path.realpath(sys.executable))}
         paths.update(site.getsitepackages())
-        paths.update(p for p in sys.path if p and os.path.isdir(p))
         root_run = os.geteuid() == 0
         out = []
         for p in paths:
@@ -170,7 +177,27 @@ class BrowserRunner:
                     and (not root_run or _traversable(rp)):     # e.g. root's own ~/.local: not needed, not shown
                 out.append(rp)
         out = sorted(set(out))
-        return [p for p in out if not any(p != q and p.startswith(q.rstrip("/") + "/") for q in out)]
+        out = [p for p in out if not any(p != q and p.startswith(q.rstrip("/") + "/") for q in out)]
+        app = os.path.realpath(ROOT)                      # never a path that is, or contains, the app directory
+        return [p for p in out if not (app == p or app.startswith(p.rstrip("/") + "/"))]
+
+    _socket_check: list | None = None
+
+    def _sockets_in_shown_paths(self) -> list[str]:
+        """Review P3-11: a read-only mount does not stop connect(); no socket may live where the sandbox looks."""
+        if self._socket_check is None:
+            found = []
+            for top in [CODE_PACKAGE, *self.read_only_paths()]:
+                for dirpath, _dirs, filenames in os.walk(top):
+                    for name in filenames:
+                        p = os.path.join(dirpath, name)
+                        try:
+                            if os.path.stat.S_ISSOCK(os.lstat(p).st_mode):
+                                found.append(p)
+                        except OSError:
+                            continue
+            self._socket_check = found
+        return self._socket_check
 
     def run(self, job: dict, policy: EgressPolicy, resolver=None) -> RunResult:
         problem = self.available()
@@ -178,14 +205,18 @@ class BrowserRunner:
             raise BrowserUnavailable(problem)
         ident = self._identity()
         started = time.monotonic()
+        # run_dir: owned by us (0711), so the child cannot rename what is in it (review P3-14);
+        # work/: the child's own directory (job, results, evidence)
         run_dir = tempfile.mkdtemp(prefix="wcb-", dir=self.base_dir)
-        os.chmod(run_dir, 0o700)
+        os.chmod(run_dir, 0o711)
+        work = os.path.join(run_dir, "work")
+        os.mkdir(work, 0o700)
         proxy = None
         proc = None
         timed_out = False
         try:
             if ident:
-                os.chown(run_dir, *ident)
+                os.chown(work, *ident)
             # the socket lives in a directory the browser user cannot change (review P3-02): nothing can swap it
             # for a link before the proxy sets its owner and mode
             ctl = os.path.join(run_dir, "ctl")
@@ -195,7 +226,7 @@ class BrowserRunner:
             proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident)
             proxy.start()
             job = {**job, "socket": "ctl/proxy.sock"}               # inside: relative to the mounted run dir
-            job_path = os.path.join(run_dir, "job.json")
+            job_path = os.path.join(work, "job.json")
             with open(job_path, "w", encoding="utf-8") as f:
                 json.dump(job, f)
             os.chmod(job_path, 0o600)
@@ -207,7 +238,8 @@ class BrowserRunner:
                 env["PLAYWRIGHT_BROWSERS_PATH"] = self.browsers_path
             # PID namespace: the sandbox is its PID 1, so every process of the run dies with it (review P3-01)
             cmd = ["unshare", "--user", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child",
-                   sys.executable, "-E", "-s", "-m", "webcheck.browser.sandbox", run_dir, *self.read_only_paths()]
+                   sys.executable, "-E", "-s", "-m", "webcheck.browser.sandbox", run_dir, CODE_PACKAGE,
+                   *self.read_only_paths()]
             if ident:
                 cmd = ["setpriv", f"--reuid={ident[0]}", f"--regid={ident[1]}", "--clear-groups",
                        "--inh-caps=-all", "--bounding-set=-all", *cmd]
@@ -236,7 +268,7 @@ class BrowserRunner:
                     pass
                 if proc.poll() is None:
                     proc.wait(10)
-            data, files = self._collect(run_dir)
+            data, files = self._collect(work)
             if not data and err:
                 log.warning("browser run produced no results", extra={"event": "browser_no_results",
                                                                        "stderr": err.decode(errors="replace")[-500:]})

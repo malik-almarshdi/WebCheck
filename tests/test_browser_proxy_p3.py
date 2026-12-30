@@ -304,3 +304,29 @@ def test_an_out_directory_link_is_not_followed(tmp_path):
     link = tmp_path / "linked-run"
     link.symlink_to(run)
     assert runner.BrowserRunner._collect(str(link)) == ({}, {})
+
+
+
+def test_a_fifo_result_does_not_block_the_worker(tmp_path):
+    """Review P3-12: opening a planted FIFO blocked forever."""
+    import time as _t
+
+    from webcheck.browser import runner
+    os.mkfifo(tmp_path / "results.json")
+    started = _t.monotonic()
+    assert runner.BrowserRunner._collect(str(tmp_path)) == ({}, {})
+    assert _t.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("raw,status", [
+    (b"POST http://fixture.test:{p}/ HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 39\r\n\r\n", 400),
+    (b"POST http://fixture.test:{p}/ HTTP/1.1\r\nX: y\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400),
+    (b"POST http://fixture.test:{p}/ HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n", 413),
+    (b"POST http://fixture.test:{p}/ HTTP/1.1\r\nContent-Length: -5\r\n\r\n", 400),
+])
+def test_request_framing_is_strict(services, proxy_for, raw, status):
+    """Review P3-15/P3-13: duplicate lengths, bare LF, oversized and negative bodies are refused."""
+    allowed, _ = services
+    p = proxy_for(_dev(allowed.port), _resolver({"fixture.test": ["127.0.0.1"]}))
+    assert _status(_send(p, raw.replace(b"{p}", str(allowed.port).encode()))) == status
+    assert allowed.hits == 0

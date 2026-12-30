@@ -342,6 +342,15 @@ service-worker removal the hostile-page test fails.
 | P3-06 | Low | Refused connections were not bounded, so a hostile page could exhaust the runner's file descriptors | **Fixed:** every accepted connection counts against `max_connections`; over it, closed at once |
 | P3-07 | Info | Service-worker removal held in every frame and realm tried; the test's check could pass vacuously | **Fixed:** the API is deleted (not only hidden); the test requires `sw:unavailable` |
 | P3-08 | Info | Code under /tmp was hidden by the private /tmp | **Fixed** by the minimal root, which binds the code wherever it is |
+| P3-09 | **High** | (re-review) The whole application directory was bound into every sandbox: generated PDF reports of every project and any `.env` were readable and could leave through public egress | **Fixed:** only the `webcheck` package is bound (at `/opt/webcheck-code`); no shown path may be or contain the application directory. Tested with a planted report and dotfile; showing the app directory again fails the test |
+| P3-10 | Medium | (re-review) Shown paths were derived from `sys.path` (a script's or PYTHONPATH directory was exposed) | **Fixed:** a fixed allowlist (interpreter prefix, site-packages, browsers); tested with a directory added to `sys.path` |
+| P3-11 | Medium | (re-review) Read-only applied to the top mount only (a submount stayed writable), and a Unix socket inside a read-only bound path still connected | **Fixed:** `mount_setattr(AT_RECURSIVE, MOUNT_ATTR_RDONLY/NOSUID/NODEV)` (mountinfo walk on older kernels); the runner refuses to start if any socket lives under a shown path. Tested: a tmpfs submount stays read-only inside; a planted socket refuses the run |
+| P3-12 | Medium | (re-review) A FIFO planted as `results.json` blocked the worker forever | **Fixed:** opened `O_NONBLOCK`, regular files only; tested |
+| P3-13 | Medium | (re-review) The proxy buffered a whole request body (up to 200 MiB) in memory | **Fixed:** streamed in 64 KiB chunks charged to the byte limit as read; bodies over 10 MiB refused (413) before any upstream connection |
+| P3-14 | Low | (re-review) The child owned the run directory and could swap `ctl/` for a link, so root deleted a file named `proxy.sock` elsewhere | **Fixed:** the run directory is root-owned (0711); the child owns only `work/`; tested that renaming `ctl` fails |
+| P3-15 | Low | (re-review) Duplicate `Content-Length` and bare-LF headers were forwarded; read errors escaped as task exceptions | **Fixed:** refused (400) before any upstream connection; errors caught; tested |
+| P3-16 | Info | (re-review) `/tmp` was mounted after the binds | **Fixed:** mounted first |
+| P3-17 | Info | (re-review) If the worker process itself dies, `unshare --kill-child` does not fire | **Open (deployment):** run workers in a systemd service or container so the service manager's cgroup kill ends every sandbox (OPERATIONS.md) |
 
 **Still gated:** real-target browser testing stays **off** until the repository owner approves it after
 an independent review of this layer (directive: "do not enable real-target browser testing until

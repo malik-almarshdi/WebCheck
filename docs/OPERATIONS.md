@@ -222,7 +222,13 @@ owner's database URL on a worker host, then remove the old `.key` everywhere and
   (`useradd --system --no-create-home --shell /usr/sbin/nologin wcbrowser`), and a temporary directory
   every parent of which others may traverse (the runner refuses otherwise and says which);
 * memory and CPU limits from the service manager or container (cgroups), e.g. `MemoryMax=2G` and
-  `CPUQuota=200%` in systemd, or container limits: per-process address-space limits break Chromium.
+  `CPUQuota=200%` in systemd, or container limits: per-process address-space limits break Chromium. The
+  service manager's cgroup also ends every sandbox if the worker process itself dies (`KillMode=control-group`,
+  the systemd default; review P3-17);
+* no Unix socket under the Python installation, its site-packages, the browsers or the `webcheck` package
+  (the runner refuses to start otherwise), and no secrets there either: the sandbox can read them;
+* PostgreSQL must not trust local connections on worker hosts (`trust` in `pg_hba.conf`), and secret files
+  there must not be world-readable: defence in depth behind the sandbox's minimal root.
 
 Real-target browser testing stays disabled until approved (docs/SECURITY.md, browser isolation).
 
