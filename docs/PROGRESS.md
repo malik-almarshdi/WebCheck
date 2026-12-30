@@ -94,6 +94,11 @@ an authorisation record per website (who authorised, the exact origin and scope,
 before a browser run; the egress policy scoped to that registered origin; and data-changing API tests still
 requiring their separate confirmation. Until then the safe default stands.
 
+## Self-testing (2026-12-30)
+
+Branch `feature/self-testing`, draft PR into `feature/m1-quality-platform` (not merged). See `docs/SELFTEST.md`.
+Final round: only environmental findings about WebCheck; 33/33 script checks.
+
 ## Next steps (resume here)
 
 Phases 1–11 are complete and integrated. Remaining, each needing a decision or a separate change:
