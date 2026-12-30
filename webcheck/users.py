@@ -77,11 +77,16 @@ class UserAdminService:
         return {"user": self._public(user), "sessions_revoked": revoked}
 
     def unlock(self, actor, user_id, client: str | None = None) -> dict:
+        """Clear the recorded failures (attempts in flight keep counting until they finish), audited in the
+        same transaction (reviews P1A-01, P1A-02)."""
         user = self._target(actor, user_id)
-        before = self.auth.failures.count(user.email)
-        self.auth.failures.reset(user.email)
-        after = self.auth.failures.count(user.email)
-        self.audit.record_now(actor_id=actor.id, actor_email=actor.email, action="auth.unlock", target_type="user",
-                              target_id=str(user.id), client=client,
+
+        def record(s, before, after):
+            self.audit.record(s, actor_id=actor.id, actor_email=actor.email, action="auth.unlock",
+                              target_type="user", target_id=str(user.id), client=client,
                               details={"before": before, "after": after, "account_exists": True, "via": "web"})
-        return {"user": self._public(user), "cleared": before - after}
+        result = self.auth.failures.reset(user.email, record=record)
+        if result is None:
+            raise UserAdminError("A sign-in held this account for more than 2 seconds; nothing was changed. Try again.")
+        before, after, pending = result
+        return {"user": self._public(user), "cleared": before - after, "in_progress": pending}

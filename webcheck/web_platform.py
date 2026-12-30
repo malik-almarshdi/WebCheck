@@ -203,4 +203,6 @@ def api_admin_unlock(user_id):
         out = _users().unlock(current_user(), user_id, client=_client())
     except LookupError:
         return _err("User not found.", 404)
+    except UserAdminError as exc:
+        return _err(str(exc), 409)
     return jsonify({"ok": True, **out})
