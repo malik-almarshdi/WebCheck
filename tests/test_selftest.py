@@ -207,3 +207,24 @@ def test_sr05_every_json_get_route_is_in_the_api_document(db, tmp_path):
     finally:
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
         app.extensions["webcheck_db"].dispose()
+
+
+def test_stored_times_come_back_in_utc_whatever_the_database_time_zone(db):
+    """Self-test round 6 (manual): the websites page showed 17:08 "UTC" for a scan made at 14:08 UTC because
+    the PostgreSQL server ran in Asia/Riyadh. Sessions are pinned to UTC."""
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+
+    from webcheck.db import Database
+    name = make_url(db.url).database
+    with db.engine.begin() as c:
+        c.execute(text(f'alter database "{name}" set timezone = \'Asia/Riyadh\''))
+    fresh = Database(db.url, pool_size=1)
+    try:
+        with fresh.engine.connect() as c:
+            assert c.execute(text("show timezone")).scalar() == "UTC"
+            assert c.execute(text("select now()")).scalar().utcoffset().total_seconds() == 0
+    finally:
+        fresh.engine.dispose()
+        with db.engine.begin() as c:
+            c.execute(text(f'alter database "{name}" reset timezone'))

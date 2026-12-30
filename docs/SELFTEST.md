@@ -46,7 +46,8 @@ script check), **manual** (review by reading code or results, including an indep
 | 3 | `b1510c0`+ | 30/30 | 21/21 | 0 | — | environmental only; manual: sign-in page never inspected; screenshots withheld |
 | 4 | `2dba5fe` | 33/33 | 21/21 | 0 | **13/28, 0/12 flagged (blind, before tuning)** | environmental only |
 | 5 | `b610dce` | 33/33 | 22/22 | 0 | 21/28, 0/12 (tuned) | report page wider than phone (Low), environmental |
-| 6 | `defb127` | 33/33 | 22/22 | 0 | 22/28, 0/12 (tuned) | **environmental only** |
+| 6 | `defb127` | 33/33 | 22/22 | 0 | 22/28, 0/12 (tuned) | **environmental only**; manual: wrong UTC labels (R6-1) |
+| 7 | final head | see PR | | | | retest after R6-1 |
 
 **The only honest accuracy figure is round 4's 13/28 (46%)**: the blind benchmark was written by an agent that
 never read the scanner, and round 4 was the first time WebCheck saw it. Rounds 5 and 6 were run after changing
@@ -78,6 +79,7 @@ limiting. The shop's IDOR (`idor_order`) is out of scope. These are not covered;
 | ST-07 | manual | — | Signed-in screenshots all withheld (user name visible) | Identifiers blacked out; strong secrets still withhold | e2e pixel test |
 | SR-02..13 | manual (independent review) | various | Fake twin fixes, no signed-in probing, access-control false negatives, partial API document, tests missing, byte-equality, loose scoring, Host header in canonical, no `no-store` on signed-in pages, vacuous sign-out check, cookie name | See commit `2dba5fe` | `test_selftest.py`, e2e, `test_engines_p5.py` |
 | R5-1 | WebCheck | Low | WebCheck's HTML report wider than a phone | Report tables scroll in their own box | `test_scanner_gaps_r4.py` |
+| R6-1 | manual | Medium | Times labelled UTC (websites list, audit log, notifications) were the database server's local time when PostgreSQL did not run in UTC (seen: 17:08 "UTC" for 14:08 UTC) | Every session pinned to `TimeZone=UTC` | `test_selftest.py` |
 
 Scanner gaps closed after round 4 (`b610dce`, `defb127`): JavaScript-string reflection, SQLite error wording,
 error details after bad input, exposed files and listings (soft-404 aware), open redirect (now probed before
