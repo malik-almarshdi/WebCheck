@@ -218,7 +218,7 @@ def test_request_connection_and_byte_limits(services, proxy_for):
     try:
         try:                                                          # over the limit: closed at once (P3-06)
             assert _status(_send(p2, f"GET http://fixture.test:{allowed.port}/ HTTP/1.1\r\n\r\n".encode())) == 0
-        except ConnectionResetError:
+        except (ConnectionResetError, BrokenPipeError):               # closed before or while we sent
             pass
         assert p2.summary()["events"][-1]["reason"] == "too many connections at once"
     finally:
