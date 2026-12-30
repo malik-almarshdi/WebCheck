@@ -186,3 +186,29 @@ def test_scorer_does_not_credit_a_version_banner_for_an_exposed_file():
                          "severity": "medium", "url": "http://s/api/rooms/1"}]}
     out = sb.score(res, truth)
     assert [r["detected"] for r in out["rows"]] == [False, True]
+
+
+def test_open_redirect_parameters_are_probed_even_behind_many_other_links():
+    """Round 5: the redirect parameter came after 15 other parameters and was never probed."""
+    def h(r):
+        u = urlsplit(r.path)
+        if u.path == "/go":
+            return 302, {"Location": parse_qs(u.query)["url"][0]}, ""
+        return 200, HTML, "<html>ok</html>"
+    s, base = serve(h)
+    try:
+        pages = [f"{base}/p{i}?q={i}" for i in range(20)] + [base + "/go?url=https://partner.example/"]
+        res = check_open_redirect(SafeHttpClient(), pages)
+        assert [f.url for f in res.findings] == [base + "/go?url=https://partner.example/"]
+    finally:
+        s.shutdown()
+
+
+def test_report_tables_scroll_inside_their_container():
+    """Round 5: WebCheck's own HTML report was wider than a phone screen (tables)."""
+    import os
+    import re
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    html = open(os.path.join(root, "templates", "report.html"), encoding="utf-8").read()
+    assert len(re.findall(r"<table", html)) == len(re.findall(r'<div class="tbl"><table', html)) > 0
+    assert ".tbl { overflow-x: auto; }" in open(os.path.join(root, "static", "css", "report.css")).read()

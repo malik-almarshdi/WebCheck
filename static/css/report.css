@@ -28,3 +28,6 @@
   .finding p { margin: 4px 0; }
   .toolbar { text-align: right; margin-bottom: 8px; }
   @media print { body { background: #fff; } main { padding: 0; } .toolbar { display: none; } header.cover { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+
+.tbl { overflow-x: auto; }   /* self-test round 5: the report was wider than a phone screen */
+@media (max-width: 600px) { main { padding: 16px 12px 40px; } header.cover { padding: 18px; } }

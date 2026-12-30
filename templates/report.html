@@ -28,25 +28,25 @@
   {% endif %}
 
   <h2 id="scope">Scope and method</h2>
-  <table>
+  <div class="tbl"><table>
     <tr><th>Target</th><td class="mono">{{ result.final_url }}</td></tr>
     <tr><th>Availability</th><td>{{ result.availability.state_label or ('Reachable' if result.site_reachable else 'Unreachable') }}{% if result.availability.status_code %} — HTTP {{ result.availability.status_code }}{% endif %}</td></tr>
     <tr><th>Browser</th><td>{% if extended.browser and extended.browser.ran %}Isolated browser, {{ extended.browser.pages }} page(s); egress: {{ extended.browser.egress.allowed if extended.browser.egress else 0 }} allowed, {{ extended.browser.egress.refused if extended.browser.egress else 0 }} refused{% elif extended.browser %}Not run — {{ extended.browser.reason }}{% else %}Not requested{% endif %}</td></tr>
     <tr><th>Authentication</th><td>{% if extended.credential and extended.credential.opened %}Signed in with a {{ extended.credential.kind|replace('_', ' ') }} credential from the vault (values never recorded){% elif extended.credential %}Credential could not be opened{% else %}Unauthenticated{% endif %}</td></tr>
     <tr><th>API</th><td>{% if extended.api %}{{ extended.api.requests }} request(s) from {{ extended.api.spec_url }}{% if extended.api.skipped_unsafe %}; {{ extended.api.skipped_unsafe }} data-changing operation(s) not run{% endif %}{% if extended.api.unsafe_allowed %}; data-changing tests were explicitly allowed{% endif %}{% else %}Not configured{% endif %}</td></tr>
     <tr><th>Method</th><td>{{ methodology }}</td></tr>
-  </table>
+  </table></div>
 
   <h2 id="coverage">Test coverage</h2>
   <p class="small muted">{{ coverage_counts.automated }} automated, {{ coverage_counts.partial }} partial (indicators a person confirms), {{ coverage_counts.manual }} manual (listed, not decided).</p>
-  <table>
+  <div class="tbl"><table>
     <tr><th>Check</th><th>Category</th><th>Automation</th><th>OWASP Top 10 / ASVS</th><th>Result</th><th>Details</th></tr>
     {% for c in coverage %}
     <tr><td>{{ c.name }}</td><td class="small">{{ c.category }}</td><td><span class="badge b-{{ c.automation }}">{{ c.automation }}</span></td>
       <td class="small">{{ c.owasp_top10 or '—' }}{% if c.asvs %} · {{ c.asvs }}{% endif %}</td>
       <td class="st-{{ c.status }}">{{ (c.status or '')|capitalize }}</td><td class="small">{{ c.summary }}</td></tr>
     {% endfor %}
-  </table>
+  </table></div>
 
   {% if changes and changes.previous_scan_id %}
   <h2 id="comparison">Comparison with the previous scan</h2>
@@ -78,9 +78,9 @@
 
   <h2 id="evidence">Evidence</h2>
   {% if not evidence %}<p class="muted">No evidence items were stored for this scan.</p>{% else %}
-  <table><tr><th>Item</th><th>Kind</th><th>Size</th><th>SHA-256</th></tr>
+  <div class="tbl"><table><tr><th>Item</th><th>Kind</th><th>Size</th><th>SHA-256</th></tr>
     {% for e in evidence %}<tr><td><a href="{{ e.download_url }}">{{ e.name }}</a></td><td>{{ e.kind }}</td><td>{{ (e.size_bytes / 1024)|round(1) }} KiB</td><td class="mono">{{ e.sha256 }}</td></tr>{% endfor %}
-  </table>{% endif %}
+  </table></div>{% endif %}
 
   <h2 id="limitations">Limitations</h2>
   <ul>{% for l in limitations %}<li>{{ l }}</li>{% endfor %}</ul>

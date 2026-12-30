@@ -182,7 +182,7 @@ def check_reflection(client, pages: list[str]) -> CheckResult:
     token = "wc" + secrets.token_hex(4)
     marker = f'{token}\'"><wc{token}>'
     tried = 0
-    for page, name in _probe_targets(pages)[:15]:
+    for page, name in _probe_targets(pages)[:30]:
         res = client.fetch(_with_param(page, name, marker))
         tried += 1
         if res.error or not res.is_html:
@@ -314,10 +314,10 @@ def check_open_redirect(client, pages: list[str]) -> CheckResult:
     """Parameters that look like redirect targets get an outside address; a Location pointing there is reported.
     The redirect is never followed (the probe host does not exist by design)."""
     findings, tried = [], 0
-    for page, name in _probe_targets(pages)[:15]:
-        value = dict(parse_qsl(urlsplit(page).query)).get(name, "")
-        if not (REDIRECT_PARAMS.match(name) or value.startswith(("http://", "https://", "/"))):
-            continue
+    candidates = [(page, name) for page, name in _probe_targets(pages)
+                  if REDIRECT_PARAMS.match(name) or dict(parse_qsl(urlsplit(page).query)).get(name, "").startswith(
+                      ("http://", "https://", "/"))]       # chosen first, then capped (round 5: none were reached)
+    for page, name in candidates[:10]:
         res = client.api_request(_with_param(page, name, REDIRECT_PROBE), "GET")
         tried += 1
         loc = (res.headers or {}).get("Location", "") if res.error is None else ""
