@@ -3,8 +3,8 @@
 Working record for the "complete WebCheck" directive (2026-12-30). Each phase lists what is built,
 where, how it is verified, and what is left. Work resumes from this file.
 
-**Branches.** Phase 1 is on `fix/issue-5-lockout-window` (PR #6, head `98637d7`). Later phases are on
-`feature/platform-completion` (draft PR #7), which starts from PR #6's head and merges it; its PR targets
+**Branches.** Phase 1 is on `fix/issue-5-lockout-window` (PR #6, head `98637d7`). Phases 2–4 are on
+`feature/platform-completion` (draft PR #7); Phases 5–11 on `feature/testing-engines` (stacked on #7), which starts from PR #6's head and merges it; its PR targets
 `feature/m1-quality-platform` and contains PR #6's commits until #6 is merged. Nothing is merged
 without the repository owner's approval; `main` is not touched; nothing is deployed.
 
@@ -16,13 +16,13 @@ without the repository owner's approval; `main` is not touched; nothing is deplo
 | 2. Platform foundations | **Done** for this pass: environments, evidence storage, retention, account administration; organizations decided (below) | migration `0020`, `webcheck/environments.py`, `evidence.py`, `retention.py`, `users.py`, `web_platform.py` | `tests/test_platform_p2.py` (13) |
 | 3. Browser isolation and egress | **Done**; three independent review rounds: P3-00 (Critical), P3-09 (High), nine Medium and the Lows fixed; third-review verdict: adequate for real targets subject to the owner's approval; P3-17 open (deployment: cgroup); real-target use gated (`WEBCHECK_BROWSER_TESTING=off`) | `webcheck/browser/` | `tests/test_browser_proxy_p3.py` (53), `tests/e2e/test_browser_isolation.py` (11); mutation-checked |
 | 4. Credential vault | **Done**; key decision D-3 documented | `webcheck/vault.py`, `credentials.py`, migration `0021`, CLI `vault-keygen`/`vault-rekey` | `tests/test_vault_p4.py` (20) |
-| 5. Authenticated testing engine | Not started | | |
-| 6. API testing engine | Not started | | |
-| 7. Functional and security checks | Not started (HTTP checks exist from M0/M1) | | |
-| 8. Dependency, licence and asset audit | Not started | | |
-| 9. Reporting | Partly exists (PDF report, history) | | |
-| 10. Dashboard and UX | Partly exists (M1 dashboard) | | |
-| 11. Operational readiness | Partly exists (OPERATIONS.md, restore drill, verify-db) | | |
+| 5. Authenticated testing engine | **Done** (`feature/testing-engines`): test profiles, vault sign-in over stdin, target-origin-only headers, forms/cookies/libraries, restricted paths; browser gate unchanged (off / local loopback) | `webcheck/engines.py`, `test_profiles.py`, `browser/child.py`, `scanner/browser_checks.py`, migration `0022` | `tests/test_engines_p5.py`, `tests/test_engines_db_p5.py`, `tests/e2e/test_engines_browser.py` |
+| 6. API testing engine | **Done**: OpenAPI 3/Swagger 2 JSON, schemas, status codes, auth retries, malformed input, timings; safe methods only unless authorised | `scanner/api_tests.py`, `SafeHttpClient.api_request` | same |
+| 7. Functional and security checks | **Done**: cookies, CORS, TLS, disclosure, XSS/SQL indicators (partial), browser functional checks; catalogue with automated/partial/manual and OWASP mapping | `scanner/security_extra.py`, `catalogue.py` | same |
+| 8. Dependency, licence and asset audit | **Done**: SRI, third-party hosts, curated advisories, licences | `scanner/assets.py` | same |
+| 9. Reporting | **Done**: HTML and PDF with executive summary, scope, coverage, comparison, retest, evidence, limitations; finding review (migration `0023`) | `reporting/context.py`, `pdf_report.py`, `templates/report.html`, `webcheck/reviews.py` | `tests/test_engines_db_p5.py` |
+| 10. Dashboard and UX | **Done** for these features: website page panels (profile, coverage, findings + review, retest, evidence, reports) | `templates/websites/_testing.html` | page assertions in the DB test |
+| 11. Operational readiness | **Done** for these features: worker requirements, demo runbook | `docs/OPERATIONS.md` §7–8, `demo/` | demo run (final report) |
 | 12–13. Verification and final review | Ongoing per phase | | |
 
 ## Phase 1: what was resolved

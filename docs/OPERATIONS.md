@@ -281,3 +281,61 @@ their `actor_id`, details and context, though not in their time or `db_role`; tr
 claims, and check them against the web server's access logs. Row-level security
 limits what a buggy query can read; it does not stop an attacker who controls the role, who can
 choose its own request context.
+
+## 7. Testing engines (Phases 5–9)
+
+**What needs what.**
+
+| Part | Runs in | Needs |
+| --- | --- | --- |
+| HTTP checks, safe probes, API tests, asset audit | Scan workers | Nothing extra (same SSRF-safe client) |
+| Sign-in with a stored credential | Scan workers (`python -m webcheck worker`) | The vault's private key (`WEBCHECK_VAULT_KEY_DIR`, `*.key` mode 600). The web process never opens credentials in production |
+| Isolated browser | Scan workers started as root (they drop to the `wcbrowser` user per run) | Playwright + Chromium, util-linux `unshare`/`setpriv`, unprivileged user namespaces, and `WEBCHECK_BROWSER_TESTING=local`. Only loopback targets; refused in production until real-target testing is approved |
+
+**Website test profiles** are set on the website page (admins) or with
+`PUT /api/websites/<id>/test-profile`. Scheduled scans use the profile too. Turning on data-changing API
+tests needs the confirmation box (or `confirm_unsafe: true`) and appears in the audit trail as
+`website.test_profile` with `unsafe_api_enabled: true`.
+
+**Reports.** `/scans/<id>/report` (HTML, printable) and `/api/scan/<id>/report.pdf`. Set
+`WEBCHECK_ORG_NAME` to print "Prepared for <name>" on them; nothing else is branded.
+
+**Reviews and retest.** Testers mark findings on the website page; "Fixed" waits for the next scan
+("Retest" runs one with the same profile), which marks the fix verified or reopened.
+
+## 8. Demonstration (local, synthetic)
+
+Everything below runs on one machine, on loopback, with invented data. Nothing connects to another host.
+
+```bash
+# 1. PostgreSQL 16 with WebCheck's roles (see §1), then the schema
+export WEBCHECK_DATABASE_URL=postgresql://webcheck:…@127.0.0.1:5432/webcheck_demo
+python -m webcheck migrate
+python -m webcheck vault-keygen --dev ./demo-vault            # development key: refused in production
+
+# 2. The synthetic demo shop (prints its sign-in password)
+export WEBCHECK_DEMO_PASSWORD=demo-$(python -c 'import secrets; print(secrets.token_hex(6))')
+python demo/demo_app.py --port 8800 &
+
+# 3. WebCheck: web app and one scan worker (root for the isolated browser; it drops privileges per run)
+export WEBCHECK_SECRET_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
+export WEBCHECK_DEV_ALLOW_HOSTS=127.0.0.1 WEBCHECK_VAULT_KEY_DIR=./demo-vault WEBCHECK_EMBEDDED_WORKERS=0
+export WEBCHECK_BROWSER_TESTING=local PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+python app.py &                                               # http://127.0.0.1:5000
+sudo -E python -m webcheck worker --threads 1 &
+
+# 4. The whole workflow over HTTP: project, website, credential, profile, scan, results, evidence, reports
+python demo/walkthrough.py --webcheck http://127.0.0.1:5000 --demo http://127.0.0.1:8800 \
+    --demo-password "$WEBCHECK_DEMO_PASSWORD" --out demo-output
+```
+
+Then sign in with the account in `demo-output/account.txt`, open the website page, review findings,
+and retest. To see a fix verified, "deploy" one in the demo shop (`FIXES["private_orders"] = True` in
+`demo/demo_app.py`, restart it), mark the "Protected operation answers without credentials" finding as
+fixed, and press Retest.
+
+The demo shop's planted flaws: a broken link and images, a console error and a failing script, missing
+headers and a version banner, a session cookie without HttpOnly, reflected input, a SQLite syntax error
+on a quote, a POST form without an anti-CSRF token, an `/admin` page any signed-in user can open, a stand-in
+"jquery-3.4.1.min.js" (it only reports that version), and an API with a schema mismatch, an unenforced
+security requirement, a slow endpoint and a 500 on malformed input.

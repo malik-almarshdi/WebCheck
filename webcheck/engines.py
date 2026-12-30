@@ -39,9 +39,11 @@ def _loopback(host: str) -> bool:
 
 
 class ExtendedEngine:
-    def __init__(self, db, settings, *, runner=None, keys=None, evidence=None, client_factory=None):
+    def __init__(self, db, settings, *, runner=None, keys=None, evidence=None, client_factory=None,
+                 embedded: bool = False):
         from webcheck.evidence import EvidenceWriter
         self.db, self.settings = db, settings
+        self.embedded = embedded            # scan workers inside the web process (development only)
         self._runner, self._keys = runner, keys
         self.evidence = evidence or EvidenceWriter(db)
         self.client_factory = client_factory
@@ -57,6 +59,10 @@ class ExtendedEngine:
         from webcheck import vault
         from webcheck.credentials import CredentialOpener
         if self._keys is None:
+            if self.embedded and self.settings.is_production:
+                # the web process holds public keys only (Phase 4): credentials are opened by separate workers
+                raise vault.VaultUnavailable("credentials are opened only by separate scan workers in production "
+                                             "(python -m webcheck worker)")
             self._keys = vault.load_keys(self.settings.vault_key_dir, private=True,
                                          production=self.settings.is_production,
                                          current=self.settings.vault_current_key)
@@ -162,7 +168,7 @@ class ExtendedEngine:
             for key, kind in (("screenshot", "screenshot"), ("html", "html")):
                 name = p.get(key)
                 if isinstance(name, str) and name in files:
-                    path = urlsplit(str(p.get("url"))).path or "/"
+                    path = urlsplit(str(p.get("url"))).path.strip("/").replace("/", " ") or "home page"
                     self._add(scan_id, kind, f"{kind} - {path[:150]}", files[name], secrets)
                     saved += 1
         login = data.get("login") if isinstance(data.get("login"), dict) else {}

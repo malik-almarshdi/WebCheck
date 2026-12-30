@@ -103,6 +103,15 @@ When a site can't be scanned, WebCheck explains exactly why: for example a hosti
   - TLS certificates are verified with the operating system's certificate store.
   - A strict Content-Security-Policy and a CSRF check protect the app itself.
 - **Works offline:** all front-end libraries and fonts are bundled, so the app makes no CDN calls.
+- **Extended testing per website (with a database)**, configured in the website's *test profile*:
+  - **safe security probes:** cookie attributes, CORS, TLS, information disclosure, reflected input (XSS indicators) and database errors (SQL injection indicators), with harmless markers only;
+  - **API testing** from an OpenAPI 3 / Swagger 2 JSON document: status codes, response schemas, unauthenticated access to secured operations, malformed input, timings. Only GET, HEAD and OPTIONS unless an admin explicitly allows data-changing tests;
+  - **authenticated testing** with a credential from the encrypted vault (form sign-in, Basic, bearer, header or cookie), including paths the account must not reach;
+  - **isolated browser checks** (console errors, failed resources, forms, CSRF indicators, session cookies) in a sandbox with no network route except a policy-checked proxy. Local test targets only until real-target testing is approved;
+  - **front-end asset audit:** third-party hosts, Subresource Integrity, known-vulnerable libraries, licences;
+  - every check labelled **automated**, **partial** (a person confirms) or **manual**, with its OWASP mapping. Testing practices aligned with ISTQB principles and OWASP security guidance; WebCheck is not certified by ISTQB or OWASP.
+- **Evidence, review and retest:** masked screenshots, page HTML, console, network and API logs per scan; findings can be confirmed, marked false positive or accepted risk (with a reason) or fixed, and the next scan verifies or reopens each fix.
+- **HTML and PDF reports** with an executive summary, scope, coverage, comparison with the previous scan, retest outcome, evidence index and limitations.
 
 ## Technologies used
 
@@ -784,7 +793,7 @@ The tests use a local fixture website and cover:
 
 ## Known limitations
 
-- **JavaScript isn't executed.** WebCheck analyses the HTML the server returns, as most crawlers and link previews do. For single-page apps (React, Vue and so on) that build their links and content in the browser, only the initial HTML shell is analysed, so fewer pages, links and images are found. WebCheck **detects** this situation and explains it with an informational "JavaScript-rendered page" finding.
+- **JavaScript isn't executed by the HTTP scan.** The isolated browser checks run pages in Chromium, but only for local test targets until real-target browser testing is approved. The HTTP scan analyses the HTML the server returns, as most crawlers and link previews do. For single-page apps (React, Vue and so on) that build their links and content in the browser, only the initial HTML shell is analysed, so fewer pages, links and images are found. WebCheck **detects** this situation and explains it with an informational "JavaScript-rendered page" finding.
 - Line numbers refer to the HTML as the server sent it (what Ctrl+U shows), not to template or source files in your project.
 - **External links aren't checked** (by design in this version). External images are checked only when you enable the option.
 - **`robots.txt` isn't read.** Crawl rules aren't consulted. The page limit, depth limit, 5-minute cap and rate limiting keep the load on a site low.
@@ -794,12 +803,17 @@ The tests use a local fixture website and cover:
 - On a shared computer, anonymous scans made in the browser just before someone signs in move into that person's account.
 - Registration says when an e-mail address is already taken. It's rate limited, and closed by default in production.
 - Alerts are in-app only. E-mail or chat delivery needs an SMTP server or webhook to be chosen first.
-- Scanned data is kept until the website or account is deleted; there's no automatic retention clean-up yet.
+- Scanned data is kept for the project's retention period (default 365 days).
+- API testing reads JSON specifications only (no YAML yet). The component advisory list is curated and small: no finding is not proof of safety.
 - In the PDF, Arabic and Hebrew text is shaped and ordered correctly within lines. Complex scripts that need other shaping engines (for example Indic scripts) may not display correctly.
 
 ---
 
 ## Live demo checklist (for presentations)
+
+**Full platform demo (database, vault, isolated browser, API, reports):** see `docs/OPERATIONS.md` §8. It runs the synthetic demo shop (`demo/demo_app.py`) and drives the whole workflow with `demo/walkthrough.py`.
+
+**Scanner-only demo:**
 
 1. **Wake up free-hosted demo sites first.** On Render's free tier, open the site in a browser about 1–2 minutes before presenting. WebCheck can also wait out a cold start itself (up to 90 s), but a warm site makes the demo faster. During the demo, the cold-start diagnosis is itself a good feature to show.
 2. **Run one scan of the real site on the presentation computer and network beforehand.** This confirms that the network allows direct outbound HTTPS (WebCheck doesn't use proxy settings) and that the site isn't behind a bot-protection challenge.

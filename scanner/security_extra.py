@@ -98,27 +98,22 @@ def check_cors(client, url: str) -> CheckResult:
 
 
 def check_transport(client, url: str, first) -> CheckResult:
+    """Certificate expiry for HTTPS sites. Plain HTTP is already reported by the "HTTPS in use" check."""
     findings = []
     parts = urlsplit(first.final_url or url)
     if parts.scheme == "http":
-        https_url = urlunsplit(("https", parts.netloc, parts.path or "/", parts.query, ""))
-        probe = client.fetch(https_url, method="HEAD", read_body=False)
-        findings.append(Finding(
-            "transport_security", "Site served without HTTPS", "Security", HIGH if probe.error else MEDIUM,
-            first.final_url,
-            "The site answered over plain HTTP" + (" and HTTPS was not available." if probe.error
-                                                     else "; HTTPS exists but HTTP does not redirect to it."),
-            "Serve the site over HTTPS only and redirect HTTP to HTTPS (with HSTS).",
-            evidence=probe.error or f"HTTPS answered {probe.status_code}"))
-    else:
-        days = _certificate_days_left(parts.hostname, parts.port or 443, first)
-        if days is not None and days < 21:
-            findings.append(Finding("transport_security", "TLS certificate expires soon", "Security",
-                                    HIGH if days < 7 else MEDIUM, first.final_url,
-                                    f"The certificate expires in {days} day(s).", "Renew the certificate.",
-                                    evidence=f"{days} day(s) left"))
+        return CheckResult("transport_security", "Transport security (TLS)", "Security", "skipped",
+                           "Plain HTTP: see the 'HTTPS in use' check", [])
+    days = _certificate_days_left(parts.hostname, parts.port or 443, first)
+    if days is not None and days < 21:
+        findings.append(Finding("transport_security", "TLS certificate expires soon", "Security",
+                                HIGH if days < 7 else MEDIUM, first.final_url,
+                                f"The certificate expires in {days} day(s).", "Renew the certificate.",
+                                evidence=f"{days} day(s) left"))
     return CheckResult("transport_security", "Transport security (TLS)", "Security",
-                       status_from_findings(findings), parts.scheme.upper(), findings)
+                       status_from_findings(findings),
+                       f"Certificate valid for {days} more day(s)" if days is not None else "Certificate not checked",
+                       findings)
 
 
 def _certificate_days_left(host, port, first):

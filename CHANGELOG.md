@@ -28,6 +28,22 @@ Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.
 - `WEBCHECK_BROWSER_TESTING` (`off` by default; `local` for synthetic fixtures outside production); any other value is refused until real-target testing is approved.
 - Migration `0021` (`credentials`, row-level security by project).
 
+### Phases 5–8: testing engines (branch `feature/testing-engines`)
+- **Website test profiles** (`GET/PUT /api/websites/<id>/test-profile`, admins; migration `0022`, audited): isolated browser, a vault credential of the same project, sign-in page, paths the account must not reach, an OpenAPI document on the website's own host, safe security probes. Data-changing API tests need `allow_unsafe_api` **and** `confirm_unsafe: true`. Manual and scheduled scans use the profile.
+- **Authenticated browser testing**: the worker opens the credential and passes it to the sandboxed child once over standard input (never written to disk); form, HTTP Basic, bearer, header and cookie sign-in; header credentials are added only to requests for the target origin. The child records forms, cookies (names and flags only), library versions, scripts and resources, and visits restricted paths. Gate unchanged: `WEBCHECK_BROWSER_TESTING=off` (default) skips and says so; `local` allows loopback targets only, never in production.
+- **API engine** (`scanner/api_tests.py`): OpenAPI 3 / Swagger 2 JSON; declared status codes, JSON-schema validation (types, required, enums, arrays, `$ref`, `allOf`/`oneOf`/`anyOf`), secured operations retried without credentials, malformed parameters, unknown paths, stack traces, timings. GET/HEAD/OPTIONS only unless authorised; the API server must be the website's host; every request through the SSRF-safe client (`SafeHttpClient.api_request`).
+- **Security checks** (`scanner/security_extra.py`): cookie attributes, CORS reflection, TLS (plain HTTP, certificate expiry), information disclosure, reflected input (XSS indicators) and database-error disclosure (SQL injection indicators) with harmless markers only.
+- **Functional checks from the browser**: page load, console and uncaught errors, failed and broken resources, forms (plain-HTTP submission, unlabeled fields, foreign actions), CSRF token indicators, sign-in, session cookie flags, role-specific access.
+- **Asset audit** (`scanner/assets.py`): third-party hosts, scripts and stylesheets without Subresource Integrity, front-end components against a curated advisory list (with CVE ids), licences.
+- **Check catalogue** (`scanner/catalogue.py`): each check labelled automated, partial or manual, with OWASP Top 10 and ASVS areas. Wording: "Testing practices aligned with ISTQB principles and OWASP security guidance"; WebCheck is not certified.
+- **Evidence** saved per scan: masked screenshots, page HTML, console and network logs, the API exchange (no credential values), the component inventory.
+- **Demo**: `demo/demo_app.py` (synthetic shop with planted flaws, loopback only) and `demo/walkthrough.py` (the whole workflow over HTTP).
+
+### Phase 9: review, retest and reports
+- **Finding review** (`PUT /api/websites/<id>/reviews/<fingerprint>`, testers and above; migration `0023`, row-level security, audited): confirmed, false positive or accepted risk (each with a reason), fixed. The next scan marks a fix **verified** or **reopened**.
+- **HTML report** (`/scans/<id>/report`) and an extended **PDF**: executive summary and risk rating, scope and method, test coverage with automation levels and OWASP mapping, comparison with the previous scan and the retest outcome, evidence index with SHA-256, limitations. Optional `WEBCHECK_ORG_NAME` adds "Prepared for …".
+- **Website page**: test profile form, coverage table, findings with review controls, Retest, evidence downloads, report links.
+
 ## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
 
 ### Security

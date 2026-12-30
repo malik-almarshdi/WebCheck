@@ -450,6 +450,35 @@ enabled here.
 frame-ancestors 'none'; ...`. No inline scripts, styles or event handlers. A test keeps
 templates and scripts that way.
 
+## Testing engines (Phases 5–9)
+
+What the extended scan does on top of the HTTP scan, and the controls on each part.
+
+| Area | Control | Tested in |
+| --- | --- | --- |
+| Who decides what a scan does | The website's **test profile**: project admins only (`website.test_profile`), re-checked inside the saving transaction (R-02), audited with before and after. Testers start scans with the saved profile; they cannot change it | `tests/test_engines_db_p5.py`, route-coverage tables |
+| Credentials | Only a credential **of the website's own project** can be named (checked on save) and the worker opens it only for the scan's project (`CredentialOpener.open(cred, project)`). Values are registered for log redaction while open and forgotten afterwards | `test_profile_rejects_other_projects_credentials…`, `test_a_credential_is_only_opened_for_its_own_project` |
+| Credential to the browser | Sent **once over standard input** to the sandboxed child; `job.json` never holds it (asserted on every run in the e2e test). Header credentials (Basic, bearer, custom header) are added **only to requests for the target origin**; other origins never see them | `tests/e2e/test_engines_browser.py` |
+| Credential in outputs | Screenshots mask password and card fields; a screenshot that shows any credential value as text is withheld. Cookies are recorded by name and flags only. Evidence is redacted with the credential values before storage. The stored result, the evidence rows and the API exchange log are checked for the token in tests | `test_demo_workflow_end_to_end`, e2e test |
+| Embedded workers | The web process never opens credentials in production (embedded workers refuse; only `python -m webcheck worker` loads private keys) | `test_embedded_workers_never_open_credentials_in_production` |
+| Browser gate | Unchanged from Phase 3: `off` by default (reported as skipped with the reason); `local` = loopback targets only, outside production. Real-target browser testing needs the owner's approval and is not a setting | `test_browser_is_skipped_and_recorded…` |
+| Non-destructive by default | `SafeHttpClient.fetch` still refuses anything but GET/HEAD; the new `api_request` allows GET/HEAD/OPTIONS, and POST/PUT/PATCH/DELETE only when the profile has `allow_unsafe_api`, which needs `confirm_unsafe: true` in the same request and is audited (`unsafe_api_enabled`). Unsafe methods never follow redirects | `test_client_refuses_data_changing_methods…`, `test_unsafe_api_operations_run_only_when_allowed` |
+| SSRF | Every API and probe request goes through the same validated, pinned client (redirects re-checked). An OpenAPI document cannot redirect testing: its server must be the website's own host, otherwise nothing is called | `test_api_request_keeps_ssrf_rules`, `test_api_server_outside_the_website_is_never_called` |
+| Probes | Reflection uses a random marker with HTML metacharacters (no script); SQL indicators add one quote to existing parameters and look for database errors (no timing, union or stacked payloads). Both are labelled **partial**: a person confirms | `test_security_probes_find_the_planted_flaws` |
+| Untrusted browser output | Everything read from the sandbox is type-checked and size-limited before it becomes a finding | `test_browser_results_are_treated_as_untrusted` |
+| Reviews | `finding_reviews`: row-level security by project (and the row's project must be the website's), testers and above, false positives and accepted risks need a reason, every change audited | `test_demo_workflow_end_to_end` |
+| Claims | Reports say "Testing practices aligned with ISTQB principles and OWASP security guidance" and that WebCheck is not certified; each check is labelled automated, partial or manual, and a skipped part says why | catalogue and report tests |
+
+Remaining risks (Phases 5–9):
+
+| Id | Severity | Risk | Status |
+| --- | --- | --- | --- |
+| P5-01 | Low | The reflection marker is sent as a query parameter to up to eight pages; a site that stores search terms stores the harmless marker | Accepted, documented; turn off "Safe security probes" in the profile |
+| P5-02 | Low | Partial checks (XSS, SQL error, CSRF indicators) can be false positives or miss protections the page does not show | By design: labelled partial; reviewers can mark false positives with a reason |
+| P5-03 | Info | The advisory list for front-end components is curated and small; absence of a finding is not proof of safety | Stated in every report's limitations |
+| P5-04 | Info | Data-changing API tests use example bodies from the specification and can create or delete data on the target | Off by default; needs an admin, an explicit confirmation and is audited; use disposable environments |
+| P5-05 | Info | A form-login screenshot after sign-in is withheld when the page shows the username (it is treated as a secret) | Expected; the sign-in result is still recorded |
+
 ## Findings register (Low and Informational)
 
 From the independent review of PR #2, tracked in
@@ -588,7 +617,7 @@ All of these, independently reviewed, before any browser automation or internal 
 | --- | --- | --- | --- |
 | D-1 | Identity provider: OIDC SSO (which one?) or local accounts with MFA | F-10 account lifecycle, MFA | Local accounts, closed registration, CLI-created users |
 | D-2 | Where workers run (Docker on a VM, Kubernetes, other) | The isolated network and egress proxy (F-04), the worker service (F-09), the audit log role | Not built; browser automation not started |
-| D-3 | Key management for the credential vault (environment secret or cloud KMS, paid) | F-02 | Not built; no credentials stored |
+| D-3 | Key management for the credential vault (environment secret or cloud KMS, paid) | F-02 | **Decided (Phase 4):** asymmetric envelope with key files outside the database; KMS later if available |
 | D-4 | Retention for results, artifacts and audit events | F-17, audit purges | Nothing purged except sessions (30 days after end) and rate-limit counters |
 | D-5 | Which internal environments may be tested, and who approves them | F-05 approvals | No targets approved; two-person rule enforced |
 | D-6 | Artifact storage (disk or an existing object store) | F-17 | Not built |

@@ -198,7 +198,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             worker_queue.wake = jobs.wake
         from webcheck.engines import ExtendedEngine
         jobs.pool = WorkerPool(worker_store.db, worker_store, worker_queue, settings.embedded_workers,
-                               engine=ExtendedEngine(worker_store.db, settings))
+                               engine=ExtendedEngine(worker_store.db, settings, embedded=True))
         worker_queue.pool = jobs.pool
         app.extensions["webcheck_workers"] = jobs.pool
         app.extensions["webcheck_worker_store"] = worker_store

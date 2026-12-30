@@ -37,6 +37,9 @@ Overall score
 
 Grades: 90–100 Excellent, 75–89 Good, 50–74 Needs work, 0–49 Poor.
 
+The score covers only these checks (by check id). The extended checks (safe probes, browser, API and
+asset audit) appear with their own results and in the report's risk rating, not in the score.
+
 Cancelled or partial scans are not scored. ``SCORE_VERSION`` is stored with
 every score, so a future change of the formula never silently changes the
 meaning of old scores.
@@ -47,19 +50,30 @@ SCORE_VERSION = 1
 SEVERITY_POINTS = {"critical": 40, "high": 25, "medium": 10, "low": 3, "info": 0}
 PER_TYPE_CAP = 2          # an issue type costs at most 2 × its severity's points
 
+# Score v1 covers exactly the checks in the table above, by check id. The extended checks (Phases 5–8:
+# probes, browser, API, assets) are reported with their own results and the report's risk rating; they do not
+# silently change what a v1 score means.
+_SEO = ("page_title", "meta_description", "js_rendering")
+_CONTENT = ("broken_links", "broken_images")
+
+
+def _security_header(check_id) -> bool:
+    return check_id in ("https", "security_headers") or str(check_id or "").startswith("header_")
+
+
 CATEGORIES = [
     # key, label, weight, finding filter, which checks must have run for it to be "measured"
     ("availability", "Availability", 30,
      lambda f: f.get("check_id") == "availability", lambda c: c.get("check_id") == "availability"),
     ("performance", "Performance", 15,
      lambda f: f.get("check_id") == "response_time", lambda c: c.get("check_id") == "response_time"),
-    ("seo", "SEO", 15, lambda f: f.get("category") == "SEO", lambda c: c.get("category") == "SEO"),
+    ("seo", "SEO", 15, lambda f: f.get("check_id") in _SEO, lambda c: c.get("check_id") in _SEO),
     ("accessibility", "Accessibility", 15,
-     lambda f: f.get("category") == "Accessibility", lambda c: c.get("category") == "Accessibility"),
+     lambda f: f.get("check_id") == "alt_text", lambda c: c.get("check_id") == "alt_text"),
     ("security", "Security headers", 10,
-     lambda f: f.get("category") == "Security", lambda c: c.get("category") == "Security"),
+     lambda f: _security_header(f.get("check_id")), lambda c: _security_header(c.get("check_id"))),
     ("content", "Links & images", 15,
-     lambda f: f.get("category") in ("Links", "Images"), lambda c: c.get("category") in ("Links", "Images")),
+     lambda f: f.get("check_id") in _CONTENT, lambda c: c.get("check_id") in _CONTENT),
 ]
 assert sum(c[2] for c in CATEGORIES) == 100
 

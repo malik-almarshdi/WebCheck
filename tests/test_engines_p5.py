@@ -80,7 +80,8 @@ def test_security_probes_find_the_planted_flaws(demo):
     assert by["xss_indicators"]["status"] == "failed" and by["xss_indicators"]["automation"] == "partial"
     assert by["sqli_indicators"]["status"] == "failed"
     assert by["information_disclosure"]["status"] == "warning"
-    assert by["transport_security"]["status"] == "failed"
+    assert by["transport_security"]["status"] == "skipped"          # plain HTTP: the "https" check reports it
+    assert by["https"]["status"] == "failed"
     xss = [f for f in res["findings"] if f["check_id"] == "xss_indicators"]
     assert xss and "/search" in xss[0]["url"] and "No script was executed" in xss[0]["description"]
     sqli = [f for f in res["findings"] if f["check_id"] == "sqli_indicators"]
@@ -305,3 +306,11 @@ def test_options_from_dict_bounds_new_fields():
                                "api_spec_url": "x" * 5000, "allow_unsafe_api": 1})
     assert o.browser is False and o.allow_unsafe_api is False and o.api_spec_url is None
     assert o.restricted_paths[0] == "/a" and len(o.restricted_paths) == 20
+
+
+def test_embedded_workers_never_open_credentials_in_production():
+    from webcheck import vault
+    from webcheck.engines import ExtendedEngine
+    s = types.SimpleNamespace(is_production=True, vault_key_dir="/nonexistent", vault_current_key=None)
+    with pytest.raises(vault.VaultUnavailable, match="separate scan workers"):
+        ExtendedEngine(None, s, embedded=True, evidence=object()).opener()

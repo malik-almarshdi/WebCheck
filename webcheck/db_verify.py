@@ -66,7 +66,7 @@ TRIGGER_DEFS = {                                  # (table, trigger) -> (functio
 }
 # Policy expressions are printed by the server, and the printing can differ between major versions: the hash
 # is checked on the version WebCheck is tested on, and reported (not passed) on others.
-POLICY_EXPR_SHA256 = {16: "c4b401ea6b50edbd"}
+POLICY_EXPR_SHA256 = {16: "86db6fec660f3f32"}   # 0023 added finding_reviews_member
 
 COUNTED = ("users", "projects", "project_members", "websites", "scans", "findings", "audit_events",
            "project_membership_events", "internal_targets", "environments", "evidence", "credentials",
