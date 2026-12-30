@@ -43,7 +43,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--webcheck", default="http://127.0.0.1:5000")
     ap.add_argument("--demo", default="http://127.0.0.1:8800")
-    ap.add_argument("--demo-password", default=os.environ.get("WEBCHECK_DEMO_PASSWORD"))
+    ap.add_argument("--demo-password", default=os.environ.get("WEBCHECK_DEMO_PASSWORD"),
+                    help="default: WEBCHECK_DEMO_PASSWORD (prefer it: arguments are visible in ps)")
     ap.add_argument("--out", default="demo-output")
     a = ap.parse_args(argv)
     if not (_loopback(a.webcheck) and _loopback(a.demo)):
@@ -53,6 +54,7 @@ def main(argv=None) -> int:
         print("Pass --demo-password (printed by demo_app.py at start-up).", file=sys.stderr)
         return 2
     wc, s = a.webcheck.rstrip("/"), requests.Session()
+    s.trust_env = False                    # never through a proxy: everything stays on loopback (review UI-05)
     s.headers["Origin"] = wc
     os.makedirs(a.out, exist_ok=True)
     email, password = f"demo-{secrets.token_hex(3)}@example.test", "Demo-" + secrets.token_urlsafe(12)
@@ -109,7 +111,9 @@ def main(argv=None) -> int:
         print(f"   saved {os.path.join(a.out, name)}")
     print(f"9. Review and retest: open {wc}/websites/{wid} (signed in as {email}),")
     print("   mark findings, fix them in the demo app, then press Retest.")
-    with open(os.path.join(a.out, "account.txt"), "w") as f:
+    fd = os.open(os.path.join(a.out, "account.txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as f:
         f.write(f"{email}\n{password}\n{wc}/websites/{wid}\n")
     return 0 if scan["status"] == "completed" else 1
 

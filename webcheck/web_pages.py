@@ -21,11 +21,11 @@ def _ext(name):
 
 
 def _section(fn, default=None):
+    """A section the role may not see (or an unconfigured vault) is left out; other errors fail the page (UI-07)."""
+    from webcheck.vault import VaultUnavailable
     try:
         return fn()
-    except (Forbidden, LookupError):
-        return default
-    except Exception:                                        # noqa: BLE001 - e.g. vault not configured
+    except (Forbidden, LookupError, VaultUnavailable):
         return default
 
 

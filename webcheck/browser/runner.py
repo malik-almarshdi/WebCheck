@@ -110,65 +110,104 @@ def _read_untrusted(path: str, limit: int, dir_fd: int | None = None) -> bytes:
         os.close(fd)
 
 
-def _proc_status(pid: int) -> dict | None:
+def _start_time(pid: int) -> int | None:
+    """The process's start time (clock ticks since boot): with the PID, it identifies one process for good."""
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
-            stat = f.read()
+            return int(f.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _uid_of(pid: int) -> int | None:
+    try:
         with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
-            status = f.read()
+            return next((int(line.split()[1]) for line in f if line.startswith("Uid:")), None)
     except OSError:
         return None
-    rest = stat.rsplit(")", 1)[1].split()                    # fields after "(comm)": state, ppid, pgrp, session
-    uid = next((int(line.split()[1]) for line in status.splitlines() if line.startswith("Uid:")), -1)
-    return {"ppid": int(rest[1]), "sid": int(rest[3]), "uid": uid}
+
+
+def _argv(pid: int) -> list[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+OWNER_FILE = "owner.json"
+
+
+def write_owner(run_dir: str) -> None:
+    """Record which worker process owns a run (root-only file in the run directory, never mounted inside)."""
+    path = os.path.join(run_dir, OWNER_FILE)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"pid": os.getpid(), "start": _start_time(os.getpid())}, f)
+
+
+def _owner_alive(run_dir: str) -> bool | None:
+    """True if the run's worker is still running, False if it is gone, None if the run has no owner record."""
+    try:
+        fd = os.open(os.path.join(run_dir, OWNER_FILE), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, encoding="utf-8") as f:
+            owner = json.load(f)
+        pid, start = int(owner["pid"]), owner.get("start")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return start is not None and _start_time(pid) == start
+
+
+def _kill_exact(pid: int, uid: int, run_dir: str) -> bool:
+    """SIGKILL ``pid`` only if it is still the browser user's process of this run (pidfd: no PID-reuse race)."""
+    try:
+        fd = os.pidfd_open(pid)
+    except (OSError, AttributeError):
+        return False
+    try:
+        if _uid_of(pid) != uid or run_dir not in _argv(pid):         # checked after the pidfd pins the process
+            return False
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def sweep_orphans(uid: int, base_dir: str | None = None, max_age: float = 600.0) -> dict:
     """Review P3-17: end browser sandboxes whose worker died, and remove their run directories.
 
-    Every process of the browser user descends from the worker that started its run. If that worker dies, the
-    run's processes are re-parented to PID 1: a browser-user process whose first ancestor of another user is PID 1
-    (or missing) is orphaned and killed. Live runs of other workers on the same host keep their worker as an
-    ancestor and are never touched (a subreaper other than PID 1 also keeps them: the fail-safe direction). Run directories (``wcb-*``) older
-    than ``max_age`` (longer than any run's time limit) are removed."""
+    Positive proof only (reviews UI-01/02/03): every run directory records its worker (PID and start time). A run
+    is orphaned only when that exact worker process no longer exists. Its sandbox processes are found by the run
+    directory in their arguments (the outer ``unshare`` and the namespace's init carry it; killing the init ends
+    every process in the run's PID namespace) and killed through a pidfd after re-checking user and arguments.
+    Runs of live workers, including a worker that is PID 1 in a container, are never touched; no other process is
+    ever signalled. Run directories without an owner record (older versions) are removed after ``max_age``."""
     killed, removed = [], []
-    procs = {}
-    for name in os.listdir("/proc"):
-        if name.isdigit():
-            st = _proc_status(int(name))
-            if st:
-                procs[int(name)] = st
-    for pid, st in procs.items():
-        if st["uid"] != uid:
-            continue
-        # walk up through the browser user's own processes (the sandbox, Chromium's own sessions) to the first
-        # process of another user: the worker that started the run, or PID 1 if that worker is gone
-        cur, seen = pid, set()
-        while cur in procs and procs[cur]["uid"] == uid and cur not in seen:
-            seen.add(cur)
-            cur = procs[cur]["ppid"]
-        if cur > 1 and cur in procs:
-            continue                                         # a live worker still owns this run
-        try:
-            os.kill(pid, signal.SIGKILL)
-            killed.append(pid)
-        except (ProcessLookupError, PermissionError):
-            pass
     base = base_dir or tempfile.gettempdir()
-    now = time.time()
     try:
-        names = os.listdir(base)
+        names = [n for n in os.listdir(base) if n.startswith("wcb-")]
     except OSError:
         names = []
     for name in names:
         path = os.path.join(base, name)
-        if name.startswith("wcb-") and os.path.isdir(path) and not os.path.islink(path):
-            try:
-                if now - os.lstat(path).st_mtime > max_age:
-                    shutil.rmtree(path, ignore_errors=True)
-                    removed.append(name)
-            except OSError:
-                pass
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if not os.path.isdir(path) or os.path.islink(path) or st.st_uid != os.geteuid():
+            continue                                              # only run directories this account created
+        alive = _owner_alive(path)
+        if alive:
+            continue
+        if alive is None and time.time() - st.st_mtime <= max_age:
+            continue
+        for pid_name in os.listdir("/proc"):
+            if pid_name.isdigit() and path in _argv(int(pid_name)) and _kill_exact(int(pid_name), uid, path):
+                killed.append(int(pid_name))
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(name)
     if killed or removed:
         log.warning("orphaned browser sandboxes cleaned up", extra={"event": "browser_sweep",
                                                                     "processes": len(killed), "dirs": len(removed)})
@@ -283,6 +322,7 @@ class BrowserRunner:
         # work/: the child's own directory (job, results, evidence)
         run_dir = tempfile.mkdtemp(prefix="wcb-", dir=self.base_dir)
         os.chmod(run_dir, 0o711)
+        write_owner(run_dir)                                          # P3-17: who owns this run
         work = os.path.join(run_dir, "work")
         os.mkdir(work, 0o700)
         proxy = None

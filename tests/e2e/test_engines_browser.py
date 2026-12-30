@@ -212,3 +212,74 @@ def test_p317_sweep_during_a_live_run_leaves_it_alone(demo):
         runner.sweep()
     t.join(120)
     assert out["rr"].ok, out["rr"].stderr
+
+
+def test_p317_sandbox_of_a_killed_worker_is_cleaned_up(tmp_path):
+    """The real P3-17 scenario: the worker process is SIGKILLed mid-run; the next sweep ends its sandbox."""
+    import subprocess
+    import sys
+    import time as _t
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(h):
+            _t.sleep(60)
+
+        def log_message(h, *a):
+            pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    import pathlib
+    import tempfile
+    base = pathlib.Path(tempfile.mkdtemp(prefix="wc-p317-", dir="/tmp"))   # reachable by the browser user
+    os.chmod(base, 0o755)
+    code = f"""
+import sys; sys.path.insert(0, {ROOT!r})
+from webcheck.browser.proxy import EgressPolicy
+from webcheck.browser.runner import BrowserRunner
+BrowserRunner(base_dir={str(base)!r}).run({{"pages": ["http://127.0.0.1:{srv.server_port}/"], "screenshots": False,
+    "page_timeout_ms": 60000}}, EgressPolicy(scope=("127.0.0.1",), dev_loopback={{"127.0.0.1": {{{srv.server_port}}}}},
+    production=False))
+"""
+    worker = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        run_dir = None
+        for _ in range(100):
+            dirs = [d for d in os.listdir(base) if d.startswith("wcb-")]
+            procs = [p for p in os.listdir("/proc") if p.isdigit() and dirs and
+                     any(str(base / dirs[0]) in a for a in _argv_of(p))]
+            if dirs and procs:
+                run_dir = str(base / dirs[0])
+                break
+            _t.sleep(0.1)
+        assert run_dir, "the run did not start"
+        _t.sleep(1.0)
+        worker.kill()                                          # the worker dies; its sandbox lives on
+        worker.wait()
+        assert [p for p in os.listdir("/proc") if p.isdigit() and any(run_dir in a for a in _argv_of(p))]
+        out = BrowserRunner(base_dir=str(base)).sweep()
+        _t.sleep(1.0)
+        left = [p for p in os.listdir("/proc") if p.isdigit() and any(run_dir in a for a in _argv_of(p))
+                and _state(p) != "Z"]
+        assert left == [] and not os.path.exists(run_dir) and out["processes"]
+    finally:
+        worker.kill()
+        srv.shutdown()
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _argv_of(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def _state(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return "Z"

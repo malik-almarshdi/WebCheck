@@ -489,6 +489,19 @@ Independent review of Phases 5–9 (all confirmed findings fixed, each with a re
 | R3-02 | Info (third review) | The browser compares origins as strings; a stored URL with an explicit default port would not get header credentials | Fails closed (sign-in reported failed); accepted |
 | R3-03 | Info (third review) | Redaction matches each credential value separately, not derived forms (e.g. base64 of Basic `user:pass`) beyond the generic Authorization redaction | Accepted; documented |
 
+Review of the product pages, the sandbox sweep and the demo script (no cross-project or role leak and no XSS
+found in the pages; the items below are fixed):
+
+| Id | Severity | Finding | Fix |
+| --- | --- | --- | --- |
+| UI-01 | Medium | The first sweep killed every live run when the worker was PID 1 (a container) | Rewritten on positive proof: each run directory records its worker (PID and start time); only runs whose exact worker is gone are ended (`tests/test_sweep_p317.py` includes a worker that is PID 1; e2e: a SIGKILLed worker's sandbox is cleaned up, a live run is not) |
+| UI-02 | Low–Medium | A process exiting mid-sweep could make a live run look orphaned | No ancestry walk any more; a missing process is never taken as proof |
+| UI-03 | Low | PID reuse between listing and kill | Kills go through a pidfd after re-checking the user and the run directory in the arguments |
+| UI-04 | Info | Sweep scope and tests touching the host's processes | Only processes carrying one of the sweeper's own stale run directories are ever signalled |
+| UI-05 | Low–Medium | The demo walkthrough honoured proxy variables (sign-ins could leave loopback) | Proxies ignored (`trust_env=False`, proxy variables unset, `curl --noproxy`) |
+| UI-06 | Low | The demo script accepted any database, inherited host/debug settings, ran everything as root and interpolated URLs into Python | Refuses non-loopback databases not named `webcheck_demo*`, forces loopback host and no debugger, runs the web app and demo shop as the invoking user, reads URLs from the environment, account file mode 600 |
+| UI-07 | Info | Page sections hid database errors | Only "not allowed" and "vault not configured" leave a section out; other errors fail the page |
+
 Remaining risks (Phases 5–9):
 
 | Id | Severity | Risk | Status |
