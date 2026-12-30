@@ -29,11 +29,13 @@ class ProfileError(ValueError):
 
 
 def _same_host(url: str, site_url: str, what: str) -> str:
+    """Same origin as the website: scheme, host and port (review P5R-08), and no user name in the URL."""
+    from scanner.api_tests import origin_of
     p, s = urlsplit(url), urlsplit(site_url)
-    if p.scheme not in ("http", "https") or not p.hostname:
+    if p.scheme not in ("http", "https") or not p.hostname or "@" in p.netloc:
         raise ProfileError(f"{what} must be an http(s) URL.")
-    if p.hostname.lower() != (s.hostname or "").lower():
-        raise ProfileError(f"{what} must be on the website's own host ({s.hostname}).")
+    if origin_of(url) != origin_of(site_url):
+        raise ProfileError(f"{what} must be on the website's own origin ({s.scheme}://{s.netloc}).")
     if len(url) > 2048:
         raise ProfileError(f"{what} is too long.")
     return url
@@ -115,4 +117,5 @@ def scan_options_for(site: Website):
     profile = dict(site.test_profile or {})
     if not profile:
         return ScanOptions()
-    return ScanOptions.from_dict({**profile, "project_id": str(site.project_id)})
+    profile.pop("project_id", None)                          # always the website's own project
+    return ScanOptions.from_dict({**profile, "project_id": str(site.project_id)}, extended=True)

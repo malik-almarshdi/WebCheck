@@ -469,6 +469,20 @@ What the extended scan does on top of the HTTP scan, and the controls on each pa
 | Reviews | `finding_reviews`: row-level security by project (and the row's project must be the website's), testers and above, false positives and accepted risks need a reason, every change audited | `test_demo_workflow_end_to_end` |
 | Claims | Reports say "Testing practices aligned with ISTQB principles and OWASP security guidance" and that WebCheck is not certified; each check is labelled automated, partial or manual, and a skipped part says why | catalogue and report tests |
 
+Independent review of Phases 5–9 (all confirmed findings fixed, each with a regression test in
+`tests/test_review_p5r.py` or `tests/e2e/test_engines_browser.py`; P5R-01 and P5R-04 mutation-checked):
+
+| Id | Severity | Finding | Fix |
+| --- | --- | --- | --- |
+| P5R-01 | Critical | `POST /api/scan` (no sign-in needed) accepted the new options, so a request could name any project's credential and project id, an attacker's API document and data-changing tests; the worker (system role) opened the credential and sent it to the attacker | `ScanOptions.from_dict` ignores every extended option unless called with `extended=True`, which only the saved test profile does. Workers rebuild the extended options from the website row at run time and never trust the stored scan options, so the credential is always one of the website's own project |
+| P5R-02 | High | API calls followed redirects and re-sent the credential headers to another origin | `api_request` never follows redirects; a 3xx is the answer |
+| P5R-03 | High | OpenAPI path keys such as `.attacker.example/c` changed the host; the server check ignored scheme and port; a `Host` header parameter was passed through | Path keys must start with `/` and contain no `//`, `@`, `\`, `?` or `#`; every request's final URL must have the website's exact origin (scheme, host, port), and a server URL with a user name is out of scope; `Host`, framing, hop-by-hop, `Authorization` and `Cookie` header parameters are dropped |
+| P5R-04 | Medium (latent) | Header credentials added with `route.continue_()` were re-sent on redirects to other origins (blocked today by the single-origin egress scope) | The child fetches target-origin requests itself with `max_redirects=0` and fulfils them; the browser follows a redirect as a new request, which gets no credential off-origin |
+| P5R-05 | Low | The "without credentials" retry reused the authenticated session's cookies (false High) | Anonymous calls use a separate client with an empty cookie jar |
+| P5R-06 | Low | Credential values echoed by a page could appear in the stored result | The whole result is redacted with the credential values before it is saved |
+| P5R-07 | Low | Anonymous users could turn on probes against any site | Fixed with P5R-01 |
+| P5R-08 | Info | Profile URLs were compared by host only | Same origin required (scheme, host, port), no user names |
+
 Remaining risks (Phases 5–9):
 
 | Id | Severity | Risk | Status |

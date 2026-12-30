@@ -130,8 +130,31 @@ class WorkerPool:
             except Exception:                          # a worker must survive anything a scan does
                 log.exception("scan worker error", extra={"event": "worker_error", "scan_id": row.id})
 
+    def _options(self, row) -> ScanOptions:
+        """Basic options from the scan row; extended ones only from the website's saved test profile, read
+        now (review P5R-01): the credential is then always one of the website's own project."""
+        import dataclasses
+        base = ScanOptions.from_dict(row.options or {})
+        if row.website_id is None or self.engine is None:
+            return base
+        from webcheck.models import Website
+        from webcheck.test_profiles import scan_options_for
+        try:
+            with self.db.session() as s:
+                site = s.get(Website, row.website_id)
+                profiled = scan_options_for(site) if site is not None else None
+        except Exception:                                # noqa: BLE001 - no profile: basic options only
+            log.exception("test profile unavailable", extra={"event": "profile_unavailable", "scan_id": row.id})
+            return base
+        if profiled is None:
+            return base
+        ext = {k: getattr(profiled, k) for k in ("project_id", "browser", "credential_id", "login_url",
+                                                  "api_spec_url", "restricted_paths", "allow_unsafe_api",
+                                                  "security_probes")}
+        return dataclasses.replace(base, **ext)
+
     def _run(self, row) -> None:
-        job = jobs_module.ScanJob(row.url, row.owner_key or "", ScanOptions.from_dict(row.options or {}),
+        job = jobs_module.ScanJob(row.url, row.owner_key or "", self._options(row),
                                   meta={"user_id": row.user_id, "website_id": row.website_id,
                                         "trigger": row.trigger, "owner_session": row.owner_session})
         job.id = row.id

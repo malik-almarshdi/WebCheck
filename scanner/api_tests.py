@@ -170,7 +170,8 @@ def build_request(base: str, path: str, params: list[dict], resolve, override: d
             url_path = url_path.replace("{" + p.get("name", "") + "}", quote(str(value), safe=""))
         elif where == "query" and (p.get("required") or p.get("name") in override):
             query.append(f"{quote(p['name'])}={quote(str(value))}")
-        elif where == "header" and p.get("required") and p.get("name", "").lower() not in ("authorization", "cookie"):
+        elif where == "header" and p.get("required") and str(p.get("name", "")).lower() not in FORBIDDEN_HEADERS \
+                and str(p.get("name", "")).isascii() and str(p.get("name", "")).replace("-", "").isalnum():
             headers[p["name"]] = str(value)
     url = base + url_path + (("?" + "&".join(query)) if query else "")
     return url, headers
@@ -193,9 +194,37 @@ def _json_schema(response: dict, resolve):
     return resolve(response.get("schema") or {}) or None
 
 
-def run_api_tests(client, spec_url: str, site_host: str, auth_headers: dict | None = None,
-                  allow_unsafe: bool = False, stop=None) -> tuple[list[CheckResult], dict]:
-    """Returns the checks and an exchange log (for evidence; header values of auth are never recorded)."""
+def origin_of(url: str) -> tuple[str, str, int]:
+    p = urlsplit(url)
+    scheme = (p.scheme or "").lower()
+    try:
+        port = p.port or {"http": 80, "https": 443}.get(scheme, 0)
+    except ValueError:
+        port = -1
+    return scheme, (p.hostname or "").lower(), port
+
+
+FORBIDDEN_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te",
+                     "trailer", "proxy-authorization", "proxy-connection", "authorization", "cookie", "expect"}
+
+
+def safe_path(path) -> bool:
+    """An OpenAPI path key that can only extend the server URL's path (review P5R-03)."""
+    return isinstance(path, str) and path.startswith("/") and not any(x in path for x in ("@", "\\", "//", "#", "?")) \
+        and all(c.isprintable() and not c.isspace() for c in path)
+
+
+def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | None = None,
+                  allow_unsafe: bool = False, stop=None, anon_client=None) -> tuple[list[CheckResult], dict]:
+    """Returns the checks and an exchange log (for evidence; header values of auth are never recorded).
+
+    ``site_origin`` is the authorised website's origin (scheme, host and port): every request's final URL must
+    have exactly that origin. ``anon_client`` (default: a fresh client) makes the "without credentials" calls,
+    so no cookie from an authenticated answer is sent back (review P5R-05)."""
+    if anon_client is None:
+        from .http_client import SafeHttpClient
+        anon_client = SafeHttpClient()
+    site = origin_of(site_origin)
     log: dict = {"spec_url": spec_url, "requests": []}
     spec_check = CheckResult("api_spec", "API specification", "API", "passed", "", [])
     try:
@@ -206,11 +235,11 @@ def run_api_tests(client, spec_url: str, site_host: str, auth_headers: dict | No
         spec_check.status, spec_check.summary = "failed", "Not loaded"
         return [spec_check], log
     base = base_url(doc, spec_url)
-    if (urlsplit(base).hostname or "").lower() != site_host.lower():
+    if origin_of(base) != site or "@" in urlsplit(base).netloc:
         spec_check.findings.append(Finding(
             "api_spec", "API server is not the website's host", "API", INFO, spec_url,
-            f"The specification's server ({urlsplit(base).hostname}) is not the registered website's host, so it "
-            "was not tested: only the authorised website is ever called.",
+            f"The specification's server ({base[:200]}) is not the registered website's origin (scheme, host and "
+            "port), so it was not tested: only the authorised website is ever called.",
             "Register that host as its own website (with authorisation) to test it."))
         spec_check.status, spec_check.summary = "warning", "Server out of scope"
         return [spec_check], log
@@ -226,17 +255,21 @@ def run_api_tests(client, spec_url: str, site_host: str, auth_headers: dict | No
     auth_headers = dict(auth_headers or {})
 
     def call(method, url, headers=None, body=None, record=True):
+        if origin_of(url) != site:                         # never anywhere but the authorised origin (P5R-03)
+            raise SpecError(f"refused: {url[:200]} is not on the website's origin")
         started = time.perf_counter()
         hdrs = {"Accept": "application/json", **(headers or {})}
         if body is not None:
             hdrs["Content-Type"] = "application/json"
-        res = client.api_request(url, method.upper(), body=json.dumps(body).encode() if body is not None else None,
-                                 extra_headers=hdrs, allow_unsafe=allow_unsafe)
+        authed = any(k in hdrs for k in auth_headers)
+        res = (client if authed else anon_client).api_request(
+            url, method.upper(), body=json.dumps(body).encode() if body is not None else None,
+            extra_headers=hdrs, allow_unsafe=allow_unsafe)
         ms = round((time.perf_counter() - started) * 1000, 1)
         if record and len(log["requests"]) < 300:
             log["requests"].append({"method": method.upper(), "url": url, "status": res.status_code,
                                     "ms": ms, "error": res.error,
-                                    "authenticated": any(k in hdrs for k in auth_headers)})
+                                    "authenticated": authed})
         return res, ms
 
     for path, method, op, params in ops[:MAX_OPERATIONS]:
@@ -245,7 +278,14 @@ def run_api_tests(client, spec_url: str, site_host: str, auth_headers: dict | No
         if method in UNSAFE and not allow_unsafe:
             skipped_unsafe += 1
             continue
+        if not safe_path(path):
+            contract.append(Finding("api_contract", "Unsafe path in the specification", "API", LOW, spec_url,
+                                    f"The path {path[:120]!r} could change the request's host; it was not called.",
+                                    "Use paths that start with '/' and contain no '//', '@' or '\\'."))
+            continue
         url, extra = build_request(base, path, params, resolve)
+        if origin_of(url) != site:
+            continue
         body = None
         if method in UNSAFE:
             rb = resolve(op.get("requestBody") or {})
@@ -307,6 +347,8 @@ def run_api_tests(client, spec_url: str, site_host: str, auth_headers: dict | No
             schema = resolve(p.get("schema") or {"type": p.get("type")})
             if p.get("in") in ("query", "path") and schema.get("type") in ("integer", "number") and method in SAFE:
                 bad, _ = build_request(base, path, params, resolve, {p.get("name"): "not-a-number"})
+                if origin_of(bad) != site:
+                    break
                 r2, _ = call(method, bad, {**extra, **auth_headers})
                 if r2.error is None and r2.status_code is not None and r2.status_code >= 500:
                     errors.append(Finding("api_errors", "Malformed input causes a server error", "API", MEDIUM, bad,

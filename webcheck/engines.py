@@ -109,7 +109,7 @@ class ExtendedEngine:
                 inventories = self._browser(scan_id, options, result, target, origin, host, opened, secrets,
                                             checks, meta)
             if options.api_spec_url and not (stop and stop.is_set()):
-                self._api(scan_id, options, host, opened, secrets, checks, meta, stop)
+                self._api(scan_id, options, origin, opened, secrets, checks, meta, stop)
             if not (stop and stop.is_set()):
                 self._assets(scan_id, target, inventories, checks, meta)
         finally:
@@ -117,6 +117,11 @@ class ExtendedEngine:
                 from webcheck.credentials import CredentialOpener
                 CredentialOpener.forget(opened)
         append_checks(result, checks)
+        if secrets:                         # review P5R-06: a page may echo a credential value into a finding
+            from webcheck.evidence import _redact_structure
+            redacted = _redact_structure(result, secrets)
+            result.clear()
+            result.update(redacted)
         result["coverage"] = catalogue.coverage(result["checks"])
         result["extended"] = meta
         result["methodology"] = ("Testing practices aligned with ISTQB principles and OWASP security guidance. "
@@ -189,7 +194,7 @@ class ExtendedEngine:
             log.warning("evidence not saved", extra={"event": "evidence_failed", "scan_id": scan_id,
                                                       "kind": kind, "error": exc.__class__.__name__})
 
-    def _api(self, scan_id, options, host, opened, secrets, checks, meta, stop):
+    def _api(self, scan_id, options, origin, opened, secrets, checks, meta, stop):
         import base64
         from scanner.api_tests import run_api_tests
         headers = {}
@@ -204,8 +209,9 @@ class ExtendedEngine:
                     f"{opened['username']}:{opened['password']}".encode()).decode()
             elif kind == "cookie":
                 headers["Cookie"] = f"{opened['name']}={opened['value']}"
-        api_checks, exchange = run_api_tests(self.client(), options.api_spec_url, host, headers,
-                                             allow_unsafe=options.allow_unsafe_api, stop=stop)
+        api_checks, exchange = run_api_tests(self.client(), options.api_spec_url, origin, headers,
+                                             allow_unsafe=options.allow_unsafe_api, stop=stop,
+                                             anon_client=self.client())
         checks += api_checks
         meta["api"] = {"spec_url": options.api_spec_url, "requests": len(exchange["requests"]),
                        "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api}

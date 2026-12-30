@@ -75,7 +75,7 @@ def test_api_request_keeps_ssrf_rules():
 # ==== HTTP security checks ==========================================================================
 def test_security_probes_find_the_planted_flaws(demo):
     res = run_scan(demo.url + "/", ScanOptions.from_dict({"max_pages": 10, "security_probes": True,
-                                                         "request_interval": 0}))
+                                                         "request_interval": 0}, extended=True))
     by = _by_id(res)
     assert by["xss_indicators"]["status"] == "failed" and by["xss_indicators"]["automation"] == "partial"
     assert by["sqli_indicators"]["status"] == "failed"
@@ -111,7 +111,7 @@ def test_cors_reflection_and_cookie_flags_are_reported():
 # ==== API engine =====================================================================================
 def test_api_engine_finds_contract_auth_error_and_speed_problems_without_changing_data(demo):
     before = list(demo.mod.ITEMS)
-    checks, log = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/api/openapi.json", "127.0.0.1")
+    checks, log = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/api/openapi.json", demo.url)
     by = {c.check_id: c for c in checks}
     assert by["api_spec"].status == "passed" and "5 operation" in by["api_spec"].summary
     mismatch = _findings(checks, "api_contract")
@@ -126,7 +126,7 @@ def test_api_engine_finds_contract_auth_error_and_speed_problems_without_changin
 
 def test_unsafe_api_operations_run_only_when_allowed(demo):
     before = len(demo.mod.ITEMS)
-    _, log = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/api/openapi.json", "127.0.0.1",
+    _, log = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/api/openapi.json", demo.url,
                                      allow_unsafe=True)
     assert any(r["method"] == "POST" for r in log["requests"])
     assert len(demo.mod.ITEMS) == before + 1
@@ -134,13 +134,13 @@ def test_unsafe_api_operations_run_only_when_allowed(demo):
 
 
 def test_api_server_outside_the_website_is_never_called(demo):
-    checks, log = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/api/openapi.json", "other.example")
+    checks, log = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/api/openapi.json", "http://other.example")
     assert checks[0].status == "warning" and "not tested" in checks[0].findings[0].description
     assert log["requests"] == []
 
 
 def test_api_spec_errors_are_reported(demo):
-    checks, _ = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/products", "127.0.0.1")
+    checks, _ = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/products", demo.url)
     assert checks[0].status == "failed" and "not valid JSON" in checks[0].findings[0].description
 
 
@@ -255,7 +255,7 @@ def test_browser_is_skipped_and_recorded_when_off_or_for_real_targets(demo):
         eng, _ = _engine(**settings)
         eng.client_factory = lambda: types.SimpleNamespace(fetch=lambda u: types.SimpleNamespace(error="x"))
         result = {"checks": [], "findings": [], "summary": {}, "site_up": True, "final_url": target}
-        out = eng.extend("s1", ScanOptions.from_dict({"browser": True}), result)
+        out = eng.extend("s1", ScanOptions.from_dict({"browser": True}, extended=True), result)
         assert out["extended"]["browser"]["ran"] is False and reason in out["extended"]["browser"]["reason"]
         assert _by_id(out)["browser_navigation"]["status"] == "skipped"
         assert "ISTQB" in out["methodology"] and "not certified" in out["methodology"]
@@ -264,7 +264,7 @@ def test_browser_is_skipped_and_recorded_when_off_or_for_real_targets(demo):
 def test_engine_merges_api_and_asset_checks_and_recomputes_the_summary(demo):
     eng, saved = _engine()
     opts = ScanOptions.from_dict({"max_pages": 3, "security_probes": True, "request_interval": 0,
-                                  "api_spec_url": demo.url + "/api/openapi.json"})
+                                  "api_spec_url": demo.url + "/api/openapi.json"}, extended=True)
     result = run_scan(demo.url + "/", opts)
     high_before = result["summary"]["severity_counts"]["high"]
     out = eng.extend("s1", opts, result)
@@ -280,7 +280,7 @@ def test_engine_merges_api_and_asset_checks_and_recomputes_the_summary(demo):
 def test_cancelled_or_unreachable_scans_are_not_extended():
     eng, _ = _engine()
     for result in ({"cancelled": True}, {"site_up": False, "site_reachable": False}):
-        assert eng.extend("s", ScanOptions.from_dict({"security_probes": True}), dict(result)) == result
+        assert eng.extend("s", ScanOptions.from_dict({"security_probes": True}, extended=True), dict(result)) == result
 
 
 def test_profile_normalisation():
@@ -290,7 +290,7 @@ def test_profile_normalisation():
                   site)
     assert p == {"browser": True, "restricted_paths": ["/admin"], "api_spec_url": "https://shop.example/o.json",
                  "security_probes": True}
-    for bad, msg in (({"api_spec_url": "https://evil.example/o.json"}, "own host"),
+    for bad, msg in (({"api_spec_url": "https://evil.example/o.json"}, "own origin"),
                      ({"login_url": "file:///etc/passwd"}, "http"),
                      ({"allow_unsafe_api": True}, "confirm_unsafe"),
                      ({"restricted_paths": ["admin"]}, "starting with"),
@@ -303,7 +303,7 @@ def test_profile_normalisation():
 
 def test_options_from_dict_bounds_new_fields():
     o = ScanOptions.from_dict({"browser": "true", "restricted_paths": ["/a", "b", 3] + ["/x"] * 30,
-                               "api_spec_url": "x" * 5000, "allow_unsafe_api": 1})
+                               "api_spec_url": "x" * 5000, "allow_unsafe_api": 1}, extended=True)
     assert o.browser is False and o.allow_unsafe_api is False and o.api_spec_url is None
     assert o.restricted_paths[0] == "/a" and len(o.restricted_paths) == 20
 

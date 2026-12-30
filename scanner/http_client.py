@@ -334,13 +334,14 @@ class SafeHttpClient:
         """One API request under the same SSRF rules (every hop validated, pinned connections).
 
         Only GET, HEAD and OPTIONS unless ``allow_unsafe`` (an explicit, audited authorisation on the
-        website's test profile): state-changing requests are never sent by default. Unsafe methods never
-        follow redirects, so a redirect cannot turn one into a request somewhere else."""
+        website's test profile): state-changing requests are never sent by default. Redirects are never
+        followed (review P5R-02: following one re-sent the credential headers to another origin); a 3xx is
+        returned as the answer."""
         method = method.upper()
         if method not in self.SAFE_METHODS and not allow_unsafe:
             raise ValueError(f"{method} requests change data and need explicit authorisation.")
         return self._fetch_once(url, method, True, timeout or self.timeout, extra_headers, data=body,
-                                follow=method in self.SAFE_METHODS)
+                                follow=False)
 
     def check(self, url: str, stop=None) -> FetchResult:
         """Lightweight existence check (links, images).

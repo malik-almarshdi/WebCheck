@@ -49,7 +49,10 @@ class ScanOptions:
     security_probes: bool = False    # extended HTTP security checks + safe probes (test profiles turn it on)
 
     @classmethod
-    def from_dict(cls, data: dict | None) -> "ScanOptions":
+    def from_dict(cls, data: dict | None, *, extended: bool = False) -> "ScanOptions":
+        """Bounded options from untrusted input. ``extended`` (browser, credential, API, probes) is only ever
+        True for a website's saved test profile (webcheck/test_profiles.py): request bodies and stored scan
+        rows never carry them (review P5R-01: they named another project's credential)."""
         data = data or {}
         values = {}
         for key, (lo, hi, default) in LIMITS.items():
@@ -59,6 +62,8 @@ class ScanOptions:
                 v = default
             values[key] = max(lo, min(hi, v))
         values["check_external_images"] = data.get("check_external_images") is True
+        if not extended:
+            return cls(**values)
         for key in ("project_id", "credential_id", "login_url", "api_spec_url"):
             v = data.get(key)
             values[key] = v if isinstance(v, str) and 0 < len(v) <= 2048 else None

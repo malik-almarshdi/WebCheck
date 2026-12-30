@@ -85,7 +85,7 @@ def test_authenticated_browser_scan_of_the_demo(demo, monkeypatch):
     eng, ev = _engine(cred)
     opts = ScanOptions.from_dict({"max_pages": 8, "browser": True, "credential_id": "c", "project_id": "p",
                                   "restricted_paths": ["/admin"], "login_url": url + "/login",
-                                  "security_probes": True, "request_interval": 0})
+                                  "security_probes": True, "request_interval": 0}, extended=True)
     out = eng.extend("scan-e2e", opts, run_scan(url + "/", opts))
     by = {c["check_id"]: c for c in out["checks"]}
     assert out["extended"]["browser"]["ran"] and out["extended"]["browser"]["ok"], out["extended"]["browser"]
@@ -111,7 +111,7 @@ def test_wrong_password_is_a_failed_sign_in(demo, monkeypatch):
     monkeypatch.setattr(creds.CredentialOpener, "forget", staticmethod(lambda opened: None))
     eng, _ = _engine({"kind": "form_login", "username": "demo@example.test", "password": "wrong-password-1",
                       "login_url": url + "/login"})
-    opts = ScanOptions.from_dict({"max_pages": 2, "browser": True, "credential_id": "c", "project_id": "p"})
+    opts = ScanOptions.from_dict({"max_pages": 2, "browser": True, "credential_id": "c", "project_id": "p"}, extended=True)
     out = eng.extend("scan-e2e2", opts, run_scan(url + "/", opts))
     auth = next(c for c in out["checks"] if c["check_id"] == "authentication")
     assert auth["status"] == "failed"
@@ -151,6 +151,47 @@ def test_header_credentials_go_to_the_target_origin_only(demo):
         assert rr.ok, rr.stderr
         assert seen["target"] and all(a == "Bearer tok-e2e-91ab" for a in seen["target"])
         assert seen["other"] and all(a is None for a in seen["other"])
+    finally:
+        other.shutdown()
+        target.shutdown()
+
+
+def test_p5r04_header_credential_is_not_carried_over_a_redirect_to_another_origin():
+    """Review P5R-04: a target-origin URL that redirects to another (allowed) origin must not take the
+    credential header along."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = {"target": [], "other": []}
+
+    def server(name, handler):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(h):
+                seen[name].append(h.headers.get("X-Api-Key"))
+                status, headers, body = handler(h)
+                h.send_response(status)
+                for k, v in headers.items():
+                    h.send_header(k, v)
+                h.send_header("Content-Length", str(len(body)))
+                h.end_headers()
+                h.wfile.write(body)
+
+            def log_message(h, *a):
+                pass
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return s
+    other = server("other", lambda h: (200, {"Content-Type": "text/html"}, b"<html><body>landed</body></html>"))
+    target = server("target", lambda h: (302, {"Location": f"http://localhost:{other.server_port}/land"}, b""))
+    try:
+        policy = EgressPolicy(scope=("127.0.0.1", "localhost"), third_party="block",
+                              dev_loopback={"127.0.0.1": {target.server_port}, "localhost": {other.server_port}},
+                              production=False)
+        origin = f"http://127.0.0.1:{target.server_port}"
+        rr = BrowserRunner().run({"pages": [origin + "/"], "target_origin": origin, "screenshots": False},
+                                 policy, secret_input={"kind": "header", "name": "X-Api-Key",
+                                                       "value": "SECRET-KEY-123456"})
+        assert rr.ok, rr.stderr
+        assert seen["target"] == ["SECRET-KEY-123456"]
+        assert seen["other"] and all(v is None for v in seen["other"])
     finally:
         other.shutdown()
         target.shutdown()

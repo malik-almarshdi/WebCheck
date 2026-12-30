@@ -339,7 +339,10 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     if headers:
         def add(route, request):
             if _origin(request.url) == target:
-                route.continue_(headers={**request.headers, **headers})
+                # fetched here without following redirects (review P5R-04: continue_() re-sends overridden
+                # headers on every redirect, including to other origins); the browser then follows any
+                # redirect as a new request, which comes back through this handler without the credential
+                route.fulfill(response=route.fetch(headers={**request.headers, **headers}, max_redirects=0))
             else:
                 route.continue_()
         context.route("**/*", add)
