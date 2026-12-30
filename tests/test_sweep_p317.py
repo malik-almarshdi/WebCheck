@@ -12,6 +12,10 @@ import pytest
 
 from webcheck.browser.runner import OWNER_FILE, BrowserRunner, _start_time, sweep_orphans, write_owner
 
+# the stand-in sandbox processes run as the browser user: use an interpreter that user can read (a virtualenv
+# under a private home may not be)
+PYBIN = next((p for p in ("/usr/bin/python3", "/usr/local/bin/python3") if os.access(p, os.X_OK)), sys.executable)
+
 try:
     PW = pwd.getpwnam("wcbrowser")
 except KeyError:
@@ -34,7 +38,7 @@ def _run_dir(base, name, owner):
 def _sandbox_like(run_dir):
     """A browser-user process that carries the run directory in its arguments, like unshare and the init."""
     return subprocess.Popen(["setpriv", f"--reuid={PW.pw_uid}", f"--regid={PW.pw_gid}", "--clear-groups",
-                             sys.executable, "-c", "import time; time.sleep(300)", str(run_dir)])
+                             PYBIN, "-c", "import time; time.sleep(300)", str(run_dir)])
 
 
 def test_orphans_are_killed_live_runs_and_unrelated_processes_kept(tmp_path):
@@ -84,7 +88,7 @@ assert os.getpid() == 1
 d = {str(tmp_path / 'wcb-pid1')!r}
 os.mkdir(d); write_owner(d)
 p = subprocess.Popen(["setpriv", "--reuid={PW.pw_uid}", "--regid={PW.pw_gid}", "--clear-groups",
-                      sys.executable, "-c", "import time; time.sleep(30)", d])
+                      {PYBIN!r}, "-c", "import time; time.sleep(30)", d])
 time.sleep(0.5)
 out = sweep_orphans({PW.pw_uid}, {str(tmp_path)!r})
 time.sleep(0.2)
