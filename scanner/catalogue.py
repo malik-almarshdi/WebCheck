@@ -15,13 +15,20 @@ AUTOMATED, PARTIAL, MANUAL = "automated", "partial", "manual"
 # check_id: (name, category, automation, OWASP Top 10 2021, OWASP ASVS 4.0 area)
 CATALOGUE = {
     # availability, content and links (M0/M1)
-    "availability": ("Availability", "Availability", AUTOMATED, "", ""),
+    "availability": ("Website availability", "Availability", AUTOMATED, "", ""),
+    "response_time": ("Response time", "Performance", AUTOMATED, "", ""),
+    "https": ("HTTPS in use", "Security", AUTOMATED, "A02 Cryptographic Failures", "V9.1"),
+    "header_csp": ("Content-Security-Policy", "Security", AUTOMATED, "A05 Security Misconfiguration", "V14.4"),
+    "header_hsts": ("Strict-Transport-Security", "Security", AUTOMATED, "A02 Cryptographic Failures", "V14.4"),
+    "header_xcto": ("X-Content-Type-Options", "Security", AUTOMATED, "A05 Security Misconfiguration", "V14.4"),
+    "header_xfo": ("Clickjacking protection (X-Frame-Options)", "Security", AUTOMATED,
+                   "A05 Security Misconfiguration", "V14.4"),
     "broken_links": ("Broken internal links", "Links", AUTOMATED, "", ""),
     "broken_images": ("Broken images", "Images", AUTOMATED, "", ""),
     "page_title": ("Page titles", "SEO", AUTOMATED, "", ""),
     "meta_description": ("Meta descriptions", "SEO", AUTOMATED, "", ""),
     "alt_text": ("Image alt text", "Accessibility", AUTOMATED, "", ""),
-    "js_rendering": ("JavaScript-rendered content", "SEO", AUTOMATED, "", ""),
+    "js_rendering": ("Server-rendered content", "SEO", AUTOMATED, "", ""),
     # security, HTTP level
     "security_headers": ("Security headers", "Security", AUTOMATED, "A05 Security Misconfiguration", "V14.4"),
     "cookie_attributes": ("Cookie attributes", "Security", AUTOMATED, "A05 Security Misconfiguration", "V3.4"),
@@ -70,7 +77,12 @@ def describe(check_id: str) -> dict:
 def coverage(checks: list[dict]) -> list[dict]:
     """The checks a scan ran (with their status), plus the manual ones it could not decide."""
     ran = {c["check_id"] for c in checks}
-    out = [{**describe(c["check_id"]), "status": c.get("status"), "summary": c.get("summary", "")} for c in checks]
+    out = []
+    for c in checks:
+        d = describe(c["check_id"])
+        if c["check_id"] not in CATALOGUE:                    # a check the catalogue does not list: its own labels
+            d.update(name=c.get("name") or d["name"], category=c.get("category") or "")
+        out.append({**d, "status": c.get("status"), "summary": c.get("summary", "")})
     for cid, (_, _, automation, _, _) in CATALOGUE.items():
         if automation == MANUAL and cid not in ran:
             out.append({**describe(cid), "status": "manual", "summary": "Needs a person: not decided automatically."})

@@ -1,0 +1,144 @@
+{# Phases 5–9: test profile, coverage, findings with review/retest, evidence and reports. #}
+{% macro automation_badge(level) -%}
+<span class="chip chip-auto-{{ level }}" title="{{ {'automated': 'Decided automatically from what was observed', 'partial': 'Indicators collected automatically; a person confirms', 'manual': 'Needs a person; not decided automatically'}[level] }}">{{ level|capitalize }}</span>
+{%- endmacro %}
+
+{% macro coverage_panel(result, coverage, latest, evidence) %}
+<section class="card-glass panel mb-4" id="coveragePanel">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div class="section-label mb-0">Latest scan: test coverage</div>
+    <div class="d-flex gap-2">
+      <a class="btn btn-sm btn-outline-light" href="{{ url_for('report_html', scan_id=latest.id) }}" target="_blank" rel="noopener"><i class="bi bi-file-earmark-richtext"></i> HTML report</a>
+      <a class="btn btn-sm btn-outline-light" href="/api/scan/{{ latest.id }}/report.pdf"><i class="bi bi-file-earmark-pdf"></i> PDF report</a>
+    </div>
+  </div>
+  {% set ext = result.extended or {} %}
+  <ul class="scope-list small mb-3" id="scanScope">
+    <li><b>Browser:</b> {% if ext.browser and ext.browser.ran %}ran in the isolated browser ({{ ext.browser.pages }} page(s), {{ ext.browser.seconds }} s; {{ ext.browser.egress.refused if ext.browser.egress else 0 }} connection(s) refused by the egress policy){% elif ext.browser %}not run: {{ ext.browser.reason }}{% else %}not requested{% endif %}</li>
+    <li><b>Sign-in:</b> {% if ext.credential and ext.credential.opened %}{{ ext.credential.kind|replace('_', ' ') }} credential from the vault{% elif ext.credential %}credential could not be opened{% else %}none{% endif %}</li>
+    <li><b>API:</b> {% if ext.api %}{{ ext.api.requests }} request(s) from the OpenAPI document{% if ext.api.skipped_unsafe %}; {{ ext.api.skipped_unsafe }} data-changing operation(s) not run{% endif %}{% if ext.api.unsafe_allowed %}; <span class="text-warning">data-changing tests were allowed</span>{% endif %}{% else %}not configured{% endif %}</li>
+    <li><b>Evidence:</b> {{ evidence|length }} item(s)</li>
+  </ul>
+  <div class="table-responsive">
+    <table class="table app-table align-middle mb-0" id="coverageTable">
+      <thead><tr><th>Check</th><th>Category</th><th>Automation</th><th>OWASP</th><th>Result</th><th>Details</th></tr></thead>
+      <tbody>
+      {% for c in coverage %}
+        <tr>
+          <td class="fw-semibold">{{ c.name }}</td>
+          <td class="small">{{ c.category }}</td>
+          <td>{{ automation_badge(c.automation) }}</td>
+          <td class="small muted">{{ c.owasp_top10 or '—' }}</td>
+          <td><span class="status status-{{ c.status }}">{{ (c.status or '')|replace('_', ' ')|capitalize }}</span></td>
+          <td class="small">{{ c.summary }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted small mt-2 mb-0">{{ result.methodology or "Testing practices aligned with ISTQB principles and OWASP security guidance. WebCheck is not certified by ISTQB or OWASP." }}</p>
+</section>
+{% endmacro %}
+
+{% macro findings_panel(site, findings, can_review, review_labels) %}
+<section class="card-glass panel mb-4" id="findingsPanel">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div class="section-label mb-0">Findings and review</div>
+    <form method="post" action="{{ url_for('websites.scan_page', website_id=site.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-sm btn-outline-light" type="submit" title="Scan again with the same test profile"><i class="bi bi-arrow-repeat"></i> Retest</button>
+    </form>
+  </div>
+  {% set shown = findings|rejectattr('severity', 'equalto', 'info')|list %}
+  {% if not shown %}<p class="muted mb-0">No issues in the latest scan.</p>{% endif %}
+  {% for f in shown[:60] %}
+  <details class="finding">
+    <summary><span class="sev sev-{{ f.severity }}">{{ f.severity|capitalize }}</span> <span class="fw-semibold">{{ f.issue_type }}</span>
+      <span class="muted small">· {{ f.category }}</span>
+      {% if f.review %}<span class="chip review-{{ f.review.status }} ms-1">{{ f.review.label }}</span>{% endif %}
+      <div class="site-url">{{ f.url }}</div></summary>
+    <div class="finding-body small">
+      <p class="mb-1">{{ f.description }}</p>
+      {% if f.evidence %}<p class="mb-1"><b>Evidence:</b> <code>{{ f.evidence[:400] }}</code></p>{% endif %}
+      {% if f.impact %}<p class="mb-1"><b>Why it matters:</b> {{ f.impact }}</p>{% endif %}
+      <p class="mb-2"><b>Fix:</b> {{ f.solution }}</p>
+      {% if f.review and f.review.note %}<p class="mb-2 muted"><b>Review note:</b> {{ f.review.note }}</p>{% endif %}
+      {% if can_review %}
+      <form class="review-form d-flex flex-wrap gap-2 align-items-end" method="post" action="{{ url_for('websites.review_page', website_id=site.id, fingerprint=f.fingerprint) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div><label class="form-label small mb-0" for="st-{{ loop.index }}">Status</label>
+          <select class="form-select form-select-sm" id="st-{{ loop.index }}" name="status">
+            {% for k, v in review_labels.items() %}<option value="{{ k }}" {% if (f.review.status if f.review else 'open') == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+          </select></div>
+        <div class="flex-grow-1"><label class="form-label small mb-0" for="nt-{{ loop.index }}">Note</label>
+          <input class="form-control form-control-sm" id="nt-{{ loop.index }}" name="note" maxlength="1000" value="{{ f.review.note if f.review else '' }}" placeholder="Required for false positives and accepted risks"></div>
+        <button class="btn btn-sm btn-primary" type="submit">Save review</button>
+      </form>
+      {% endif %}
+    </div>
+  </details>
+  {% endfor %}
+  {% if shown|length > 60 %}<p class="muted small mt-2 mb-0">{{ shown|length - 60 }} more in the full report.</p>{% endif %}
+</section>
+{% endmacro %}
+
+{% macro evidence_panel(evidence) %}
+<section class="card-glass panel mb-4" id="evidencePanel">
+  <div class="section-label">Evidence</div>
+  {% if not evidence %}<p class="muted small mb-0">No evidence stored for the latest scan. Browser, API and asset checks store screenshots, page HTML, console and network logs here.</p>
+  {% else %}
+  <ul class="evidence-list small mb-0">
+    {% for e in evidence %}<li><i class="bi bi-{{ {'screenshot': 'image', 'html': 'file-code', 'console': 'terminal', 'network': 'diagram-3', 'json': 'braces'}.get(e.kind, 'file') }}"></i>
+      <a href="{{ e.download_url }}">{{ e.name }}</a> <span class="muted">· {{ e.kind }} · {{ (e.size_bytes / 1024)|round(1) }} KiB · sha256 {{ e.sha256[:12] }}…</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endmacro %}
+
+{% macro profile_panel(site, profile, credentials, can_profile, browser_mode) %}
+<section class="card-glass panel mb-4" id="testProfilePanel">
+  <div class="section-label">Test profile</div>
+  {% if can_profile %}
+  <form method="post" action="{{ url_for('websites.test_profile_page', website_id=site.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-check form-switch mb-1">
+      <input class="form-check-input" type="checkbox" role="switch" id="tpProbes" name="security_probes" {% if profile.get('security_probes', True) %}checked{% endif %}>
+      <label class="form-check-label" for="tpProbes">Safe security probes</label>
+    </div>
+    <div class="form-check form-switch mb-1">
+      <input class="form-check-input" type="checkbox" role="switch" id="tpBrowser" name="browser" {% if profile.browser %}checked{% endif %}>
+      <label class="form-check-label" for="tpBrowser">Isolated browser checks</label>
+    </div>
+    <p class="muted small mb-2">{% if browser_mode == 'local' %}This server runs browser checks for local test targets only.{% else %}Browser testing is turned off on this server; browser checks are reported as skipped.{% endif %}</p>
+    <label class="form-label" for="tpCred">Sign in with</label>
+    <select class="form-select mb-2" id="tpCred" name="credential_id">
+      <option value="">No credential</option>
+      {% for c in credentials %}<option value="{{ c.id }}" {% if profile.credential_id == c.id %}selected{% endif %}>{{ c.name }} ({{ c.kind|replace('_', ' ') }})</option>{% endfor %}
+    </select>
+    <label class="form-label" for="tpLogin">Sign-in page</label>
+    <input class="form-control mb-2" id="tpLogin" name="login_url" maxlength="2048" value="{{ profile.login_url or '' }}" placeholder="{{ site.url.rstrip('/') }}/login">
+    <label class="form-label" for="tpPaths">Paths this account must not reach</label>
+    <textarea class="form-control mb-2" id="tpPaths" name="restricted_paths" rows="2" placeholder="/admin">{{ (profile.restricted_paths or [])|join('\n') }}</textarea>
+    <label class="form-label" for="tpSpec">OpenAPI document (JSON)</label>
+    <input class="form-control mb-2" id="tpSpec" name="api_spec_url" maxlength="2048" value="{{ profile.api_spec_url or '' }}" placeholder="{{ site.url.rstrip('/') }}/openapi.json">
+    <div class="form-check mb-1">
+      <input class="form-check-input" type="checkbox" id="tpUnsafe" name="allow_unsafe_api" {% if profile.allow_unsafe_api %}checked{% endif %}>
+      <label class="form-check-label" for="tpUnsafe">Allow data-changing API tests (POST/PUT/PATCH/DELETE)</label>
+    </div>
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" id="tpConfirm" name="confirm_unsafe">
+      <label class="form-check-label small" for="tpConfirm">I confirm this is a disposable test environment where data may be changed</label>
+    </div>
+    <button class="btn btn-outline-light w-100" type="submit">Save test profile</button>
+  </form>
+  {% else %}
+  <ul class="small mb-0">
+    <li>Safe probes: {{ 'on' if profile.get('security_probes') else 'off' }}</li>
+    <li>Browser: {{ 'on' if profile.browser else 'off' }}</li>
+    <li>Credential: {{ 'configured' if profile.credential_id else 'none' }}</li>
+    <li>API document: {{ profile.api_spec_url or 'none' }}</li>
+  </ul>
+  <p class="muted small mt-2 mb-0">Project admins can change the test profile.</p>
+  {% endif %}
+</section>
+{% endmacro %}

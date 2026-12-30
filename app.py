@@ -13,7 +13,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-from flask import Flask, g, jsonify, render_template, request, send_file, session
+from flask import Flask, abort, g, jsonify, render_template, request, send_file, session
 
 from config import ConfigError, Settings, load_settings
 from log_safety import redact_path
@@ -504,7 +504,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         filename = f"webcheck-report-{host}-{stamp}.pdf"
 
         buf = io.BytesIO()
-        generate_pdf(result, buf)
+        generate_pdf(result, buf, **report_extras(scan))
         data = buf.getvalue()
 
         # Keep a copy in reports/ (written atomically so concurrent downloads never clash).
@@ -521,6 +521,35 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
         return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=True,
                          download_name=filename, max_age=0)
+
+    def report_extras(scan: dict) -> dict:
+        """Comparison, reviews and evidence for a stored website scan (Phase 9); empty without a database."""
+        out = {"org_name": settings.org_name, "scan_id": scan["id"]}
+        if store is None or not user_id():
+            return out
+        try:
+            out["evidence"] = app.extensions["webcheck_evidence"].list(scan["id"], user_id()) or []
+            if scan.get("website_id"):
+                from webcheck.reviews import ReviewService, annotate
+                sites = app.extensions["webcheck_websites"]
+                reviews = ReviewService(sites.db, sites, None).list(user_id(), scan["website_id"])
+                out["reviews"] = reviews
+                out["changes"] = annotate(app.extensions["webcheck_history"].changes(
+                    user_id(), scan["id"], website_id=scan["website_id"]), reviews)
+        except (LookupError, DatabaseError):
+            pass
+        return out
+
+    @app.get("/scans/<scan_id>/report")
+    def report_html(scan_id):
+        from reporting.context import report_context
+        scan = find_scan(scan_id, include_result=True)
+        if not scan or scan.get("result") is None:
+            abort(404)
+        ctx = report_context(scan["result"], **report_extras(scan))
+        resp = app.make_response(render_template("report.html", **ctx))
+        resp.headers["Content-Disposition"] = "inline"
+        return resp
 
     # ---- Errors -----------------------------------------------------------------------
     from webcheck.policy import Forbidden

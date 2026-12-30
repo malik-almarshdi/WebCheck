@@ -16,6 +16,7 @@ with a clear message instead of starting in an insecure state.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 
@@ -52,6 +53,7 @@ class Settings:
     vault_key_dir: str | None = None   # WEBCHECK_VAULT_KEY_DIR: credential vault key files (Phase 4)
     vault_current_key: str | None = None   # WEBCHECK_VAULT_CURRENT_KEY (default: the newest key id)
     browser_testing: str = "off"       # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production)
+    org_name: str | None = None        # WEBCHECK_ORG_NAME: "Prepared for …" on reports (branding is configurable)
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -240,5 +242,6 @@ def load_settings(environ=None) -> Settings:
         vault_key_dir=vault_key_dir,
         vault_current_key=(environ.get("WEBCHECK_VAULT_CURRENT_KEY") or "").strip() or None,
         browser_testing=browser_testing,
+        org_name=(re.sub(r"[\x00-\x1f\x7f]", "", environ.get("WEBCHECK_ORG_NAME") or "").strip()[:100] or None),
         warnings=tuple(warnings),
     )

@@ -59,6 +59,7 @@ PERMISSIONS: dict[str, str] = {
     # Phase 4
     "credential.view": "tester",
     "credential.manage": "admin",
+    "finding.review": "tester",
 }
 
 # actions only a platform administrator may take (no project role grants them)

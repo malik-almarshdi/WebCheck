@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "websites/_status.html" import scan_status %}
+{% from "websites/_testing.html" import coverage_panel, findings_panel, evidence_panel, profile_panel with context %}
 {% block title %}{{ site.name }} – WebCheck{% endblock %}
 {% block nav_links %}{% endblock %}
 {% block content %}
@@ -73,7 +74,7 @@
       {% set items = ch[key] %}
       {% if not items %}<p class="muted small mb-0">None.</p>{% else %}
       <ul class="change-list" id="changes-{{ key }}">
-        {% for i in items[:8] %}<li><span class="sev sev-{{ i.severity }}">{{ i.severity|capitalize }}</span> {{ i.issue_type }}<div class="site-url">{{ i.url }}</div>{% if key == 'recurring' and i.first_seen %}<div class="muted small">Since {{ i.first_seen[:10] }} · in {{ i.seen_in }} scans</div>{% endif %}</li>{% endfor %}
+        {% for i in items[:8] %}<li><span class="sev sev-{{ i.severity }}">{{ i.severity|capitalize }}</span> {{ i.issue_type }}{% if i.retest == 'verified' %} <span class="chip chip-resolved">Fix verified</span>{% elif i.retest == 'reopened' %} <span class="chip chip-new">Reopened</span>{% endif %}<div class="site-url">{{ i.url }}</div>{% if key == 'recurring' and i.first_seen %}<div class="muted small">Since {{ i.first_seen[:10] }} · in {{ i.seen_in }} scans</div>{% endif %}</li>{% endfor %}
       </ul>
       {% if items|length > 8 %}<p class="muted small mb-0">and {{ items|length - 8 }} more</p>{% endif %}
       {% endif %}
@@ -83,6 +84,8 @@
   {% endif %}
 </section>
 {% endif %}
+
+{% if result %}{{ coverage_panel(result, coverage, latest, evidence) }}{{ findings_panel(site, findings, can_review, review_labels) }}{{ evidence_panel(evidence) }}{% endif %}
 
 {% if health.recommendations %}
 <section class="card-glass panel mb-4" id="recommendationsPanel">
@@ -146,6 +149,7 @@
     </section>
   </div>
   <div class="col-lg-4">
+    {{ profile_panel(site, profile, credentials, can_profile, browser_mode) }}
     <section class="card-glass panel mb-4" id="monitoringPanel">
       <div class="section-label">Monitoring</div>
       <form method="post" action="{{ url_for('websites.monitoring_page', website_id=site.id) }}">

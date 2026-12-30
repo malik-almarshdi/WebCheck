@@ -83,6 +83,44 @@ def test_demo_workflow_end_to_end(app, db, demo):
         assert s.scalar(text("SELECT count(*) FROM audit_events WHERE action = 'website.test_profile'")) == 1
         assert s.scalar(text("SELECT last_used_at IS NOT NULL FROM credentials WHERE id = :i"), {"i": cid})
 
+    # the dashboard and both reports show it
+    page = tess.get(f"/websites/{wid}").get_data(as_text=True)
+    for text_ in ("Latest scan: test coverage", "Findings and review", "Retest", "API requests and responses",
+                  "ISTQB principles and OWASP security guidance", "Partial"):
+        assert text_ in page, text_
+    assert "Save test profile" not in page                       # testers see the profile read-only
+    report = tess.get(f"/scans/{scan['id']}/report")
+    assert report.status_code == 200
+    html = report.get_data(as_text=True)
+    for text_ in ("Executive summary", "Test coverage", "Protected operation answers without credentials",
+                  "Limitations", "not certified"):
+        assert text_ in html, text_
+    pdf = tess.get(f"/api/scan/{scan['id']}/report.pdf")
+    assert pdf.status_code == 200 and pdf.data.startswith(b"%PDF")
+
+    # review → fix → retest
+    from webcheck.store import fingerprint
+    auth_f = next(f for f in res["findings"] if f["check_id"] == "api_auth")
+    fp = fingerprint(auth_f)
+    other = next(f for f in res["findings"] if f["check_id"] == "sqli_indicators")
+    assert tess.put(f"/api/websites/{wid}/reviews/{fp}", json={"status": "fixed"}).status_code == 200
+    r = tess.put(f"/api/websites/{wid}/reviews/{fingerprint(other)}", json={"status": "false_positive"})
+    assert r.status_code == 400 and "need a reason" in r.get_json()["error"]
+    assert tess.put(f"/api/websites/{wid}/reviews/{fingerprint(other)}",
+                    json={"status": "fixed"}).status_code == 200            # marked fixed but not fixed
+    mod.FIXES["private_orders"] = True
+    try:
+        r = tess.post(f"/api/websites/{wid}/scan")
+        second = wait_done(tess, r.get_json()["scan"]["id"], timeout=180)
+    finally:
+        mod.FIXES["private_orders"] = False
+    ch = tess.get(f"/api/websites/{wid}/scans/{second['id']}/changes").get_json()["changes"]
+    assert any(i["fingerprint"] == fp for i in ch["resolved"])
+    page = tess.get(f"/websites/{wid}").get_data(as_text=True)
+    assert "Fix verified" in page and "Reopened" in page
+    html = tess.get(f"/scans/{second['id']}/report").get_data(as_text=True)
+    assert "1 fix(es) verified" in html and "1 reopened" in html
+
 
 def test_profile_rejects_other_projects_credentials_and_unconfirmed_unsafe_tests(app, db, demo):
     url, _ = demo

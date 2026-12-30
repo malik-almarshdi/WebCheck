@@ -31,6 +31,7 @@ from flask import Flask, jsonify, make_response, redirect, request
 DEMO_USER = "demo@example.test"
 DEMO_PASSWORD = os.environ.get("WEBCHECK_DEMO_PASSWORD") or "demo-" + secrets.token_hex(6)
 SESSIONS: dict[str, str] = {}
+FIXES = {"private_orders": False}      # flip to True to "deploy the fix" and see a retest verify it
 ITEMS = [{"id": 1, "name": "Sample widget", "price": 9.5}, {"id": 2, "name": "Sample gadget", "price": 12.0}]
 
 db = sqlite3.connect(":memory:", check_same_thread=False)
@@ -195,7 +196,7 @@ def api_item(raw):
     try:
         i = int(raw)
     except ValueError:
-        raise RuntimeError("unparsed id")         # planted: malformed input → 500
+        raise RuntimeError("unparsed id") from None       # planted: malformed input → 500
     for it in ITEMS:
         if it["id"] == i:
             return jsonify({**it, "price": str(it["price"])})   # planted: price is a string (schema mismatch)
@@ -204,6 +205,8 @@ def api_item(raw):
 
 @app.get("/api/private/orders")
 def api_orders():                                  # planted: declares bearer security, does not enforce it
+    if FIXES["private_orders"] and not request.headers.get("Authorization", "").startswith("Bearer "):
+        return jsonify({"error": "unauthorised"}), 401
     return jsonify([{"order": 1, "total": 21.5}])
 
 

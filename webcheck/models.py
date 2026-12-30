@@ -508,6 +508,28 @@ class ProjectMembershipEvent(Base):
     )
 
 
+REVIEW_STATUSES = ("open", "confirmed", "false_positive", "accepted_risk", "fixed")
+
+
+class FindingReview(Base):
+    """Phase 9: a person's decision about one finding (by fingerprint) on one website."""
+    __tablename__ = "finding_reviews"
+
+    website_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("websites.id", ondelete="CASCADE"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(Text, server_default="")
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(_in("status", REVIEW_STATUSES), name="ck_finding_reviews_status"),
+        CheckConstraint("length(note) <= 1000", name="ck_finding_reviews_note"),
+        CheckConstraint("fingerprint ~ '^[0-9a-f]{16,64}$'", name="ck_finding_reviews_fingerprint"),
+    )
+
+
 # Configure every mapper now, at import, before any thread starts. SQLAlchemy configures mappers lazily,
 # on first use, under a module-wide lock: if a background thread (maintenance, embedded workers) was
 # configuring them when the process forked (gunicorn --preload), the child inherited that lock held and

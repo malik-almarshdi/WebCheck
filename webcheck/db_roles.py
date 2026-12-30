@@ -73,6 +73,7 @@ WORKER_TABLE_GRANTS = {
     "environments": "SELECT",                     # Phase 2
     "evidence": "SELECT, INSERT, DELETE",         # produced by scans; retention deletes it
     "credentials": "SELECT",                      # Phase 4: opened at run time (+ last_used_at below)
+    "finding_reviews": "SELECT",                  # Phase 9: read for retest notes; never written by workers
 }
 WORKER_COLUMN_GRANTS = {"users": ("id", "is_active")}       # alert recipients only: no e-mail, no hash
 # Review F3-01: a table-level UPDATE let a compromised worker move any website into another project or
