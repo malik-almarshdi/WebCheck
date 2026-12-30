@@ -31,7 +31,8 @@ from flask import Flask, jsonify, make_response, redirect, request
 DEMO_USER = "demo@example.test"
 DEMO_PASSWORD = os.environ.get("WEBCHECK_DEMO_PASSWORD") or "demo-" + secrets.token_hex(6)
 SESSIONS: dict[str, str] = {}
-FIXES = {"private_orders": False}      # flip to True to "deploy the fix" and see a retest verify it
+# "Deploy a fix" to see a retest verify it: WEBCHECK_DEMO_FIXES=private_orders (or set it here)
+FIXES = {"private_orders": "private_orders" in (os.environ.get("WEBCHECK_DEMO_FIXES") or "").split(",")}
 ITEMS = [{"id": 1, "name": "Sample widget", "price": 9.5}, {"id": 2, "name": "Sample gadget", "price": 12.0}]
 
 db = sqlite3.connect(":memory:", check_same_thread=False)

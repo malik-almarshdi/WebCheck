@@ -330,9 +330,9 @@ python demo/walkthrough.py --webcheck http://127.0.0.1:5000 --demo http://127.0.
 ```
 
 Then sign in with the account in `demo-output/account.txt`, open the website page, review findings,
-and retest. To see a fix verified, "deploy" one in the demo shop (`FIXES["private_orders"] = True` in
-`demo/demo_app.py`, restart it), mark the "Protected operation answers without credentials" finding as
-fixed, and press Retest.
+and retest. To see a fix verified, mark the "Protected operation answers without credentials" finding as
+fixed, "deploy" the fix by restarting the demo shop with `WEBCHECK_DEMO_FIXES=private_orders`, and press
+Retest: that finding shows "Fix verified"; a finding marked fixed but still present shows "Reopened".
 
 The demo shop's planted flaws: a broken link and images, a console error and a failing script, missing
 headers and a version banner, a session cookie without HttpOnly, reflected input, a SQLite syntax error
