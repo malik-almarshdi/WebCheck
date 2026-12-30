@@ -8,7 +8,7 @@ from __future__ import annotations
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from webcheck.auth import current_user, login_required
-from webcheck.environments import EnvironmentError_
+from webcheck.environments import MISSING, EnvironmentError_
 from webcheck.evidence import evidence_public
 from webcheck.users import UserAdminError
 
@@ -86,13 +86,13 @@ def api_delete_environment(project_id, environment_id):
 @bp.put("/api/projects/<project_id>/websites/<website_id>/environment")
 @login_required
 def api_assign_environment(project_id, website_id):
-    data = _json()
-    if data is None or "environment_id" not in data:
-        return _err("Send a JSON body with 'environment_id' (or null for none).", 400)
-    try:
-        out = _env().assign(current_user().id, project_id, website_id, data.get("environment_id"))
+    data = _json() or {}
+    try:                                             # authorisation first: validation happens in the service
+        out = _env().assign(current_user().id, project_id, website_id, data.get("environment_id", MISSING))
     except LookupError:
         return _err("Website or environment not found.", 404)
+    except EnvironmentError_ as exc:
+        return _err(str(exc), 400)
     return jsonify({"ok": True, **out})
 
 

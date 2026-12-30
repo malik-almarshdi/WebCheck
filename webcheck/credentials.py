@@ -85,8 +85,8 @@ class CredentialService:
             return [credential_public(c) for c in rows]
 
     def create(self, user_id, project_id, name, kind, fields) -> dict:
+        project = self._project(user_id, project_id, "credential.manage")   # 404/403 before anything else
         keys = self._keys()
-        project = self._project(user_id, project_id, "credential.manage")
         name = _clean_name(name)
         try:
             payload = vault.validate_payload(kind, fields)
@@ -123,8 +123,8 @@ class CredentialService:
 
     def rotate(self, user_id, project_id, cred_id, fields) -> dict:
         """Replace the secret (a new version, sealed under the current key)."""
-        keys = self._keys()
         project = self._project(user_id, project_id, "credential.manage")
+        keys = self._keys()
         with self.db.session() as s:
             self.projects._require_locked(s, project.id, user_id, "credential.manage")
             c = self._locked(s, project.id, cred_id)

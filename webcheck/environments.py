@@ -22,6 +22,7 @@ from webcheck.policy import require
 
 log = logging.getLogger("webcheck.environments")
 MAX_ENVIRONMENTS_PER_PROJECT = 20
+MISSING = object()                       # "environment_id" absent from the request (checked after authorisation)
 
 
 class EnvironmentError_(ValueError):
@@ -143,6 +144,8 @@ class EnvironmentService:
     def assign(self, user_id, project_id, website_id, environment_id) -> dict:
         """Put a website in one of its project's environments (None: no environment)."""
         project = self._found(user_id, project_id, "website.update")
+        if environment_id is MISSING:
+            raise EnvironmentError_("Send a JSON body with 'environment_id' (or null for none).")
         wid = _uuid(website_id)
         eid = None if environment_id in (None, "") else _uuid(environment_id)
         if wid is None or (environment_id not in (None, "") and eid is None):

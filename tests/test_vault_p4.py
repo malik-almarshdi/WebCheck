@@ -159,7 +159,7 @@ def test_credentials_are_write_only_with_server_side_roles(app, db, site):
 
 
 def test_without_a_configured_vault_the_api_says_so(db, tmp_path, site):
-    a = make_app(db, tmp_path)
+    a = make_app(db, tmp_path, WEBCHECK_VAULT_KEY_DIR="")
     try:
         pid, _, c = team(a, db, site)
         r = c["ana@example.com"].post(f"/api/projects/{pid}/credentials", json=_form())

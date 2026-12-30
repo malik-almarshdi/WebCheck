@@ -192,8 +192,16 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     tid = ana.post(f"/api/projects/{project['id']}/targets", json={
         "hostname": "staging.secret-path.example", "networks": ["10.20.30.0/26"], "ports": [443],
         "reason": "Ana private site staging tests", "days": 7}).get_json()["target"]["id"]
+    env_id = ana.post(f"/api/projects/{project['id']}/environments", json={"name": "Ana private site env"}) \
+        .get_json()["environment"]["id"]
+    cred_id = ana.post(f"/api/projects/{project['id']}/credentials", json={
+        "name": "Ana private site login", "kind": "bearer_token", "fields": {"token": "secret-path-token"}}) \
+        .get_json()["credential"]["id"]
+    from webcheck.evidence import EvidenceWriter
+    ev_id = EvidenceWriter(db).add(sid, "text", "secret-path.txt", "Ana private site evidence")
     values = {"website_id": wid, "scan_id": sid, "nid": str(nid), "project_id": project["id"],
-              "member_id": ana_id, "target_id": tid,
+              "member_id": ana_id, "target_id": tid, "environment_id": env_id, "credential_id": cred_id,
+              "evidence_id": str(ev_id), "user_id": ana_id,
               "session_id": ana.get("/api/account/sessions").get_json()["sessions"][0]["id"]}
     checked = 0
     for rule in app.url_map.iter_rules():

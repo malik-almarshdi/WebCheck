@@ -43,8 +43,10 @@ def world(db, tmp_path, site, monkeypatch):
     wid = owner.post("/api/websites", json={"url": site + "/", "project_id": pid}).get_json()["website"]["id"]
     with db.session() as s:
         ids = {e: str(i) for e, i in s.execute(text("select email, id from users"))}
+    eid = owner.post(f"/api/projects/{pid}/environments", json={"name": "Staging"}).get_json()["environment"]["id"]
+    cid = owner.post(f"/api/projects/{pid}/credentials", json=CRED).get_json()["credential"]["id"]
     yield {"app": app, "db": db, "site": site, "script": script, "owner": owner, "viewer": viewer, "sec": sec,
-           "pid": pid, "wid": wid, "ids": ids}
+           "pid": pid, "wid": wid, "ids": ids, "eid": eid, "cid": cid}
     app.extensions["webcheck_jobs"].shutdown(timeout=30)
     app.extensions["webcheck_db"].dispose()
 
@@ -63,6 +65,8 @@ def _wait_idle(app):
 
 TARGET = {"hostname": "staging.team.example", "networks": ["10.1.2.0/26"], "ports": [443],
           "reason": "Staging regression tests", "days": 7}
+CRED = {"name": "Team login", "kind": "form_login", "fields": {"username": "qa@team.example", "password": "pw-123456"}}
+NEW_SECRET = {"fields": {"username": "qa@team.example", "password": "pw-654321"}}
 
 
 def test_every_state_changing_route_is_audited(world):
@@ -127,6 +131,24 @@ def test_every_state_changing_route_is_audited(world):
         "auth.logout": lambda: (lambda c: (c.post("/login", data={"csrf_token": token(c), "email": "ana@example.com",
                                                                   "password": PASSWORD}),
                                            c.post("/logout", data={"csrf_token": token(c, "/")}))[1])(app.test_client()),
+        # Phase 2 and 4
+        "platform.api_create_environment": lambda: o.post(f"/api/projects/{pid}/environments", json={"name": "Prod"}),
+        "platform.api_update_environment": lambda: o.patch(f"/api/projects/{pid}/environments/{w['eid']}",
+                                                           json={"kind": "staging"}),
+        "platform.api_assign_environment": lambda: o.put(f"/api/projects/{pid}/websites/{wid}/environment",
+                                                         json={"environment_id": w["eid"]}),
+        "platform.api_delete_environment": lambda: o.delete(f"/api/projects/{pid}/environments/{_env(o, pid)}"),
+        "platform.api_set_retention": lambda: o.put(f"/api/projects/{pid}/retention", json={"retention_days": 90}),
+        "platform.api_create_credential": lambda: o.post(f"/api/projects/{pid}/credentials",
+                                                         json={**CRED, "name": "Second login"}),
+        "platform.api_rotate_credential": lambda: o.put(f"/api/projects/{pid}/credentials/{w['cid']}/secret",
+                                                        json=NEW_SECRET),
+        "platform.api_rename_credential": lambda: o.patch(f"/api/projects/{pid}/credentials/{w['cid']}",
+                                                          json={"name": "Team login 2"}),
+        "platform.api_delete_credential": lambda: o.delete(f"/api/projects/{pid}/credentials/{_cred(o, pid)}"),
+        "platform.api_admin_deactivate": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/deactivate"),
+        "platform.api_admin_activate": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/activate"),
+        "platform.api_admin_unlock": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/unlock-signin"),
     }
     all_endpoints = {e for _, _, e in state_changing(app)}
     missing = all_endpoints - set(calls) - set(AUDIT_EXEMPT)
@@ -138,6 +160,18 @@ def test_every_state_changing_route_is_audited(world):
         jobs.run_scan = real_run
         assert r.status_code < 400, f"{endpoint}: {r.status_code} {r.get_data(as_text=True)[:200]}"
         assert _count(db) > before, f"{endpoint} succeeded without writing an audit event"
+
+
+def _env(o, pid):
+    import uuid
+    return o.post(f"/api/projects/{pid}/environments",
+                  json={"name": f"Temp {uuid.uuid4().hex[:8]}"}).get_json()["environment"]["id"]
+
+
+def _cred(o, pid):
+    import uuid
+    return o.post(f"/api/projects/{pid}/credentials",
+                  json={**CRED, "name": f"Temp {uuid.uuid4().hex[:8]}"}).get_json()["credential"]["id"]
 
 
 def _revoke_own_session(app):
@@ -157,7 +191,8 @@ def test_every_project_scoped_change_refuses_a_viewer(world):
     w = world
     app, v, pid, wid = w["app"], w["viewer"], w["pid"], w["wid"]
     tid = w["owner"].post(f"/api/projects/{pid}/targets", json=TARGET).get_json()["target"]["id"]
-    values = {"project_id": pid, "website_id": wid, "target_id": tid, "member_id": w["ids"]["ana@example.com"]}
+    values = {"project_id": pid, "website_id": wid, "target_id": tid, "member_id": w["ids"]["ana@example.com"],
+              "environment_id": w["eid"], "credential_id": w["cid"]}
     checked = 0
     for method, rule, _endpoint in sorted(state_changing(app)):
         args = [a for a in values if f"<{a}>" in rule]
@@ -168,7 +203,8 @@ def test_every_project_scoped_change_refuses_a_viewer(world):
             path = path.replace(f"<{a}>", values[a])
         if path.startswith("/api/"):
             r = getattr(v, method.lower())(path, json={"name": "x", "role": "owner", **TARGET,
-                                                       "monitoring": {"enabled": True}})
+                                                       "monitoring": {"enabled": True}, "retention_days": 30,
+                                                       "environment_id": w["eid"], "kind": "staging", **NEW_SECRET})
         else:
             r = getattr(v, method.lower())(path, data={"csrf_token": token(v, "/websites"), "name": "x",
                                                        "enabled": "1"})
@@ -201,8 +237,11 @@ def test_every_route_including_pages_refuses_a_non_member(world, db):
     tid = o.post(f"/api/projects/{pid}/targets", json=TARGET).get_json()["target"]["id"]
     nid = w["viewer"].get("/api/notifications").get_json()["notifications"][0]["id"]
     sess = o.get("/api/account/sessions").get_json()["sessions"][0]["id"]
+    from webcheck.evidence import EvidenceWriter
+    ev = EvidenceWriter(db).add(sid, "text", "team.txt", "Secret Team Site evidence")
     values = {"project_id": pid, "website_id": wid, "scan_id": sid, "target_id": tid, "nid": str(nid),
-              "member_id": w["ids"]["ana@example.com"], "session_id": sess}
+              "member_id": w["ids"]["ana@example.com"], "session_id": sess, "environment_id": w["eid"],
+              "credential_id": w["cid"], "evidence_id": str(ev), "user_id": w["ids"]["viewer@example.com"]}
     eve = app.test_client()
     register(eve, email="eve@example.com")
     markers = ("Secret Team Site", "staging.team.example", sid, wid, tid, "Team 2", "viewer@example.com")
@@ -242,6 +281,12 @@ SCOPED_ACTIONS = {
     "projects.api_remove_member": "project.members.manage",
     "projects.api_request_target": "target.request", "projects.api_revoke_target": "target.request",
     "cancel_scan": "scan.cancel",
+    # Phase 2 and 4
+    "platform.api_create_environment": "environment.manage", "platform.api_update_environment": "environment.manage",
+    "platform.api_delete_environment": "environment.manage", "platform.api_assign_environment": "website.update",
+    "platform.api_set_retention": "project.retention",
+    "platform.api_create_credential": "credential.manage", "platform.api_rotate_credential": "credential.manage",
+    "platform.api_rename_credential": "credential.manage", "platform.api_delete_credential": "credential.manage",
 }
 PLATFORM_ONLY = {"projects.api_approve_target", "projects.api_reject_target"}
 
@@ -318,6 +363,20 @@ def test_role_boundaries_for_every_project_scoped_change(db, tmp_path, site, mon
             "projects.api_remove_member": lambda: me.delete(f"/api/projects/{pid}/members/{extra}"),
             "websites.api_delete": lambda: me.delete(f"/api/websites/{site_id('/d1')}"),
             "websites.delete_page": lambda: form(f"/websites/{site_id('/d2')}/delete"),
+            "platform.api_create_environment": lambda: me.post(f"/api/projects/{pid}/environments", json={"name": "E1"}),
+            "platform.api_update_environment": lambda: me.patch(f"/api/projects/{pid}/environments/{_env(owner, pid)}",
+                                                                json={"kind": "test"}),
+            "platform.api_delete_environment": lambda: me.delete(f"/api/projects/{pid}/environments/{_env(owner, pid)}"),
+            "platform.api_assign_environment": lambda: me.put(f"/api/projects/{pid}/websites/{wid}/environment",
+                                                              json={"environment_id": None}),
+            "platform.api_set_retention": lambda: me.put(f"/api/projects/{pid}/retention", json={"retention_days": 60}),
+            "platform.api_create_credential": lambda: me.post(f"/api/projects/{pid}/credentials",
+                                                              json={**CRED, "name": f"C-{role}"}),
+            "platform.api_rotate_credential": lambda: me.put(f"/api/projects/{pid}/credentials/{_cred(owner, pid)}/secret",
+                                                             json=NEW_SECRET),
+            "platform.api_rename_credential": lambda: me.patch(f"/api/projects/{pid}/credentials/{_cred(owner, pid)}",
+                                                               json={"name": f"R-{role}"}),
+            "platform.api_delete_credential": lambda: me.delete(f"/api/projects/{pid}/credentials/{_cred(owner, pid)}"),
         }
         assert set(calls) == set(SCOPED_ACTIONS)
         for endpoint, call in calls.items():

@@ -18,6 +18,12 @@ SECRET = "s" * 48
 
 def make_app(db, tmp_path, **env):
     from app import create_app
+    if "WEBCHECK_VAULT_KEY_DIR" not in env:              # a development vault key (Phase 4), unless opted out
+        keys = tmp_path / "vault-keys"
+        if not keys.exists():
+            from webcheck.vault import generate_key
+            generate_key(str(keys), key_id="dev-test", dev=True)
+        env["WEBCHECK_VAULT_KEY_DIR"] = str(keys)
     a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
                                   "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_DATABASE_URL": db.url, **env}),
                    start_background=False)
