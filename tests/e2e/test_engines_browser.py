@@ -283,3 +283,45 @@ def _state(pid):
             return f.read().rsplit(")", 1)[1].split()[0]
     except OSError:
         return "Z"
+
+
+def test_sign_in_name_is_blacked_out_not_withheld(demo, monkeypatch):
+    """Self-test round 3: signed-in pages show the account name, so every screenshot was withheld. Now the name
+    is masked (black box) and the screenshot kept; a visible password still withholds it."""
+    import io
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from PIL import Image
+    page = (b"<html><body style='margin:0'><div id=u style='position:absolute;left:0;top:0;width:400px;"
+            b"height:60px;font-size:40px;background:#fff;color:#000'>qa@example.test</div>"
+            b"<div style='position:absolute;left:0;top:200px;width:400px;height:60px;background:#fff'>other</div>"
+            b"</body></html>")
+    leak = b"<html><body>password is Pw-visible-123</body></html>"
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(h):
+            body = leak if h.path == "/leak" else page
+            h.send_response(200)
+            h.send_header("Content-Type", "text/html")
+            h.send_header("Content-Length", str(len(body)))
+            h.end_headers()
+            h.wfile.write(body)
+
+        def log_message(h, *a):
+            pass
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        origin = f"http://127.0.0.1:{s.server_port}"
+        policy = EgressPolicy(scope=("127.0.0.1",), dev_loopback={"127.0.0.1": {s.server_port}}, production=False)
+        rr = BrowserRunner().run({"pages": [origin + "/", origin + "/leak"], "target_origin": origin},
+                                 policy, secret_input={"kind": "header", "name": "X-Key", "value": "Pw-visible-123",
+                                                       "username": "qa@example.test"})
+        assert rr.ok, rr.stderr
+        first, second = rr.data["pages"]
+        assert "screenshot" in first and second.get("screenshot_withheld")
+        img = Image.open(io.BytesIO(rr.files[first["screenshot"]])).convert("RGB")
+        assert img.getpixel((20, 30)) == (0, 0, 0)                      # the name is under a black box
+        assert img.getpixel((20, 230)) == (255, 255, 255)               # the rest of the page is not
+    finally:
+        s.shutdown()

@@ -215,6 +215,7 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
         sys.stdin.close()
         secrets += [v for k, v in cred.items() if k not in ("kind",) and isinstance(v, str) and len(v) >= 4
                     and k in SECRET_FIELDS]
+        IDENTIFIERS[:] = [v for k, v in cred.items() if k == "username" and isinstance(v, str) and len(v) >= 4]
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -346,19 +347,29 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
     return rec
 
 
+IDENTIFIERS: list[str] = []      # the sign-in name: blacked out where it shows, unlike a secret it does not withhold
+
+
 def _screenshot(page, i: int, job: dict, out_dir: str, secrets: list[str]) -> dict:
-    """Mask sensitive fields; withhold the screenshot if a registered secret is visible as text."""
+    """Mask sensitive fields; withhold the screenshot if a secret (password, token, value) is visible as text.
+
+    The sign-in name is shown on most signed-in pages ("Signed in as …"): withholding every such screenshot left
+    signed-in scans without visual evidence (self-test round 3), so it is blacked out instead."""
+    strong = [s for s in secrets if s not in IDENTIFIERS]
     if secrets:
         visible = page.evaluate("""() => document.body ? document.body.innerText : ''""") or ""
         values = page.evaluate("""() => Array.from(document.querySelectorAll('input:not([type=password]),textarea'))
                                    .map(e => e.value)""") or []
-        if any(s in visible or any(s in v for v in values) for s in secrets):
+        if any(s in visible or any(s in v for v in values) for s in strong):
             return {"screenshot_withheld": "a registered secret was visible on the page"}
+        for ident in IDENTIFIERS:                       # fields holding the name are masked too
+            page.evaluate("""(n) => document.querySelectorAll('input,textarea').forEach(e => {
+                               if ((e.value || '').includes(n)) e.setAttribute('data-webcheck-mask', '1'); })""", ident)
     selectors = ["input[type=password]", "[autocomplete*=password]", "[autocomplete*=cc-]", "[data-webcheck-mask]",
                  *job.get("mask_selectors", [])]
+    masks = [page.locator(sel) for sel in selectors] + [page.get_by_text(n, exact=False) for n in IDENTIFIERS]
     name = f"shot-{i}.png"
-    page.screenshot(path=os.path.join(out_dir, name), full_page=False,
-                    mask=[page.locator(sel) for sel in selectors], mask_color="#000000")
+    page.screenshot(path=os.path.join(out_dir, name), full_page=False, mask=masks, mask_color="#000000")
     return {"screenshot": name}
 
 
