@@ -138,8 +138,9 @@ even for the right password.
   estimate, which is fine for a rate) is checked first, and a request it refuses reserves nothing.
   Unknown and real addresses take the same path, the same reservation, one password-hash check and the
   same SQL statements each (an unknown address's failure also runs the per-account `UPDATE`, against an
-  id that cannot exist; tested by counting statements, closes review I5-09), so the answers are identical
-  and the work the same. Audit events and `users.failed_logins` are recorded as before.
+  id that cannot exist; tested by recording the statements, closes review I5-09), so the answers are
+  identical. The remaining cost difference (a real row write, about 0.1 ms, review P1A-03) is far below
+  the password hash's own variation (about 20 ms). Audit events and `users.failed_logins` are recorded as before.
 - **One clock.** Failures are stamped and expired with the database's clock (`clock_timestamp()`), so
   a web process whose clock is skewed cannot shorten or stretch anyone's lock (review I5-02).
 - **Bounded wait.** A reservation waits at most 2 s (`LOCK_WAIT`, `SET LOCAL lock_timeout`) for another
@@ -165,6 +166,10 @@ Independent review of the fix (findings I5-01 to I5-10; verdict "ready", nothing
 | I5-09 | Info | A real account's failure also updated `users.failed_logins`, one extra statement the unknown-address path did not run | **Fixed (Phase 1):** both paths run the same statements; tested by recording every SQL statement of each path |
 | I5-10 | Info (pre-existing defect) | `test_forked_worker_processes…` hung under load. Cause: SQLAlchemy configures mappers lazily under a module-wide lock; a fork while the maintenance thread held it left the child (a pre-forked server worker, as with `gunicorn --preload`) blocked forever on its first query | **Fixed:** `webcheck/models.py` configures every mapper at import, before any thread starts; deterministic test (a thread holds the lock across a fork) hangs 3/3 without the fix |
 | I5-13 | Info (pre-existing, outside this change) | In the worker's run loop (`webcheck/worker.py`), the scan leaves the in-memory running set only after `job_finished` succeeds; if saving raises (for example a database error), the loop logs it but the scan stays listed until shutdown, when `_release_unfinished` acts on it | **Open, recorded** for a follow-up: move the removal into `try/finally` (not changed here, to keep this PR to issue #5) |
+| P1A-01 | Low | (Phase 1 review) An operator unlock deleted pending entries; an attempt in flight could then take a new attempt's entry and free a slot (one extra check) | **Fixed:** an unlock clears recorded failures only; tested (exactly 10 checks around an unlock) |
+| P1A-02 | Low | (Phase 1 review) The unlock's audit event was written in a separate transaction whose failure was ignored | **Fixed:** written in the reset's transaction; a failing audit write changes nothing; tested |
+| P1A-03 | Info | Same statements, slightly different cost (a real row write) | **Documented:** about 0.1 ms against the hash's 20 ms variation |
+| P1A-04 | Info | The unlock message could blame the wrong cause | **Fixed:** reports cleared failures and attempts still in progress separately |
 | I5-12 | Info (test) | `test_a_running_scan_is_cancelled_through_another_process_within_seconds` checked the worker's running set at the instant the scan's status became cancelled; the worker saves the status first and frees its slot just after (by design), so the check raced (once, Python 3.11) | **Fixed:** waits up to 5 s for the slot to clear; 5/5 |
 | I5-11 | Info (test) | The restore drill's cleanup allowed other roles' sessions 10 s to end; under heavy load one took longer and the drill failed after passing | **Fixed:** 60 s, and the failure names the sessions left |
 

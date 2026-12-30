@@ -189,9 +189,11 @@ WEBCHECK_DATABASE_URL=... WEBCHECK_SECRET_KEY=... python -m webcheck unlock-sign
 
 Use the app role's URL and the web app's `WEBCHECK_SECRET_KEY`: the stored keys are HMACs of the
 address with it, so with another key nothing matches (the command warns when it finds nothing). It
-clears recorded failures and attempts in flight, prints the count before and after, exits 1 if a
-sign-in held the address for more than 2 s (run it again), and writes an `auth.unlock` audit event
-(before/after counts, whether an account exists; no address). Record who asked for the unlock in your
+clears the recorded failures; sign-ins still in progress keep counting until they finish (seconds), so
+a later outcome can never free another attempt's slot (review P1A-01). It prints what it cleared, exits
+1 without changing anything if a sign-in held the address for more than 2 s (run it again), and writes
+an `auth.unlock` audit event in the same transaction (before/after counts, whether an account exists;
+no address), so an unlock that cannot be audited does not happen (review P1A-02). Record who asked for the unlock in your
 ticketing system.
 
 Rows from the earlier approximate counter (bucket prefix `login-fail:`, releases up to P0) are not

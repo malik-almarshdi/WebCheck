@@ -216,22 +216,29 @@ def _unlock_signin(url: str, args: list[str]) -> int:
     db = Database(url, pool_size=1)
     try:
         lock = FailureLock(db, secret, "login-lock", auth.MAX_FAILED, auth.LOCK_MINUTES * 60)
-        before = lock.count(email)
-        lock.reset(email)
-        after = lock.count(email)
         with db.session() as s:
             uid = s.scalar(select(User.id).where(func.lower(User.email) == email.lower()))
-        AuditLog(db).record_now(action="auth.unlock", target_type="user" if uid else None,
-                                target_id=str(uid) if uid else None, client="cli",
-                                details={"before": before, "after": after, "account_exists": uid is not None})
+        audit = AuditLog(db)
+
+        def record(s, before, after):                  # same transaction as the reset (review P1A-02)
+            audit.record(s, action="auth.unlock", target_type="user" if uid else None,
+                         target_id=str(uid) if uid else None, client="cli",
+                         details={"before": before, "after": after, "account_exists": uid is not None})
+        result = lock.reset(email, record=record)
     finally:
         db.dispose()
-    print(f"{email}: {before} failed or in-flight sign-in(s) in the window before, {after} now"
-          + ("." if after == 0 else " (a sign-in held the lock for more than 2 s; run it again)."))
+    if result is None:
+        print("Another sign-in held this address for more than 2 s; nothing was changed. Run it again.",
+              file=sys.stderr)
+        return 1
+    before, after, _ = result
+    print(f"{email}: {before - after} recorded failed sign-in(s) cleared"
+          + (f"; {after} sign-in(s) still in progress count until they finish (seconds) or the window "
+             f"passes." if after else "."))
     if before == 0:
         print("Nothing was recorded for this address under this secret key. If the user is still refused, "
               "check that WEBCHECK_SECRET_KEY is the web app's.", file=sys.stderr)
-    return 0 if after == 0 else 1
+    return 0
 
 
 if __name__ == "__main__":

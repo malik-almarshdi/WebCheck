@@ -250,11 +250,24 @@ class FailureLock:
     def locked(self, key: str, now: float | None = None) -> bool:
         return self.count(key, now) >= self.limit
 
-    def reset(self, key: str) -> None:
-        """Operator unlock: forget everything for the key, recorded and pending."""
+    def reset(self, key: str, record=None, now: float | None = None) -> tuple[int, int, int] | None:
+        """Operator unlock: forget the recorded failures; attempts still in flight are left alone.
+
+        Pending entries belong to password checks that are still running and resolve within seconds
+        (a failure is then recorded, a success clears it); a crashed attempt's entry expires with the
+        window. Deleting them would let such an attempt's later outcome consume a *new* attempt's entry
+        and free a slot (review P1A-01). ``record(session, before, after)`` runs in the same transaction
+        (the audit event: if it fails, nothing is cleared; review P1A-02). Returns ``(before, after,
+        pending)`` or None if another step held the key longer than ``LOCK_WAIT``."""
         def step(s, k):
-            s.execute(text("DELETE FROM rate_limits WHERE bucket IN (:b, :p)"), k)
-        self._locked_step(key, step, "reset")
+            sec, cut = self._cut(s, now)
+            before = int(s.execute(_SUM, {**k, "cut": cut}).scalar_one())
+            s.execute(text("DELETE FROM rate_limits WHERE bucket = :b"), {"b": k["b"]})
+            after = int(s.execute(_SUM, {**k, "cut": cut}).scalar_one())
+            if record is not None:
+                record(s, before, after)
+            return before, after, after
+        return self._locked_step(key, step, "reset")
 
 
 def purge_old(db, older_than_seconds: int = 2 * 24 * 3600) -> int:
