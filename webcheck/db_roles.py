@@ -39,6 +39,7 @@ def grant_statements(role: str) -> list[str]:
         # P1 (F-11, N-10): membership history and the system-role list are read-only for the app; the
         # definer functions the row-level-security policies call must be executable
         f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON project_membership_events, webcheck_system_roles FROM {q}",
+        f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON evidence FROM {q}",       # Phase 2: read-only for the web app
         f"GRANT EXECUTE ON FUNCTION webcheck_member_projects(), webcheck_project_is_empty(uuid), "
         f"webcheck_scan_counts(text, uuid), webcheck_project_claimable(uuid) TO {q}",
         # P1-R01: no temporary tables for the app and worker roles (a temporary table can shadow the
@@ -69,11 +70,14 @@ WORKER_TABLE_GRANTS = {
     "webcheck_system_roles": "SELECT",
     "internal_targets": "SELECT",
     "alembic_version": "SELECT",
+    "environments": "SELECT",                     # Phase 2
+    "evidence": "SELECT, INSERT, DELETE",         # produced by scans; retention deletes it
+    "credentials": "SELECT",                      # Phase 4: opened at run time (+ last_used_at below)
 }
 WORKER_COLUMN_GRANTS = {"users": ("id", "is_active")}       # alert recipients only: no e-mail, no hash
 # Review F3-01: a table-level UPDATE let a compromised worker move any website into another project or
 # change its URL. Column UPDATE is enough for the scheduler and for the row locks it takes.
-WORKER_COLUMN_UPDATES = {"websites": ("next_scan_at", "last_scheduled_at")}
+WORKER_COLUMN_UPDATES = {"websites": ("next_scan_at", "last_scheduled_at"), "credentials": ("last_used_at",)}
 
 
 def worker_grant_statements(role: str) -> list[str]:

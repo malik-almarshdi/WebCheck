@@ -336,6 +336,9 @@ def test_permission_table_changes_are_deliberate():
         "website.create": "admin", "website.update": "admin", "website.monitoring": "admin",
         "website.delete": "admin", "audit.view": "admin", "target.request": "admin",
         "project.rename": "owner", "project.members.manage": "owner",
+        # Phase 2 and 4 (reviewed with them)
+        "environment.view": "viewer", "environment.manage": "admin", "evidence.view": "viewer",
+        "project.retention": "owner", "credential.view": "tester", "credential.manage": "admin",
     }
     assert policy.PLATFORM_ACTIONS == {"target.approve", "target.revoke", "user.manage", "audit.view_all"}
 

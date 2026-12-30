@@ -49,6 +49,9 @@ class Settings:
     embedded_workers: int = 3          # WEBCHECK_EMBEDDED_WORKERS: scan worker threads inside each web process
     max_active_scans: int = 13         # WEBCHECK_MAX_ACTIVE_SCANS: queued + running scans, server-wide
     worker_database_url: str | None = field(default=None, repr=False)   # embedded workers' role (RLS system)
+    vault_key_dir: str | None = None   # WEBCHECK_VAULT_KEY_DIR: credential vault key files (Phase 4)
+    vault_current_key: str | None = None   # WEBCHECK_VAULT_CURRENT_KEY (default: the newest key id)
+    browser_testing: str = "off"       # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production)
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -201,6 +204,21 @@ def load_settings(environ=None) -> Settings:
             warnings.append("The database is not on this machine and WEBCHECK_DATABASE_URL has no sslmode: "
                             "add ?sslmode=require (or verify-full) so the connection is encrypted.")
 
+    vault_key_dir = (environ.get("WEBCHECK_VAULT_KEY_DIR") or "").strip() or None
+    if vault_key_dir and production:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if os.path.abspath(vault_key_dir).startswith(here + os.sep):
+            raise ConfigError("WEBCHECK_VAULT_KEY_DIR must not be inside the application's directory in production "
+                              "(keys would travel with the code).")
+    browser_testing = (environ.get("WEBCHECK_BROWSER_TESTING") or "off").strip().lower()
+    if browser_testing not in ("off", "local"):
+        raise ConfigError("WEBCHECK_BROWSER_TESTING must be 'off' or 'local'. Real-target browser testing is not "
+                          "available until the repository owner approves it after independent verification of "
+                          "the isolation layer (docs/SECURITY.md, browser isolation).")
+    if browser_testing == "local" and production:
+        raise ConfigError("WEBCHECK_BROWSER_TESTING=local runs against local synthetic fixtures only and is not "
+                          "allowed in production.")
+
     return Settings(
         env=env,
         secret_key=secret,
@@ -219,5 +237,8 @@ def load_settings(environ=None) -> Settings:
         embedded_workers=embedded_workers,
         worker_database_url=(environ.get("WEBCHECK_WORKER_DATABASE_URL") or "").strip() or None,
         max_active_scans=max_active_scans,
+        vault_key_dir=vault_key_dir,
+        vault_current_key=(environ.get("WEBCHECK_VAULT_CURRENT_KEY") or "").strip() or None,
+        browser_testing=browser_testing,
         warnings=tuple(warnings),
     )

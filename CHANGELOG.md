@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased – platform completion (branch `feature/platform-completion`)
+
+Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.md`.
+
+### Phase 2: platform foundations
+- **Environments** per project (`/api/projects/<id>/environments`); websites can be assigned to one of their project's environments (`PUT /api/projects/<id>/websites/<id>/environment`). Composite foreign key: never another project's.
+- **Evidence storage** (`/api/scan/<id>/evidence`, `/api/evidence/<id>/download`): redacted before storage, read-only for the web role, served as sandboxed attachments with a SHA-256.
+- **Retention** per project (`/api/projects/<id>/retention`, owners, 7–3650 days, default 365), applied by the worker role and audited.
+- **Account administration** for platform administrators (`/api/admin/users`, deactivate, activate, unlock sign-in), audited.
+- Migration `0020` (downgrade refuses while environments, evidence or custom retention settings exist).
+- Decision: one deployment per organization; projects are the tenant boundary (`docs/PROGRESS.md`).
+
+### Phase 3: isolated browser infrastructure
+- **`webcheck/browser/`**: per-run network namespace with no route out, egress proxy (DNS-pinned, every address checked by `egress.decide()`, scope, limits, refusals marked), in-namespace relay over a Unix socket, hardened non-root Chromium with its own sandbox, runner with privilege drop, resource limits, process-group timeout and untrusted-output handling.
+- Service workers are removed from pages before any script runs (Playwright's block setting alone let one register in testing).
+- Tests: 44 proxy tests (no browser) and 4 real-browser isolation tests; CI's browser job enables unprivileged user namespaces to run them.
+- Independent review fixes: a PID namespace per run (escapees die with the run; runs cannot see each other), a minimal read-only root via `pivot_root` (no host files or sockets), the proxy socket in a root-owned directory, result files read through directory handles, one request per plain-HTTP connection, bounded refusals (P3-00 Critical and P3-01/02/04 Medium among them; all fixed and tested).
+- Real-target browser testing remains disabled pending approval.
+
+### Phase 4: credential vault
+- **Sealed by the web app, opened only by workers**: X25519 + HKDF-SHA256 + AES-256-GCM per credential; the web app holds public keys only. Ciphertexts are bound to their row, project, kind, key id and version.
+- `/api/projects/<id>/credentials` (admins manage, testers see metadata; no endpoint returns a secret), rotation (`PUT …/secret`), rename, delete; all audited without secret values.
+- `python -m webcheck vault-keygen [--dev] DIR` and `vault-rekey`; development keys refused in production; private key files must be mode 600.
+- Opened secrets are redacted from every log line while a run holds them.
+- `cryptography` (PyCA, Apache-2.0/BSD) moves from test-only to runtime; both locks updated with the same hashes.
+- `WEBCHECK_BROWSER_TESTING` (`off` by default; `local` for synthetic fixtures outside production); any other value is refused until real-target testing is approved.
+- Migration `0021` (`credentials`, row-level security by project).
+
 ## Unreleased – sign-in lockout fix ([issue #5](https://github.com/malik-almarshdi/WebCheck/issues/5), branch `fix/issue-5-lockout-window`)
 
 ### Security

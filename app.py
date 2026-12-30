@@ -153,6 +153,23 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             db, app.extensions["webcheck_history"], app.extensions["webcheck_notifications"])
         app.register_blueprint(overview_bp)
         app.register_blueprint(websites_bp)
+        # Phase 2: environments, retention, evidence, user administration
+        from webcheck.environments import EnvironmentService
+        from webcheck.evidence import EvidenceReader
+        from webcheck.users import UserAdminService
+        from webcheck.web_platform import bp as platform_bp
+        app.extensions["webcheck_environments"] = EnvironmentService(db, projects, audit)
+        app.extensions["webcheck_evidence"] = EvidenceReader(db)
+        app.extensions["webcheck_users"] = UserAdminService(db, audit, app.extensions["webcheck_auth"])
+        app.register_blueprint(platform_bp)
+        # Phase 4: the web app seals credentials with the vault's PUBLIC keys only (never opens them)
+        from webcheck import vault as _vault
+        from webcheck.credentials import CredentialService
+        keys = None
+        if settings.vault_key_dir:
+            keys = _vault.load_keys(settings.vault_key_dir, private=False, production=settings.is_production,
+                                    current=settings.vault_current_key)
+        app.extensions["webcheck_credentials"] = CredentialService(db, projects, audit, keys)
     if store is None:
         log.info("persistence disabled: scans are kept in memory only (set WEBCHECK_DATABASE_URL to store them)",
                  extra={"event": "persistence_disabled"})
@@ -212,6 +229,11 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         from webcheck.ratelimit import purge_old
         maintenance.add_task("purge_rate_limits", lambda: purge_old(store.db))
         maintenance.add_task("purge_sessions", app.extensions["webcheck_auth"].sessions.purge)
+        if settings.embedded_workers:                     # otherwise the worker service applies retention
+            from webcheck.audit import AuditLog as _Audit
+            from webcheck.retention import purge_expired_scans
+            _retention_audit = _Audit(worker_store.db)
+            maintenance.add_task("retention", lambda: purge_expired_scans(worker_store.db, _retention_audit))
         app.extensions["webcheck_scheduler"] = scheduler
         app.extensions["webcheck_maintenance"] = maintenance
         # embedded scan workers: started now in tests (start_background=False runs maintenance by hand,

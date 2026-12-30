@@ -119,10 +119,54 @@ _SECRET_PAIR = re.compile(
     r"cookie|set-cookie|x-api-key|otp)([\"']?\s*[=:]\s*)(?!\[redacted\])(\"[^\"]*\"|'[^']*'|[^\s&'\",;]+)")
 
 
+# Phase 4: values a running scan opened from the credential vault. Every log line is checked against them
+# (scrub_text), in plain and common encoded forms, for as long as the run holds them.
+_REGISTERED: dict[str, int] = {}
+_REGISTERED_LOCK = __import__("threading").Lock()
+MIN_REGISTERED = 4
+
+
+def _encodings(value: str) -> set[str]:
+    import base64
+    from urllib.parse import quote, quote_plus
+    raw = value.encode()
+    forms = {value, quote(value, safe=""), quote_plus(value), base64.b64encode(raw).decode(),
+             base64.urlsafe_b64encode(raw).decode().rstrip("=")}
+    return {f for f in forms if len(f) >= MIN_REGISTERED}
+
+
+def register_secret(value: str) -> None:
+    if isinstance(value, str) and len(value) >= MIN_REGISTERED:
+        with _REGISTERED_LOCK:
+            for form in _encodings(str.__str__(value)):
+                _REGISTERED[form] = _REGISTERED.get(form, 0) + 1
+
+
+def forget_secret(value: str) -> None:
+    if isinstance(value, str) and len(value) >= MIN_REGISTERED:
+        with _REGISTERED_LOCK:
+            for form in _encodings(str.__str__(value)):
+                n = _REGISTERED.get(form, 0) - 1
+                if n > 0:
+                    _REGISTERED[form] = n
+                else:
+                    _REGISTERED.pop(form, None)
+
+
+def _redact_registered(text: str) -> str:
+    with _REGISTERED_LOCK:
+        forms = sorted(_REGISTERED, key=len, reverse=True)
+    for form in forms:
+        if form in text:
+            text = text.replace(form, REDACTED)
+    return text
+
+
 def scrub_text(text: str) -> str:
-    """Redact URLs, query strings, auth values and secret pairs inside free text."""
+    """Redact registered secrets, URLs, query strings, auth values and secret pairs inside free text."""
     if not text or not isinstance(text, str):
         return text
+    text = _redact_registered(text)
     text = _URL_IN_TEXT.sub(lambda m: redact_url(m.group(0)), text)
     text = _URL_LABEL_PATH.sub(lambda m: m.group(1) + redact_path(m.group(2)), text)
     text = _REQUEST_LINE.sub(lambda m: m.group(1) + m.group(2) + redact_path(m.group(3)) + m.group(4), text)

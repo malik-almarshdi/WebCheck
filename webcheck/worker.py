@@ -311,8 +311,11 @@ def main(threads: int) -> int:
     queue = ScanQueue(db, store, audit=AuditLog(db), max_active=settings.max_active_scans,
                       secret=settings.secret_key)
     scheduler = Scheduler(db, queue)
+    from webcheck.retention import purge_expired_scans
+    audit = AuditLog(db)
     pool = WorkerPool(db, store, queue, threads,
-                      extra_tasks=[("scheduler", scheduler.tick), ("purge_rate_limits", lambda: purge_old(db))])
+                      extra_tasks=[("scheduler", scheduler.tick), ("purge_rate_limits", lambda: purge_old(db)),
+                                   ("retention", lambda: purge_expired_scans(db, audit))])
     queue.pool = pool
     stopping = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

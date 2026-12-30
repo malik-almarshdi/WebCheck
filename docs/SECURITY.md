@@ -173,6 +173,30 @@ Independent review of the fix (findings I5-01 to I5-10; verdict "ready", nothing
 | I5-12 | Info (test) | `test_a_running_scan_is_cancelled_through_another_process_within_seconds` checked the worker's running set at the instant the scan's status became cancelled; the worker saves the status first and frees its slot just after (by design), so the check raced (once, Python 3.11) | **Fixed:** waits up to 5 s for the slot to clear; 5/5 |
 | I5-11 | Info (test) | The restore drill's cleanup allowed other roles' sessions 10 s to end; under heavy load one took longer and the drill failed after passing | **Fixed:** 60 s, and the failure names the sessions left |
 
+## Environments, evidence, retention and account administration (Phase 2)
+
+- **Environments** belong to a project (row-level security like websites). A website can only point at
+  an environment of its own project: the database enforces it with a composite foreign key, so even a
+  query bug cannot link projects. Viewers see environments, admins manage them; every change is audited.
+- **Evidence** (screenshots, page HTML, console and network logs) is stored in PostgreSQL, covered by
+  row-level security through its scan (like findings), by backups and by the restore drill.
+  - Only the workers write it: the web role has SELECT only (UPDATE, DELETE and INSERT revoked; tested
+    as the real role), so a compromised web process cannot forge or erase evidence.
+  - Redacted *before* it is stored: every secret the run registered (in plain, URL-encoded and base64
+    forms), credential headers (Authorization, Cookie, Set-Cookie, X-API-Key, …) and `password=`/`token=`
+    pairs. Screenshots are masked by the browser before capture (Phase 5).
+  - Downloads are attachments with `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
+    default-src 'none'; sandbox` and `Cache-Control: private, no-store`; stored HTML is served as text, so
+    it can never run in WebCheck's origin. Each item records its SHA-256 (also sent as a header), and the
+    database checks the size against the data (≤ 10 MiB).
+- **Retention.** Each project keeps finished scans for `retention_days` (7–3650, default 365; owners
+  set it). The worker role deletes expired scans with their findings and evidence, in batches, and audits
+  each run with the counts. Queued and running scans are never deleted; the audit trail and membership
+  history are not affected.
+- **Account administration** (platform administrators only, checked on the server): list accounts,
+  deactivate (ends every session at once; not one's own account) and reactivate, and clear a sign-in
+  lockout. All audited. Granting administrator rights stays on the command line.
+
 ## Audit trail (F-03)
 
 * `audit_events` records sign-in outcomes (without the attempted e-mail for unknown
@@ -257,28 +281,125 @@ stay blocked.
   history table may only be emptied by the owner role and is kept by every downgrade.
 * Tests: `tests/test_egress_targets.py`, including the "never reachable" probe suite.
 
-**Not built (depends on D-2, D-3, D-5):**
+**Built in Phase 3 (enforcement), `webcheck/browser/`:**
 
-1. Browser workers in a separate container or VM, on a network with **no route out** except
-   the egress proxy (an internal Docker network or a Kubernetes NetworkPolicy, D-2).
-2. An egress proxy that resolves each host itself, calls `decide()` with those addresses,
-   and connects only to them (DNS pinning). It also handles WebSocket upgrades, and it is
-   the only DNS the workers can use.
-3. Chromium hardened for this: WebRTC disabled or forced through the proxy, QUIC off,
-   service workers blocked, downloads off, a fresh context per run, no saved state.
-4. **Gate before any authenticated browser testing:** the probe suite run from *inside* a
-   worker (HTTP, HTTPS, WebSocket, WebRTC, DNS rebinding, IPv6 and redirect cases) must show
-   every unapproved request failing, with evidence kept with the release.
+1. **No route out.** Each browser run gets its own network namespace whose only interface is a private
+   loopback (`unshare --user --map-root-user --net`, then a second user namespace mapping to an ordinary
+   uid). Public, private, metadata and the host's own addresses are unreachable from inside, at the
+   kernel level: WebRTC, DNS, QUIC or a compromised renderer have nowhere to go. The single channel out
+   is a Unix socket (a file) to the egress proxy, reached through an in-namespace relay.
+   **Private mounts (finding P3-00, Critical, found and fixed in Phase 3):** a network namespace does not
+   hide the filesystem, and in testing the sandbox could connect to PostgreSQL's Unix socket in `/tmp`
+   (and another host socket under `/run`). The sandbox now also gets its own mount namespace: `/tmp`,
+   `/var/tmp`, `/run` and `/dev/shm` are empty private tmpfs mounts (propagation private), and only the
+   run directory is bind-mounted back in (`/run/webcheck-run`). Tested from inside: no host socket
+   connects, `/tmp` is empty; without the private mounts the test fails and shows both host sockets.
+2. **Egress proxy** (`proxy.py`, one per run): HTTP `CONNECT` and absolute-form HTTP only. It resolves each
+   host **once**, requires *every* address to pass `egress.decide()` (unchanged: public under the SSRF
+   rules, or an approved internal target for an in-scope host; metadata, loopback and link-local never)
+   and the run's scope (`EgressPolicy`: exact hosts or `*.domain`; third parties public-only or blocked),
+   then connects only to an address it checked (DNS pinning; a new connection is a new check, so DNS
+   rebinding fails). Credentials in the authority, odd schemes and malformed requests are refused.
+   Per-run limits: connections at once, requests, bytes, idle time. Refusals carry
+   `X-WebCheck-Egress: refused`, so a refusal is never mistaken for the site's own 403. Every decision is
+   logged for the run's evidence. The test-only loopback allowance exists only when explicitly
+   configured, for listed ports, and is refused in production.
+3. **Chromium** (`child.py`): non-root inside the namespace, with Chromium's own sandbox on, a fresh
+   profile and context per run, every request through the proxy including loopback (`<-loopback>`),
+   WebRTC limited to proxied TCP, QUIC, background networking, component updates, sync, translation and
+   pings off, downloads refused, no permissions. Service workers are blocked twice: Playwright's
+   setting, and the `navigator.serviceWorker` API removed before any page script runs (in testing,
+   Playwright's setting alone let a registration succeed). Screenshots mask password, card and marked
+   fields, and are withheld entirely if a registered secret is visible on the page.
+4. **Runner** (`runner.py`): as root it first drops to a dedicated system user (`wcbrowser`, no shell; no
+   capabilities, empty bounding set); resource limits (no core files, open files, file size); a new
+   session, killed as a whole on the wall-clock timeout; a private run directory (0700) removed
+   afterwards. The sandbox's output is untrusted: JSON and evidence files are read only from inside the
+   run directory, never through symbolic links, with size limits and fixed name patterns.
+
+**Proof (automated):** `tests/test_browser_proxy_p3.py` (44: every never-allowed range, metadata names,
+IPv6 forms, DNS rebinding, pinning, scope, ports, malformed requests, limits, untrusted output) and
+`tests/e2e/test_browser_isolation.py` (7, real Chromium in the sandbox): every host Unix socket unreachable,
+host files unreadable, the root read-only, only the run's own processes visible, a double-forked escapee
+killed with its run; direct connections from inside to
+public, private, metadata, host-loopback and host addresses all fail; a hostile page's image, iframe,
+fetch (IPv4 and IPv6), WebSocket, beacon, prefetch, metadata request and redirect never reach the
+forbidden service (its connection counter stays at 0); no service worker registers; an overstaying run
+is killed and leaves no process or directory. Mutation checks: without the network namespace 4 of 4
+fail; with an allow-all policy the hostile-page test fails and 20 proxy tests fail; without the
+service-worker removal the hostile-page test fails.
+
+**Independent review of Phase 3 (findings P3-01 to P3-08; proxy bypass attempts: none succeeded):**
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| P3-00 | Critical | Host Unix sockets (PostgreSQL in /tmp) reachable from the sandbox | **Fixed** (private mounts, then the minimal root below); tested with every host socket `find` reports |
+| P3-01 | Medium | Runs shared one uid with no PID namespace: a run could see and signal others, and a double-forked `setsid` process survived the process-group kill | **Fixed:** a PID namespace per run (`--pid --fork --kill-child`); the sandbox is its init and reaps everything; its exit makes the kernel kill every process of the run; on timeout the init is killed first so nothing is left unreaped. Tested: a double-forked escapee dies with its run; a run sees only its own processes; no browser-user process remains |
+| P3-02 | Medium | A run directory base outside the hidden paths exposed other runs' jobs and proxy sockets; the socket's owner change followed links | **Fixed:** the minimal root shows no run directory but the run's own; a base inside any path the root shows is refused; the socket lives in a root-owned 0711 directory the browser user cannot change, and its owner is set without following links |
+| P3-03 | Low | The result reader followed an `out` symlink | **Fixed:** every component opened relative to a directory handle without following links; tested |
+| P3-04 | Medium | The sandbox could read the host filesystem (world-readable configuration) | **Fixed:** `pivot_root` into a minimal root on a private tmpfs: read-only `/usr` and merged-usr links, a short `/etc` list, the Python installation and packages, the browsers and the code; fresh `/tmp`, `/dev`, `/dev/shm`, `/proc` (this PID namespace); the root itself read-only. Tested: host configuration and data files unreadable, writes to `/` fail |
+| P3-05 | Low | Plain HTTP: a pipelined second request on one connection was forwarded unchecked (to the checked address) | **Fixed:** one framed request per connection (`Content-Length`; chunked refused with 411); nothing more is read from the client; tested |
+| P3-06 | Low | Refused connections were not bounded, so a hostile page could exhaust the runner's file descriptors | **Fixed:** every accepted connection counts against `max_connections`; over it, closed at once |
+| P3-07 | Info | Service-worker removal held in every frame and realm tried; the test's check could pass vacuously | **Fixed:** the API is deleted (not only hidden); the test requires `sw:unavailable` |
+| P3-08 | Info | Code under /tmp was hidden by the private /tmp | **Fixed** by the minimal root, which binds the code wherever it is |
+| P3-09 | **High** | (re-review) The whole application directory was bound into every sandbox: generated PDF reports of every project and any `.env` were readable and could leave through public egress | **Fixed:** only the `webcheck` package is bound (at `/opt/webcheck-code`); no shown path may be or contain the application directory. Tested with a planted report and dotfile; showing the app directory again fails the test |
+| P3-10 | Medium | (re-review) Shown paths were derived from `sys.path` (a script's or PYTHONPATH directory was exposed) | **Fixed:** a fixed allowlist (interpreter prefix, site-packages, browsers); tested with a directory added to `sys.path` |
+| P3-11 | Medium | (re-review) Read-only applied to the top mount only (a submount stayed writable), and a Unix socket inside a read-only bound path still connected | **Fixed:** `mount_setattr(AT_RECURSIVE, MOUNT_ATTR_RDONLY/NOSUID/NODEV)` (mountinfo walk on older kernels); the runner refuses to start if any socket lives under a shown path. Tested: a tmpfs submount stays read-only inside; a planted socket refuses the run |
+| P3-12 | Medium | (re-review) A FIFO planted as `results.json` blocked the worker forever | **Fixed:** opened `O_NONBLOCK`, regular files only; tested |
+| P3-13 | Medium | (re-review) The proxy buffered a whole request body (up to 200 MiB) in memory | **Fixed:** streamed in 64 KiB chunks charged to the byte limit as read; bodies over 10 MiB refused (413) before any upstream connection |
+| P3-14 | Low | (re-review) The child owned the run directory and could swap `ctl/` for a link, so root deleted a file named `proxy.sock` elsewhere | **Fixed:** the run directory is root-owned (0711); the child owns only `work/`; tested that renaming `ctl` fails |
+| P3-15 | Low | (re-review) Duplicate `Content-Length` and bare-LF headers were forwarded; read errors escaped as task exceptions | **Fixed:** refused (400) before any upstream connection; errors caught; tested |
+| P3-16 | Info | (re-review) `/tmp` was mounted after the binds | **Fixed:** mounted first |
+| P3-18 | Medium | (third review) No disk quota: a run could write hundreds of MiB into its run directory on the worker's disk | **Fixed:** the run directory is read-only inside the sandbox; the child writes only to a private tmpfs (64 MiB, 1024 files); the sandbox's init copies back only `results.json` and `out/<page|shot>-N.<html|png>`, regular files only, within that budget. Tested: a 300 MiB fill writes at most the cap, and nothing to the run directory |
+| P3-19 | Low | (third review) The socket check was cached per runner, and skipped the bound `/etc` entries | **Fixed:** checked before every run, including `/etc` entries; `/usr` excluded (root-owned, too large to walk per run) |
+| P3-20 | Info | (third review) A non-ASCII digit in `Content-Length` raised an error; a NUL byte in a header was forwarded | **Fixed:** ASCII digits only; control characters in the head refused (400); tested |
+| P3-17 | Info | (re-review) If the worker process itself dies, `unshare --kill-child` does not fire | **Open (deployment):** run workers in a systemd service or container so the service manager's cgroup kill ends every sandbox (OPERATIONS.md) |
+
+**Third review verdict (on `390f2a9`):** "the boundary is now adequate for real targets, subject to the owner's
+explicit approval; nothing Critical or High remains open". Its one Medium (P3-18) and the Low/Info items are
+fixed above; P3-17 stays open as a deployment requirement.
+
+**Still gated:** real-target browser testing stays **off** until the repository owner approves it after
+an independent review of this layer (directive: "do not enable real-target browser testing until
+isolation and egress enforcement have been implemented and independently verified"). Memory and CPU
+limits need cgroups (a container runtime or systemd slice) in deployment: `RLIMIT_AS` is incompatible
+with Chromium's address-space reservations (docs/OPERATIONS.md, browser workers).
 
 Playwright's `page.route()` is not a security boundary (service workers bypass it): the
-network and the proxy are.
+network namespace and the proxy are.
 
-## Credentials for authenticated tests (F-02, not built)
+## Credential vault (F-02, Phase 4)
 
-Not built in P0: nothing needs it until browser automation, which is out of scope. The
-design is envelope encryption (a per-secret data key, wrapped by a key held outside the
-database). The choice between an environment secret and a cloud KMS is decision D-3.
-Secrets must never appear in logs, audit details, reports, screenshots or traces.
+**Decision D-3 (key management), taken as a safe default:** an asymmetric envelope with keys in files
+outside the database. No cloud KMS is required (no cost, no external dependency); the key interface
+(`webcheck/vault.py` `load_keys`) is the one place to add a KMS-backed provider later.
+
+* **Who can do what.** The web app holds only the vault's **public** keys: it seals credentials and can
+  never open one, so a compromised web process (or its database role) cannot read stored secrets. Only
+  the scan workers hold the **private** keys (`<key_id>.key`, refused unless mode 600, no links) and open a
+  credential at the moment a run needs it. People can create, rename, rotate (replace) and delete
+  credentials (project admins) and see their metadata (testers and above); **no endpoint returns a secret
+  value**, and the database holds none in the clear.
+* **Cryptography.** Per credential: a fresh X25519 key pair, ECDH with the vault key, HKDF-SHA256,
+  AES-256-GCM (PyCA `cryptography`, Apache-2.0/BSD). The associated data binds the ciphertext to its
+  credential id, project, kind, key id and version, so a ciphertext copied to another row or project, or
+  replayed after a rotation, does not open (tested by copying one row's ciphertext into another with SQL).
+* **Keys.** `python -m webcheck vault-keygen [--dev] DIR` writes a pair; the newest key id is current
+  (or `WEBCHECK_VAULT_CURRENT_KEY`). Development keys (`--dev`) are refused in production, as is a key
+  directory inside the application's directory. Keys are never in the database or environment variables,
+  and must be backed up separately from database backups (OPERATIONS.md).
+* **Rotation and deletion.** Rotating a credential replaces it (new version, current key). A new vault
+  key plus `python -m webcheck vault-rekey` re-seals everything; destroying the old private key then makes
+  any old ciphertext left in backups or the WAL unreadable (crypto-shredding). Deleting a credential
+  deletes its row; until PostgreSQL reuses the space and the WAL is recycled, the sealed bytes may persist
+  on disk, which is why key retirement is the guarantee, not row deletion.
+* **No secrets in logs, evidence or reports.** Opened values are `Secret` strings (redacted `repr`),
+  registered with the log scrubber for the run (every log line, in plain, URL-encoded and base64 forms)
+  and passed to evidence redaction and the browser's screenshot check (withheld if one is visible).
+  Audit events record names, kinds, field names, key ids and versions only (tested against the stored
+  rows and audit details).
+* **Database.** `credentials` (migration 0021) is under row-level security by project; the worker role
+  may only read it and update `last_used_at`; `verify-db` checks the table and its policy.
 
 ## Authorisation under concurrency (review R-02)
 
