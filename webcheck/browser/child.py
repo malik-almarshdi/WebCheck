@@ -441,8 +441,12 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         ok_sel = cred.get("success_selector")
         if ok_sel:
             out["ok"] = page.locator(ok_sel).count() > 0
-        else:                                   # no success marker: still on a page with a password field = failed
-            out["ok"] = page.locator("input[type=password]").count() == 0
+        else:
+            # no success marker: failed only if we are still on the sign-in page with its password field (an account
+            # page may have a "change password" field of its own: blind benchmark, round 4)
+            from urllib.parse import urlsplit as _u
+            still_there = _u(page.url).path.rstrip("/") == _u(login_url).path.rstrip("/")
+            out["ok"] = not (still_there and page.locator("input[type=password]").count() > 0)
         out.update(_screenshot(page, 900, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - reported
         out["ok"] = False

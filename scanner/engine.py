@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .crawler import crawl_site, normalize_url
-from .findings import FAILED, INFO, PASSED, SEVERITY_ORDER, WARNING, CheckResult, Finding
+from .findings import FAILED, INFO, LOW, PASSED, SEVERITY_ORDER, WARNING, CheckResult, Finding
 from .http_client import RateLimiter, SafeHttpClient
 from .image_checker import check_images
 from .link_checker import check_links
@@ -204,7 +204,16 @@ def _run_scan(url: str, options: ScanOptions, progress, cancel_event, client: Sa
         if options.security_probes and not stop.is_set():
             from .security_extra import run_security_checks
             report("analysis", 96, "Running safe security probes")
-            checks += run_security_checks(client, first.final_url, first, [p.url for p in pages])
+            from urllib.parse import urlsplit as _split
+            linked = [u for u in crawl.link_sources if _split(u).query]     # links with parameters, crawled or not
+            checks += run_security_checks(client, first.final_url, first, [p.url for p in pages] + linked)
+            slow = [p for p in pages if (p.elapsed_ms or 0) >= 3000]
+            checks.append(CheckResult("page_speed", "Slow pages", "Performance", "passed" if not slow else "warning",
+                                      f"{len(pages)} page(s) timed", [Finding(
+                                          "page_speed", "Slow page", "Performance", LOW, p.final_url,
+                                          f"The page took {p.elapsed_ms / 1000:.1f} s to answer.",
+                                          "Profile the page (database queries, external calls) and cache what you can.",
+                                          evidence=f"{p.elapsed_ms:.0f} ms") for p in slow]))
 
         if not first.is_html:
             avail_checks[0].findings.append(Finding(

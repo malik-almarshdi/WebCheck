@@ -36,11 +36,14 @@ CLASS_OF = {
     "response_time": "performance", "api_performance": "performance",
     "api_contract": "api_contract", "api_spec": "api_contract",
     "api_errors": "api_error_handling",
-    "cors": "cors",
+    "cors": "cors", "exposed_files": "info_disclosure", "open_redirect": "open_redirect",
+    "page_speed": "performance",
     "browser_console": "other", "browser_network": "other", "responsive_layout": "accessibility",
     "https": "headers", "licences": "other",
 }
-SITE_WIDE = {"headers", "clickjacking", "cookies", "cors", "outdated_component", "sri", "info_disclosure"}
+# classes whose finding is legitimately reported once for the site (headers on the start page, a library loaded
+# on every page). info_disclosure is NOT site-wide: a version banner must not count as finding an exposed .env
+SITE_WIDE = {"headers", "clickjacking", "cookies", "outdated_component"}
 SEV = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
@@ -63,6 +66,17 @@ def _class(f: dict) -> str | None:
     return c
 
 
+def _path_match(defect_path: str, found: set[str]) -> bool:
+    """Exact path, a templated path (/api/rooms/{id} ~ /api/rooms/1), or the page holding a form whose action is
+    the defect path (/account for POST /account/email); never "/" as a parent of everything."""
+    import re
+    rx = re.compile("^" + re.sub(r"\\{[^}]+\\}", "[^/]+", re.escape(defect_path)) + "$")
+    for p in found:
+        if p == defect_path or rx.match(p) or (p != "/" and defect_path.startswith(p + "/")):
+            return True
+    return False
+
+
 def score(result: dict, truth: dict) -> dict:
     findings = [f for f in result.get("findings", []) if f.get("severity") != "info"]
     used = set()
@@ -70,7 +84,7 @@ def score(result: dict, truth: dict) -> dict:
     for d in truth["defects"]:
         path = (d.get("path") or "/").rstrip("/") or "/"
         hits = [i for i, f in enumerate(findings) if _class(f) == d["class"]
-                and (d["class"] in SITE_WIDE or path in _paths(f) or any(p.startswith(path + "/") for p in _paths(f)))]
+                and (d["class"] in SITE_WIDE or _path_match(path, _paths(f)))]
         used.update(hits)
         sev = max((SEV[findings[i]["severity"]] for i in hits), default=None)
         rows.append({"id": d["id"], "class": d["class"], "path": d.get("path"), "detected": bool(hits),
@@ -80,7 +94,7 @@ def score(result: dict, truth: dict) -> dict:
     fps = []
     for n in truth.get("hard_negatives", []):
         path = (n.get("path") or "/").rstrip("/") or "/"
-        bad = [f for f in findings if _class(f) == n["class"] and path in _paths(f) and n["class"] not in SITE_WIDE]
+        bad = [f for f in findings if _class(f) == n["class"] and n["class"] not in SITE_WIDE and path in _paths(f)]
         if bad:
             fps.append({"id": n["id"], "class": n["class"], "path": n.get("path"),
                         "findings": sorted({f"{f['check_id']}: {f['issue_type']}" for f in bad})})

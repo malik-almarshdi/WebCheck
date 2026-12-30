@@ -79,7 +79,8 @@ def test_security_probes_find_the_planted_flaws(demo):
     by = _by_id(res)
     assert by["xss_indicators"]["status"] == "failed" and by["xss_indicators"]["automation"] == "partial"
     assert by["sqli_indicators"]["status"] == "failed"
-    assert by["information_disclosure"]["status"] == "warning"
+    assert by["information_disclosure"]["status"] in ("warning", "failed")      # banner (+ error page after bad input)
+    assert by["open_redirect"]["status"] == "failed"                            # /go?next= (round 4)
     assert by["transport_security"]["status"] == "skipped"          # plain HTTP: the "https" check reports it
     assert by["https"]["status"] == "failed"
     xss = [f for f in res["findings"] if f["check_id"] == "xss_indicators"]
@@ -222,7 +223,9 @@ def test_browser_results_are_treated_as_untrusted():
             "restricted": [1, {"path": "/a", "status": "200"}]}
     browser_checks.navigation(junk), browser_checks.console(junk), browser_checks.network(junk)
     browser_checks.forms(junk)
-    assert browser_checks.access_control(junk, "https://s.example/", None)[0].findings == []
+    (ac,) = browser_checks.access_control(junk, "https://s.example/", None)
+    assert [f.issue_type for f in ac.findings] == ["Restricted pages could not be checked"]     # never "passed"
+    assert ac.status == "warning"
 
 
 # ==== catalogue ======================================================================================

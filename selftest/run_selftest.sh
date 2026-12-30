@@ -45,6 +45,8 @@ if [ -f selftest/blind/blind_app.py ]; then      # the independent (blind) bench
   export BLIND_PASSWORD="blind-$($PY -c 'import secrets; print(secrets.token_hex(6))')"
   export BLIND_API_TOKEN="blind-api-$($PY -c 'import secrets; print(secrets.token_hex(8))')"
   export WEBCHECK_BLIND_URL=http://127.0.0.1:8803
+  # pages an ordinary account must not reach, as the site's own tester would list them (its admin area)
+  export WEBCHECK_BLIND_RESTRICTED=/admin/users,/admin/reports
   export WEBCHECK_BLIND_USER="$($PY -c "import json; print(json.load(open('selftest/blind/ground_truth.json'))['credentials']['email'])")"
   $PY selftest/blind/blind_app.py --port 8803 >"$RUN/blind.log" 2>&1 & pids+=($!)
 fi

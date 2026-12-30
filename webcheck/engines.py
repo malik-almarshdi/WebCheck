@@ -189,8 +189,8 @@ class ExtendedEngine:
                    *bc.authentication(data, origin + "/", opened and opened.get("kind")),
                    *bc.access_control(data, origin + "/", options.login_url)]
         self._save_browser_evidence(scan_id, data, rr, secrets)
-        return [p.get("inventory") for p in data.get("pages") or [] if isinstance(p, dict)
-                and isinstance(p.get("inventory"), dict)]
+        return [{**p["inventory"], "_page": str(p.get("url"))[:500]} for p in data.get("pages") or []
+                if isinstance(p, dict) and isinstance(p.get("inventory"), dict)]
 
     def _save_browser_evidence(self, scan_id, data, rr, secrets):
         files = rr.files or {}

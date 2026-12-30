@@ -26,6 +26,18 @@ def _host(u: str) -> str:
     return (urlsplit(u).hostname or "").lower()
 
 
+_SCOPE_ERRORS = ("ERR_TUNNEL_CONNECTION_FAILED", "ERR_PROXY_CONNECTION_FAILED", "ERR_NAME_NOT_RESOLVED",
+                 "ERR_CONNECTION_REFUSED", "ERR_BLOCKED_BY_CLIENT")
+
+
+def _out_of_scope_error(p: dict) -> bool:
+    """A navigation that ended on another host the egress policy refused (not the site's own failure)."""
+    err = _s(p.get("error"), 300)
+    final = _s(p.get("final_url"), 500) or _s(p.get("url"), 500)
+    return any(e in err for e in _SCOPE_ERRORS) and (
+        _host(final) != _host(_s(p.get("url"), 500)) or "://" in urlsplit(_s(p.get("url"), 500)).query)
+
+
 def navigation(data: dict) -> CheckResult:
     f = []
     for p in _pages(data):
@@ -34,6 +46,18 @@ def navigation(data: dict) -> CheckResult:
             f.append(Finding("browser_navigation", "Page outside the authorised scope", "Functional", INFO, url,
                              "The browser was not allowed to load this page (outside the website's scope).",
                              "Nothing to fix on the site; only authorised hosts are tested.", evidence="egress refused"))
+        elif p.get("error") and _out_of_scope_error(p):
+            f.append(Finding("browser_navigation", "Page left the authorised scope", "Functional", INFO, url,
+                             "Loading this page led outside the website being tested (for example a redirect to "
+                             "another site), so the browser was not allowed to follow it.",
+                             "Nothing to fix if the redirect is intended; see the open-redirect check otherwise.",
+                             evidence=_s(p.get("error"), 200)))
+        elif isinstance(p.get("status"), int) and p["status"] in (401, 403):
+            f.append(Finding("browser_navigation", f"Linked page refused to this account (HTTP {p['status']})",
+                             "Functional", LOW, url,
+                             f"A page linked from the site answered {p['status']} to the signed-in test account.",
+                             "Hide links to pages the user may not open, or check the role is right.",
+                             evidence=f"HTTP {p['status']}"))
         elif p.get("error"):
             f.append(Finding("browser_navigation", "Page failed to load in a browser", "Functional", HIGH, url,
                              f"A real browser could not load the page: {_s(p.get('error'), 200)}",
@@ -54,7 +78,9 @@ def console(data: dict) -> CheckResult:
     for p in _pages(data):
         url = _s(p.get("url"), 500)
         errs = [e for e in (p.get("page_errors") or []) if isinstance(e, str)]
-        cons = [c for c in (p.get("console") or []) if isinstance(c, dict) and c.get("type") == "error"]
+        # "Failed to load resource" repeats what the navigation and network checks already report
+        cons = [c for c in (p.get("console") or []) if isinstance(c, dict) and c.get("type") == "error"
+                and "Failed to load resource" not in _s(c.get("text"))]
         if errs:
             f.append(Finding("browser_console", "Uncaught JavaScript error", "Functional", MEDIUM, url,
                              f"{len(errs)} uncaught script error(s) on the page; first: {_s(errs[0], 200)}",
@@ -70,11 +96,14 @@ def console(data: dict) -> CheckResult:
 
 
 def network(data: dict) -> CheckResult:
-    f = []
+    f, outside = [], 0
     for p in _pages(data):
         url = _s(p.get("url"), 500)
         failed = [r for r in (p.get("failed_requests") or []) if isinstance(r, dict)
                   and "ERR_ABORTED" not in _s(r.get("error"))]
+        mine = [r for r in failed if _host(_s(r.get("url"), 500)) == _host(url)]
+        outside += len(failed) - len(mine)          # other hosts: refused by the test's egress policy, not broken
+        failed = mine
         bad = [r for r in (p.get("http_errors") or []) if isinstance(r, dict) and _s(r.get("url"), 500) != url]
         if failed:
             f.append(Finding("browser_network", "Page resources failed to load", "Functional", MEDIUM, url,
@@ -87,7 +116,9 @@ def network(data: dict) -> CheckResult:
                              f"({bad[0].get('status')})", "Fix or remove the broken resources.",
                              evidence="\n".join(f"{_s(r.get('url'), 200)} → {r.get('status')}" for r in bad[:5])))
     return CheckResult("browser_network", "Failed and broken page resources", "Functional",
-                       status_from_findings(f), "Requests made by the pages", f)
+                       status_from_findings(f), "Requests made by the pages"
+                       + (f"; {outside} request(s) to other hosts not loaded (outside the test scope)" if outside else ""),
+                       f)
 
 
 def forms(data: dict) -> tuple[CheckResult, CheckResult]:

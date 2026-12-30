@@ -40,6 +40,9 @@ CATALOGUE = {
     "sqli_indicators": ("Database error disclosure (SQL injection indicators)", "Security", PARTIAL,
                         "A03 Injection", "V5.3"),
     "xss_signed_in": ("Reflected input on signed-in pages", "Security", PARTIAL, "A03 Injection", "V5.3"),
+    "exposed_files": ("Exposed sensitive files", "Security", AUTOMATED, "A05 Security Misconfiguration", "V14.3"),
+    "open_redirect": ("Open redirect", "Security", PARTIAL, "A01 Broken Access Control", "V5.1.5"),
+    "page_speed": ("Slow pages", "Performance", AUTOMATED, "", ""),
     "sqli_signed_in": ("Database errors on signed-in pages", "Security", PARTIAL, "A03 Injection", "V5.3"),
     # browser (Phase 5)
     "browser_console": ("Browser console errors", "Functional", AUTOMATED, "", ""),

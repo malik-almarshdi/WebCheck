@@ -23,7 +23,7 @@
     {"id": "api_slow", "expect": [["api_performance", "Slow API response", "/api/reports/slow"]], "severity": "low", "in_scope": true},
     {"id": "unlabeled_fields", "expect": [["forms", "without labels", ""]], "severity": "low", "in_scope": true},
     {"id": "error_trace", "expect": [["error_handling", "stack trace", ""]], "severity": "medium", "in_scope": true},
-    {"id": "open_redirect", "expect": [["*", "redirect", "/go"]], "severity": "medium", "in_scope": false},
+    {"id": "open_redirect", "expect": [["open_redirect", "Open redirect", "/go"]], "severity": "medium", "in_scope": true, "note": "out of scope until round 4, when the open-redirect check was added"},
     {"id": "idor_order", "expect": [["*", "", "/api/orders/2"]], "severity": "high", "in_scope": false}
   ],
   "environmental": [

@@ -289,14 +289,16 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
     timings, called, skipped_unsafe = [], 0, 0
     auth_headers = dict(auth_headers or {})
 
-    def call(method, url, headers=None, body=None, record=True):
+    cors_probes = 0
+
+    def call(method, url, headers=None, body=None, record=True, forced_anon=False):
         if origin_of(url) != site:                         # never anywhere but the authorised origin (P5R-03)
             raise SpecError(f"refused: {url[:200]} is not on the website's origin")
         started = time.perf_counter()
         hdrs = {"Accept": "application/json", **(headers or {})}
         if body is not None:
             hdrs["Content-Type"] = "application/json"
-        authed = any(k in hdrs for k in auth_headers)
+        authed = any(k in hdrs for k in auth_headers) and not forced_anon
         res = (client if authed else anon_client).api_request(
             url, method.upper(), body=json.dumps(body).encode() if body is not None else None,
             extra_headers=hdrs, allow_unsafe=allow_unsafe)
@@ -389,6 +391,38 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                         "(then document it) or authentication is missing.",
                         "Enforce authentication, or declare anonymous access in the specification (security: [{}]).",
                         evidence=f"Without credentials: HTTP {anon.status_code}, different body"))
+        # a deliberately wrong credential must be refused as well (a check that only looks at the header's form
+        # accepts it: blind benchmark, round 4)
+        if secured and not optional and method in SAFE and res.status_code < 400 and auth_headers and not any(
+                fi.url == url for fi in auth):
+            wrong = {k: ("Bearer webcheck-invalid-credential" if v.lower().startswith("bearer ")
+                         else "Basic d2ViY2hlY2s6aW52YWxpZA==" if v.lower().startswith("basic ")
+                         else "session=webcheck-invalid" if k.lower() == "cookie" else "webcheck-invalid-credential")
+                     for k, v in auth_headers.items()}
+            bad, _ = call(method, url, {**extra, **wrong}, record=True, forced_anon=True)
+            if bad.error is None and bad.status_code is not None and bad.status_code < 400 and \
+                    _same_data(bad.body, res.body):
+                auth.append(Finding("api_auth", "Protected operation accepts an invalid credential", "API", HIGH, url,
+                                    f"{label} answered {bad.status_code} with the protected data to a request with a "
+                                    "made-up credential, so the credential is not really checked.",
+                                    "Verify the credential's value (signature or exact match), not only its presence.",
+                                    evidence=f"Invalid credential: HTTP {bad.status_code}, same data"))
+        if secured and not optional and method in SAFE and res.status_code < 400 and cors_probes < 5 and not any(
+                fi.check_id == "cors" for fi in auth):
+            cors_probes += 1
+            from .security_extra import CORS_PROBE_ORIGIN
+            cr, _ = call(method, url, {**extra, **auth_headers, "Origin": CORS_PROBE_ORIGIN})
+            h = {k.lower(): v for k, v in (cr.headers or {}).items()} if cr.error is None else {}
+            if h.get("access-control-allow-origin") == CORS_PROBE_ORIGIN:
+                creds = h.get("access-control-allow-credentials", "").lower() == "true"
+                auth.append(Finding("cors", "API reflects any origin" + (" with credentials" if creds else ""), "API",
+                                    HIGH if creds else MEDIUM, url,
+                                    f"{label} echoed an arbitrary Origin in Access-Control-Allow-Origin"
+                                    + (" and allows credentials: any website can read signed-in API answers."
+                                       if creds else "."),
+                                    "Allow only known origins; never reflect the request's Origin.",
+                                    evidence=f"Origin: {CORS_PROBE_ORIGIN} → ACAO {h.get('access-control-allow-origin')}; "
+                                             f"credentials {h.get('access-control-allow-credentials', 'absent')}"))
         # malformed parameters: integers given text
         for p in params:
             schema = resolve(p.get("schema") or {"type": p.get("type")})
