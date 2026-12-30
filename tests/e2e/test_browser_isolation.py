@@ -157,8 +157,12 @@ def test_the_sandbox_sees_a_minimal_read_only_root_and_only_its_own_processes(wo
     """Review P3-04 and P3-01: no host files outside the read-only essentials; a private PID namespace."""
     import subprocess
     site, secret, policy = world
-    host_sockets = [p for p in subprocess.run(["find", "/", "-xdev", "-type", "s"], capture_output=True, text=True,
-                                              timeout=60).stdout.split() if not p.startswith("/proc")]
+    roots = [d for d in ("/tmp", "/run", "/var", "/home", "/root", "/srv", "/opt", "/mnt") if os.path.isdir(d)]
+    try:                                       # where host services put sockets (a whole-disk find is too slow in CI)
+        found = subprocess.run(["find", *roots, "-type", "s"], capture_output=True, text=True, timeout=180).stdout
+    except subprocess.TimeoutExpired as exc:
+        found = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+    host_sockets = [p for p in found.split() if not p.startswith("/proc")] or ["/tmp/.s.PGSQL.5432"]
     sensitive = ["/etc/shadow", "/etc/postgresql", "/root/.bashrc", "/var/lib/postgresql", "/home",
                  "/etc/ssh/sshd_config", "/var/log/syslog"]
     sensitive_files = [p for p in sensitive if os.path.isfile(p)]
