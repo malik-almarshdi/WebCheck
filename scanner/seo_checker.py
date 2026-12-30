@@ -41,7 +41,9 @@ def check_titles(crawl: CrawlResult) -> CheckResult:
                     locations=[{"page": page.final_url, "line": page.title_line, "snippet": page.title_snippet}],
                 ))
     for title, urls in by_title.items():
-        if len(urls) > 1:
+        # URLs that declare one canonical page are one page (e.g. /login and /login?next=…): not duplicates
+        distinct = {page_by_url[u].canonical or u for u in urls}
+        if len(urls) > 1 and len(distinct) > 1:
             check.findings.append(Finding(
                 "page_title", "Duplicate page title", "SEO", LOW, urls[0],
                 f"{len(urls)} pages share the same title, which makes them hard to tell apart in search results.",

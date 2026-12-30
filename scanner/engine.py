@@ -48,6 +48,7 @@ class ScanOptions:
     allow_unsafe_api: bool = False   # POST/PUT/PATCH/DELETE allowed (admin-authorised, audited)
     security_probes: bool = False    # extended HTTP security checks + safe probes (test profiles turn it on)
     site_url: str | None = None      # the registered website: the only origin credentials are used on
+    api_examples: tuple = ()         # (name, value) pairs for API path/query parameters (e.g. real ids)
 
     @classmethod
     def from_dict(cls, data: dict | None, *, extended: bool = False) -> "ScanOptions":
@@ -71,6 +72,10 @@ class ScanOptions:
         for key in ("browser", "allow_unsafe_api"):
             values[key] = data.get(key) is True
         values["security_probes"] = data.get("security_probes") is True
+        ex = data.get("api_examples")
+        values["api_examples"] = tuple((k, v) for k, v in (ex.items() if isinstance(ex, dict) else ())
+                                       if isinstance(k, str) and isinstance(v, str) and len(k) <= 64
+                                       and len(v) <= 200)[:20]
         paths = data.get("restricted_paths")
         values["restricted_paths"] = tuple(p for p in (paths if isinstance(paths, (list, tuple)) else [])
                                            if isinstance(p, str) and p.startswith("/") and len(p) <= 300)[:20]

@@ -219,7 +219,8 @@ def safe_path(path) -> bool:
 
 
 def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | None = None,
-                  allow_unsafe: bool = False, stop=None, anon_client=None) -> tuple[list[CheckResult], dict]:
+                  allow_unsafe: bool = False, stop=None, anon_client=None,
+                  examples: dict | None = None) -> tuple[list[CheckResult], dict]:
     """Returns the checks and an exchange log (for evidence; header values of auth are never recorded).
 
     ``site_origin`` is the authorised website's origin (scheme, host and port): every request's final URL must
@@ -287,7 +288,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                     f"The path {path[:120]!r} could change the request's host; it was not called.",
                                     "Use paths that start with '/' and contain no '//', '@' or '\\'."))
             continue
-        url, extra = build_request(base, path, params, resolve)
+        url, extra = build_request(base, path, params, resolve, examples)
         if origin_of(url) != site:
             continue
         body = None
@@ -338,19 +339,31 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                             "Bring the implementation and the specification back in line.",
                             evidence="; ".join(problems[:5])[:500]))
         secured = op.get("security", global_security)
-        if secured and method in SAFE and res.status_code < 400:
+        optional = isinstance(secured, list) and any(s == {} for s in secured)     # "{}" = anonymous allowed
+        if secured and not optional and method in SAFE and res.status_code < 400:
             anon, _ = call(method, url, extra)
             if anon.error is None and anon.status_code is not None and anon.status_code < 400:
-                auth.append(Finding("api_auth", "Protected operation answers without credentials", "API", HIGH, url,
-                                    f"{label} declares a security requirement but answered {anon.status_code} "
-                                    "to a request without any credentials.",
-                                    "Enforce authentication on every operation that declares it.",
-                                    evidence=f"Without credentials: HTTP {anon.status_code}"))
+                same = (anon.body or b"") == (res.body or b"") and bool((res.body or b"").strip(b"[]{} \n"))
+                if same:
+                    auth.append(Finding(
+                        "api_auth", "Protected operation answers without credentials", "API", HIGH, url,
+                        f"{label} declares a security requirement but answered {anon.status_code} with the same "
+                        "data to a request without any credentials.",
+                        "Enforce authentication on every operation that declares it.",
+                        evidence=f"Without credentials: HTTP {anon.status_code}, identical body"))
+                else:
+                    auth.append(Finding(
+                        "api_auth", "Protected operation also answers without credentials", "API", MEDIUM, url,
+                        f"{label} declares a security requirement but answered {anon.status_code} to a request "
+                        "without credentials (with different data). Either the operation is meant to be public "
+                        "(then document it) or authentication is missing.",
+                        "Enforce authentication, or declare anonymous access in the specification (security: [{}]).",
+                        evidence=f"Without credentials: HTTP {anon.status_code}, different body"))
         # malformed parameters: integers given text
         for p in params:
             schema = resolve(p.get("schema") or {"type": p.get("type")})
             if p.get("in") in ("query", "path") and schema.get("type") in ("integer", "number") and method in SAFE:
-                bad, _ = build_request(base, path, params, resolve, {p.get("name"): "not-a-number"})
+                bad, _ = build_request(base, path, params, resolve, {**(examples or {}), p.get("name"): "not-a-number"})
                 if origin_of(bad) != site:
                     break
                 r2, _ = call(method, bad, {**extra, **auth_headers})

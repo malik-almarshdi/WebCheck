@@ -92,7 +92,10 @@ def network(data: dict) -> CheckResult:
 
 def forms(data: dict) -> tuple[CheckResult, CheckResult]:
     f, csrf, seen, count = [], [], set(), 0
-    for p in _pages(data):
+    login = data.get("login") if isinstance(data.get("login"), dict) else {}
+    extra = [{"url": login.get("page_url"), "final_url": login.get("page_url"), "inventory": login["inventory"]}] \
+        if isinstance(login.get("inventory"), dict) and login.get("page_url") else []
+    for p in [*extra, *_pages(data)]:
         url = _s(p.get("final_url") or p.get("url"), 500)
         inv = p.get("inventory") if isinstance(p.get("inventory"), dict) else {}
         for form in (inv.get("forms") or [])[:50]:
@@ -203,3 +206,17 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
                              evidence=f"HTTP {status}; text starts: {_s(r.get('text'), 120)!r}"))
     return [CheckResult("access_control", "Role-specific access", "Security", status_from_findings(f),
                         f"{len(rows)} restricted path(s) tried with this credential", f)]
+
+
+def responsive(data: dict) -> CheckResult | None:
+    pages = [p for p in _pages(data) if isinstance(p.get("mobile_overflow"), (int, float))]
+    if not pages:
+        return None
+    f = [Finding("responsive_layout", "Page wider than a phone screen", "Functional", LOW, _s(p.get("url"), 500),
+                 f"At a 390-pixel-wide viewport the page is {int(p['mobile_overflow'])} px wider than the screen, so "
+                 "people on phones must scroll sideways.",
+                 "Let wide elements (tables, code, images) wrap or scroll inside their own container.",
+                 evidence=f"overflow {int(p['mobile_overflow'])} px at 390 px")
+         for p in pages if p["mobile_overflow"] > 2]
+    return CheckResult("responsive_layout", "Responsive layout (phone width)", "Functional", status_from_findings(f),
+                       f"{len(pages)} page(s) checked at 390 px", f)

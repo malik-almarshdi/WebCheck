@@ -221,10 +221,37 @@ def check_db_errors(client, pages: list[str]) -> CheckResult:
                        status_from_findings(findings), f"{tried} probe(s)", findings)
 
 
+def check_error_handling(client, url: str) -> CheckResult:
+    """A page that does not exist must answer 404 (not 200 or 5xx) without a stack trace or debug output."""
+    p = urlsplit(url)
+    probe = urlunsplit((p.scheme, p.netloc, f"/webcheck-missing-{secrets.token_hex(4)}", "", ""))
+    res = client.fetch(probe)
+    findings = []
+    if res.error is None and res.status_code is not None:
+        body = (res.body or b"")[:200_000].decode("utf-8", "replace")
+        if res.status_code >= 500:
+            findings.append(Finding("error_handling", "Missing page causes a server error", "Security", MEDIUM,
+                                    probe, f"A request for a page that does not exist answered {res.status_code}.",
+                                    "Answer 404 with a plain error page.", evidence=f"HTTP {res.status_code}"))
+        elif res.status_code < 400:
+            findings.append(Finding("error_handling", "Missing pages answer success (soft 404)", "Functional", LOW,
+                                    probe, f"A page that does not exist answered {res.status_code}, so broken links "
+                                    "and typos look like working pages to users and search engines.",
+                                    "Answer 404 for unknown paths.", evidence=f"HTTP {res.status_code}"))
+        m = STACK_TRACE.search(body)
+        if m:
+            findings.append(Finding("error_handling", "Error page shows a stack trace", "Security", MEDIUM, probe,
+                                    "The error page for a missing page contains a stack trace or debug output.",
+                                    "Disable debug mode and use generic error pages.", evidence=m.group(0)[:120]))
+    return CheckResult("error_handling", "Error pages and missing pages", "Security", status_from_findings(findings),
+                       f"Unknown path answered {res.status_code}" if res.status_code else "Not checked", findings)
+
+
 def run_security_checks(client, url: str, first, pages: list[str], probes: bool = True) -> list[CheckResult]:
     checks = [check_cookies(first.final_url or url, first.headers), check_transport(client, url, first),
               check_disclosure(first.final_url or url, first)]
     if probes:
-        checks += [check_cors(client, first.final_url or url), check_reflection(client, pages or [url]),
+        checks += [check_cors(client, first.final_url or url), check_error_handling(client, first.final_url or url),
+                   check_reflection(client, pages or [url]),
                    check_db_errors(client, pages or [url])]
     return checks

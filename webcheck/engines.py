@@ -171,7 +171,9 @@ class ExtendedEngine:
         from scanner.api_tests import origin_of
         pages = [p["url"] for p in result.get("pages", []) if isinstance(p, dict) and p.get("url")
                  and origin_of(p["url"]) == origin_of(origin)][:options.max_pages]      # R2-01
-        job = {"pages": pages or [origin + "/"], "max_pages": min(20, options.max_pages), "page_timeout_ms": 15000,
+        start = [origin + "/"] + [u for u in pages if u.rstrip("/") != origin]       # signed in, start at home
+        job = {"pages": start, "crawl": True, "responsive": True,
+               "max_pages": min(40, max(options.max_pages, 30)), "page_timeout_ms": 15000,
                "total_seconds": 150, "screenshots": True, "html": True, "secrets": [],
                "target_origin": origin, "login_url": options.login_url,
                "restricted_paths": list(options.restricted_paths) if opened else []}
@@ -181,7 +183,9 @@ class ExtendedEngine:
         meta["browser"] = {"ran": True, "ok": rr.ok, "timed_out": rr.timed_out, "seconds": rr.seconds,
                            "pages": len(data.get("pages") or []), "browser": str(data.get("browser", ""))[:40],
                            "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None}
+        resp = bc.responsive(data)
         checks += [bc.navigation(data), bc.console(data), bc.network(data), *bc.forms(data),
+                   *([resp] if resp else []),
                    *bc.authentication(data, origin + "/", opened and opened.get("kind")),
                    *bc.access_control(data, origin + "/", options.login_url)]
         self._save_browser_evidence(scan_id, data, rr, secrets)
@@ -235,7 +239,7 @@ class ExtendedEngine:
                 headers["Cookie"] = f"{opened['name']}={opened['value']}"
         api_checks, exchange = run_api_tests(self.client(), options.api_spec_url, origin, headers,
                                              allow_unsafe=options.allow_unsafe_api, stop=stop,
-                                             anon_client=self.client())
+                                             anon_client=self.client(), examples=dict(options.api_examples))
         checks += api_checks
         meta["api"] = {"spec_url": options.api_spec_url, "requests": len(exchange["requests"]),
                        "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api}

@@ -402,6 +402,14 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         owner_id()
         return render_template("index.html")
 
+    @app.get("/api/openapi.json")
+    def openapi_document():
+        """WebCheck's own read-only API description (public: it lists routes, never data)."""
+        from webcheck.openapi import document
+        if store is None:
+            abort(404)                          # without the platform there is no such API
+        return jsonify(document("/", anonymous_scans=not settings.require_login))
+
     @app.get("/healthz")
     def health():
         if store is None:
@@ -621,7 +629,17 @@ except ConfigError as exc:   # fail fast with a readable message instead of star
 except DatabaseError as exc:
     raise SystemExit(f"WebCheck database error: {exc}") from None
 
+def _quiet_dev_server() -> None:
+    """The development server announces "Werkzeug/x.y Python/x.y" in every Server header (found by WebCheck's
+    own scan, self-test round 1): replace it with a name without versions. Production servers (gunicorn) are
+    configured in docs/OPERATIONS.md."""
+    from werkzeug.serving import WSGIRequestHandler
+    WSGIRequestHandler.server_version = "WebCheck"
+    WSGIRequestHandler.sys_version = ""
+
+
 if __name__ == "__main__":
+    _quiet_dev_server()
     _settings: Settings = app.config["WEBCHECK_SETTINGS"]
     log.info(f"WebCheck {__version__} running on http://{_settings.host}:{_settings.port}/",
              extra={"event": "startup", "env": _settings.env, "version": __version__})

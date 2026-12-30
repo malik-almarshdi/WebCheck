@@ -1,0 +1,31 @@
+{
+  "about": "Planted defects of demo/demo_app.py and what a correct WebCheck result looks like. 'expect' lists (check_id, issue_type substring, URL substring); any one match counts as detected. 'severity' is the severity a careful tester would give. 'in_scope' false: WebCheck has no check for it (measured anyway, to show the limits).",
+  "defects": [
+    {"id": "broken_link", "expect": [["broken_links", "Broken internal link", "/old-page"]], "severity": "medium", "in_scope": true},
+    {"id": "broken_images", "expect": [["broken_images", "Broken image", "/static/"]], "severity": "medium", "in_scope": true},
+    {"id": "missing_alt", "expect": [["alt_text", "", "/products"]], "severity": "low", "in_scope": true},
+    {"id": "missing_meta", "expect": [["meta_description", "", ""]], "severity": "low", "in_scope": true},
+    {"id": "duplicate_titles", "expect": [["page_title", "Duplicate", "/item"]], "severity": "low", "in_scope": true},
+    {"id": "missing_headers", "expect": [["header_csp", "", ""], ["header_xcto", "", ""], ["header_xfo", "", ""]], "severity": "low", "in_scope": true, "all": true},
+    {"id": "version_banner", "expect": [["information_disclosure", "version disclosed", ""]], "severity": "low", "in_scope": true},
+    {"id": "reflected_xss", "expect": [["xss_indicators", "reflected", "/search"]], "severity": "high", "in_scope": true},
+    {"id": "sql_error", "expect": [["sqli_indicators", "Database error", "/item"]], "severity": "high", "in_scope": true},
+    {"id": "console_error", "expect": [["browser_console", "Uncaught", "/products"]], "severity": "medium", "in_scope": true},
+    {"id": "failed_script", "expect": [["browser_network", "", "/products"]], "severity": "medium", "in_scope": true},
+    {"id": "cookie_httponly", "expect": [["session_security", "readable by scripts", ""]], "severity": "medium", "in_scope": true},
+    {"id": "csrf_missing", "expect": [["csrf_indicators", "anti-CSRF", "/contact"]], "severity": "medium", "in_scope": true},
+    {"id": "admin_access", "expect": [["access_control", "Restricted page reachable", "/admin"]], "severity": "high", "in_scope": true},
+    {"id": "vulnerable_jquery", "expect": [["vulnerable_components", "jquery 3.4.1", ""]], "severity": "medium", "in_scope": true},
+    {"id": "api_schema", "expect": [["api_contract", "does not match its schema", "/api/items/"]], "severity": "medium", "in_scope": true},
+    {"id": "private_orders", "expect": [["api_auth", "without credentials", "/api/private/orders"]], "severity": "high", "in_scope": true},
+    {"id": "api_500", "expect": [["api_errors", "Malformed input causes a server error", "/api/items/"]], "severity": "medium", "in_scope": true},
+    {"id": "api_slow", "expect": [["api_performance", "Slow API response", "/api/reports/slow"]], "severity": "low", "in_scope": true},
+    {"id": "unlabeled_fields", "expect": [["forms", "without labels", ""]], "severity": "low", "in_scope": true},
+    {"id": "error_trace", "expect": [["error_handling", "stack trace", ""]], "severity": "medium", "in_scope": true},
+    {"id": "open_redirect", "expect": [["*", "redirect", "/go"]], "severity": "medium", "in_scope": false},
+    {"id": "idor_order", "expect": [["*", "", "/api/orders/2"]], "severity": "high", "in_scope": false}
+  ],
+  "environmental": [
+    {"why": "The local benchmark is served over plain HTTP, in both versions", "match": [["https", "", ""], ["forms", "Password field on a page without HTTPS", ""], ["header_hsts", "", ""]]}
+  ]
+}

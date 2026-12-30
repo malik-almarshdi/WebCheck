@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -231,11 +232,29 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
             if cred and job.get("target_origin"):
                 result["login"] = _authenticate(context, job, cred, out_dir, secrets)
                 cred = {}                                           # not kept for the rest of the run
-            for i, url in enumerate(job.get("pages", [])[: int(job.get("max_pages", 20))]):
+            queue = [u for u in job.get("pages", []) if isinstance(u, str)]
+            seen = {_page_key(u) for u in queue}
+            kinds: dict[str, int] = {}
+            i = 0
+            while queue and i < int(job.get("max_pages", 20)):
                 if time.monotonic() > deadline:
                     result["stopped"] = "time limit"
                     break
-                result["pages"].append(_visit(context, i, url, job, out_dir, secrets))
+                url = queue.pop(0)
+                rec = _visit(context, i, url, job, out_dir, secrets)
+                result["pages"].append(rec)
+                i += 1
+                if job.get("crawl") and job.get("target_origin"):          # signed-in, same-origin discovery
+                    for link in rec.get("links") or []:
+                        key = _page_key(link)
+                        if key in seen or not _crawlable(link, job["target_origin"]):
+                            continue
+                        seen.add(key)
+                        kind = _pattern(link)
+                        if kinds.get(kind, 0) >= PER_PATTERN:
+                            continue
+                        kinds[kind] = kinds.get(kind, 0) + 1
+                        queue.append(link.split("#", 1)[0])
             if job.get("restricted_paths") and job.get("target_origin"):
                 result["restricted"] = [_restricted(context, job, p) for p in job["restricted_paths"][:20]]
             result["cookies"] = [{"name": c["name"][:80], "domain": c["domain"][:200], "path": c["path"][:200],
@@ -258,6 +277,34 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
     return 0
 
 
+SKIP_LINK = re.compile(r"(log-?out|sign-?out|delete|remove|destroy|revoke|deactivate|unsubscribe|reset)", re.I)
+SKIP_EXT = re.compile(r"\.(pdf|zip|gz|tar|png|jpe?g|gif|svg|webp|ico|css|js|json|xml|txt|csv|xlsx?|docx?)(\?|$)", re.I)
+
+
+def _page_key(url: str) -> str:
+    return url.split("#", 1)[0].rstrip("/")
+
+
+_ID_SEGMENT = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|\d+)$", re.I)
+
+
+def _pattern(url: str) -> str:
+    """The page's route with ids replaced (/websites/<id>), query names without values: one kind of page."""
+    from urllib.parse import parse_qsl, urlsplit
+    p = urlsplit(url)
+    path = "/".join("{id}" if _ID_SEGMENT.match(seg) else seg for seg in p.path.split("/"))
+    return path + "?" + "&".join(sorted(k for k, _ in parse_qsl(p.query, keep_blank_values=True)))
+
+
+PER_PATTERN = 2          # pages of one kind visited at most (a list of 50 websites is not 50 kinds of page)
+
+
+def _crawlable(url: str, origin: str) -> bool:
+    """Same origin, an HTML-looking page, and nothing that sounds like an action (crawling only reads)."""
+    return (_origin(url) == origin.lower() and not SKIP_LINK.search(url) and not SKIP_EXT.search(url.split("#")[0])
+            and url.lower().startswith(("http://", "https://")))
+
+
 def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str]) -> dict:
     page = context.new_page()
     rec: dict = {"url": url, "console": [], "page_errors": [], "failed_requests": [], "http_errors": []}
@@ -278,6 +325,12 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
         rec["title"] = page.title()[:300]
         rec["links"] = page.eval_on_selector_all("a[href]", "els => els.slice(0, 500).map(e => e.href)")
         rec["inventory"] = page.evaluate(INVENTORY)
+        if job.get("responsive") and i < 15:                 # a phone-sized viewport: wider content overflows
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(150)
+            rec["mobile_overflow"] = page.evaluate(
+                "() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth)")
+            page.set_viewport_size({"width": 1280, "height": 900})
         if job.get("html", True):
             html = page.content()[:MAX_HTML]
             name = f"page-{i}.html"
@@ -356,6 +409,11 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     out: dict = {"kind": kind, "url": login_url}
     try:
         page.goto(login_url, wait_until="load")
+        try:                                     # the sign-in page is checked like any other page (forms)
+            out["inventory"] = page.evaluate(INVENTORY)
+            out["page_url"] = page.url
+        except Exception:                        # noqa: BLE001
+            pass
         user_sel = cred.get("username_selector") or "input[type=email], input[name*=user i], input[name*=email i], input[type=text]"
         pass_sel = cred.get("password_selector") or "input[type=password]"
         page.locator(user_sel).first.fill(str(cred.get("username", "")))
