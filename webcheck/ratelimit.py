@@ -18,11 +18,18 @@ the value with the application's secret key (personal data stays out of the
 table, and keys cannot be reversed by guessing).
 
 Rows older than two windows are deleted by the maintenance thread.
+
+That counter is an estimate, which is right for request rates but not for a
+lockout threshold: failures that straddle a window boundary can be weighted
+below the limit (issue #5). The sign-in lockout therefore uses
+``FailureLock`` below: an exact count at one-second resolution, with each
+attempt reserved before the password is checked.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import time
 
 from sqlalchemy import text
@@ -87,6 +94,76 @@ class SharedRateLimiter:
     def reset(self, key: str) -> None:
         with self.db.session() as s:
             s.execute(text("DELETE FROM rate_limits WHERE bucket = :b"), {"b": self.bucket(key)})
+
+
+# pg_advisory_xact_lock(int, int) form: its key space is separate from the single-bigint form the
+# scan queue uses (QUEUE_LOCK_KEY), so the two can never wait on each other.
+_LOCK_CLASS = 0x57434C4B                      # "WCLK"
+_LOCK_BUCKET = text("SELECT pg_advisory_xact_lock(:cls, hashtext(:b))")
+_EXPIRE = text("DELETE FROM rate_limits WHERE bucket = :b AND window_start <= :cut")
+_SUM = text("SELECT coalesce(sum(hits), 0) FROM rate_limits WHERE bucket = :b AND window_start > :cut")
+
+
+class FailureLock:
+    """Exact failure count per key over a sliding window, for the sign-in lockout (issue #5).
+
+    Rows in ``rate_limits`` (bucket = name + HMAC of the key, as above) hold the number of failures
+    recorded in each whole second (``window_start`` = epoch second). A failure recorded in second
+    ``t`` counts while the current second is below ``t + window``: the window is exact to the
+    second, the same on both sides of any boundary.
+
+    ``reserve`` is the only way to record a failure, and it is taken *before* the password is
+    checked: in one transaction, under an advisory lock for this key only, it counts the failures
+    still in the window and, if there are fewer than ``limit``, records one more and returns True.
+    The caller then checks the password and calls ``reset`` on success (which also removes this
+    reservation); on failure the reservation stays as the recorded failure. So at most ``limit``
+    password checks per key can start in any window, however many requests arrive at once, in
+    however many processes.
+
+    A refused attempt records nothing, so a locked key unlocks ``window`` seconds after the
+    failures that locked it; hammering it does not extend the lock (no lock longer than
+    ``window`` from a burst). ``clock`` can be replaced for tests.
+    """
+
+    def __init__(self, db, secret: str, name: str, limit: int, window: int, clock=time.time):
+        if limit < 1 or window < 1:
+            raise ValueError("limit and window must be at least 1")
+        self._buckets = SharedRateLimiter(db, secret, name, limit, window)
+        self.db, self.name, self.limit, self.window, self.clock = db, name, limit, window, clock
+
+    def bucket(self, key: str) -> str:
+        return self._buckets.bucket(key)
+
+    def _cut(self, now: float | None) -> tuple[int, int]:
+        sec = math.floor(self.clock() if now is None else now)
+        return sec, sec - self.window              # rows with window_start <= cut have expired
+
+    def reserve(self, key: str, now: float | None = None) -> bool:
+        """Record one attempt as a failure if the key is not locked; False (nothing recorded) if it is."""
+        sec, cut = self._cut(now)
+        b = self.bucket(key)
+        with self.db.session() as s:
+            s.execute(_LOCK_BUCKET, {"cls": _LOCK_CLASS, "b": b})       # one reservation per key at a time
+            s.execute(_EXPIRE, {"b": b, "cut": cut})                     # keeps each key's rows to the window
+            if s.execute(_SUM, {"b": b, "cut": cut}).scalar_one() >= self.limit:
+                return False
+            s.execute(_UPSERT, {"bucket": b, "start": sec})
+            return True
+
+    def count(self, key: str, now: float | None = None) -> int:
+        sec, cut = self._cut(now)
+        with self.db.session() as s:
+            return int(s.execute(_SUM, {"b": self.bucket(key), "cut": cut}).scalar_one())
+
+    def locked(self, key: str, now: float | None = None) -> bool:
+        return self.count(key, now) >= self.limit
+
+    def reset(self, key: str) -> None:
+        """Forget every recorded failure for the key (a successful sign-in)."""
+        b = self.bucket(key)
+        with self.db.session() as s:
+            s.execute(_LOCK_BUCKET, {"cls": _LOCK_CLASS, "b": b})
+            s.execute(text("DELETE FROM rate_limits WHERE bucket = :b"), {"b": b})
 
 
 def purge_old(db, older_than_seconds: int = 2 * 24 * 3600) -> int:

@@ -1,0 +1,309 @@
+"""Issue #5: the sign-in lockout counts failures exactly, across window boundaries and under concurrency.
+
+Every test fixes the clock (``FailureLock.clock`` / ``now=``): nothing here depends on wall time or sleeps.
+"""
+import threading
+
+import pytest
+from sqlalchemy import text
+
+from test_auth import PASSWORD, login, make_app, register, signed_in, user_row
+from webcheck import auth as auth_mod
+from webcheck.ratelimit import FailureLock, SharedRateLimiter, purge_old
+
+WINDOW = auth_mod.LOCK_MINUTES * 60                     # 900 s
+LIMIT = auth_mod.MAX_FAILED                             # 10
+BOUNDARY = 1_800_000_000 - 1_800_000_000 % WINDOW + WINDOW   # an exact multiple of the old 900 s window
+WRONG = "wrong-password-123"
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = float(t)
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture()
+def app(db, tmp_path):
+    a = make_app(db, tmp_path)
+    a.clock = Clock(BOUNDARY - 100)
+    a.extensions["webcheck_auth"].failures.clock = a.clock
+    yield a
+    a.extensions["webcheck_jobs"].shutdown(timeout=30)
+    a.extensions["webcheck_db"].dispose()
+
+
+def fail(app, email="ana@example.com", n=1):
+    return [login(app.test_client(), email=email, password=WRONG).status_code for _ in range(n)]
+
+
+def locked(app, email="ana@example.com", password=PASSWORD):
+    r = login(app.test_client(), email=email, password=password)
+    return r.status_code == 429 and "Too many failed sign-ins" in r.get_data(as_text=True)
+
+
+# ---- root cause ------------------------------------------------------------------------------------------
+def test_the_old_estimate_missed_the_threshold_at_a_boundary(db):
+    """The CI failure, reproduced on the old counter: 6 failures before 00:30:00, 4 after, weighted 9.994."""
+    old = SharedRateLimiter(db, "secret", "old-login-fail", LIMIT, WINDOW)
+    for i in range(6):
+        old.hit("a@example.com", now=BOUNDARY - 1.1 + i * 0.18)
+    for i in range(4):
+        old.hit("a@example.com", now=BOUNDARY + 0.03 + i * 0.18)
+    assert not old.exceeded("a@example.com", now=BOUNDARY + 0.93)          # the defect
+    new = FailureLock(db, "secret", "new-login-lock", LIMIT, WINDOW)
+    for i in range(6):
+        assert new.reserve("a@example.com", now=BOUNDARY - 1.1 + i * 0.18)
+    for i in range(4):
+        assert new.reserve("a@example.com", now=BOUNDARY + 0.03 + i * 0.18)
+    assert new.locked("a@example.com", now=BOUNDARY + 0.93)
+    assert not new.reserve("a@example.com", now=BOUNDARY + 0.93)
+
+
+# ---- boundaries and the exact threshold ------------------------------------------------------------------
+@pytest.mark.parametrize("before", range(LIMIT + 1))
+def test_failures_either_side_of_a_15_minute_boundary_lock_at_exactly_the_threshold(app, before):
+    register(app.test_client())
+    app.clock.t = BOUNDARY - 0.5                        # `before` failures in the last second before it ...
+    assert fail(app, n=before) == [401] * before
+    app.clock.t = BOUNDARY + 0.25                       # ... the rest just after it
+    assert fail(app, n=LIMIT - before) == [401] * (LIMIT - before)
+    assert locked(app)                                  # the 11th, even with the right password
+
+
+def test_one_below_the_threshold_still_signs_in_and_resets(app, db):
+    register(app.test_client())
+    assert fail(app, n=LIMIT - 1) == [401] * (LIMIT - 1)
+    c = app.test_client()
+    login(c)
+    assert signed_in(c) and user_row(db, "ana@example.com").failed_logins == 0
+    svc = app.extensions["webcheck_auth"]
+    assert svc.failures.count("ana@example.com") == 0                # the success removed every failure
+    assert fail(app, n=LIMIT - 1) == [401] * (LIMIT - 1)            # a fresh allowance, not 1 left
+    c = app.test_client()
+    login(c)
+    assert signed_in(c)
+
+
+def test_exactly_the_threshold_locks_even_the_right_password(app):
+    register(app.test_client())
+    assert fail(app, n=LIMIT) == [401] * LIMIT
+    assert locked(app)
+    assert fail(app, n=3) == [429] * 3
+
+
+# ---- expiry, recovery and no lock extension --------------------------------------------------------------
+def test_the_lock_expires_exactly_one_window_after_the_failures(app):
+    register(app.test_client())
+    t0 = BOUNDARY - 7.6
+    app.clock.t = t0
+    fail(app, n=LIMIT)                                  # all in second floor(t0)
+    app.clock.t = t0 + WINDOW - 1                       # still inside the window
+    assert locked(app)
+    app.clock.t = float(int(t0) + WINDOW)               # the second those failures expire
+    c = app.test_client()
+    login(c)
+    assert signed_in(c)
+
+
+def test_spread_failures_expire_one_by_one(app):
+    register(app.test_client())
+    for i in range(LIMIT):                              # one failure per second
+        app.clock.t = BOUNDARY - 5 + i
+        fail(app)
+    app.clock.t = BOUNDARY - 5 + WINDOW - 1
+    assert locked(app)
+    app.clock.t = BOUNDARY - 5 + WINDOW                 # the first has expired: exactly one more attempt
+    assert fail(app) == [401]
+    assert locked(app)                                  # which, failing, locks again
+
+
+def test_hammering_a_locked_address_does_not_extend_or_grow_the_lock(app, db, monkeypatch):
+    register(app.test_client())
+    monkeypatch.setattr(app.extensions["webcheck_auth"].limiter, "limit", 1000)   # not the per-IP limit here
+    app.clock.t = BOUNDARY
+    fail(app, n=LIMIT)
+    for k in range(1, 40):                              # refused attempts across the whole window
+        app.clock.t = BOUNDARY + k * 20
+        assert locked(app, password=WRONG)
+    svc = app.extensions["webcheck_auth"]
+    with db.session() as s:
+        hits = s.scalar(text("select sum(hits) from rate_limits where bucket = :b"),
+                        {"b": svc.failures.bucket("ana@example.com")})
+    assert hits == LIMIT                                # refused attempts record nothing
+    app.clock.t = BOUNDARY + WINDOW                     # unlocks on time despite the hammering
+    c = app.test_client()
+    login(c)
+    assert signed_in(c)
+
+
+# ---- concurrency -----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("email", ["ana@example.com", "ghost@example.com"])
+def test_concurrent_attempts_never_get_more_than_the_threshold_of_password_checks(app, db, monkeypatch, email):
+    register(app.test_client())
+    svc = app.extensions["webcheck_auth"]
+    checks, lock = [], threading.Lock()
+    real = auth_mod.check_password_hash
+
+    def counting(h, p):
+        with lock:
+            checks.append(1)
+        return real(h, p)
+    monkeypatch.setattr(auth_mod, "check_password_hash", counting)
+    n = 3 * LIMIT
+    barrier, codes = threading.Barrier(n), []
+
+    def attempt():
+        barrier.wait()
+        try:
+            svc.authenticate(email, WRONG, "10.0.0.9")
+            codes.append(200)
+        except auth_mod.AuthError as e:
+            codes.append(e.status)
+    threads = [threading.Thread(target=attempt) for _ in range(n)]
+    [t.start() for t in threads]
+    [t.join(60) for t in threads]
+    assert not any(t.is_alive() for t in threads)
+    assert sorted(codes) == [401] * LIMIT + [429] * (n - LIMIT)
+    assert len(checks) == LIMIT                         # the old check-then-count let all 30 through
+    assert svc.failures.count(email) == LIMIT
+    if email == "ana@example.com":
+        assert user_row(db, email).failed_logins == LIMIT
+
+
+def test_the_count_is_shared_by_separate_processes(db, tmp_path):
+    a1, a2 = make_app(db, tmp_path), make_app(db, tmp_path)
+    clock = Clock(BOUNDARY)
+    try:
+        for a in (a1, a2):
+            a.extensions["webcheck_auth"].failures.clock = clock
+        register(a1.test_client())
+        for i in range(LIMIT):
+            assert login((a1 if i % 2 else a2).test_client(), password=WRONG).status_code == 401
+        for a in (a1, a2):
+            r = login(a.test_client())
+            assert r.status_code == 429 and "Too many failed sign-ins" in r.get_data(as_text=True)
+    finally:
+        for a in (a1, a2):
+            a.extensions["webcheck_jobs"].shutdown(timeout=30)
+            a.extensions["webcheck_db"].dispose()
+
+
+# ---- enumeration -----------------------------------------------------------------------------------------
+def test_real_and_unknown_addresses_answer_identically_at_every_step(app):
+    import re
+    register(app.test_client(), email="real@example.com")
+
+    def run(email):
+        out = []
+        for _ in range(LIMIT + 2):
+            r = login(app.test_client(), email=email, password=WRONG)
+            page = re.sub(r'name="csrf_token" value="[^"]+"', "X", r.get_data(as_text=True))
+            out.append((r.status_code, page.replace(email, "EMAIL")))
+        return out
+    real, ghost = run("real@example.com"), run("ghost@example.com")
+    assert real == ghost
+    assert [c for c, _ in real] == [401] * LIMIT + [429, 429]
+
+
+# ---- per-IP limit ----------------------------------------------------------------------------------------
+def test_the_per_ip_limit_still_applies_first_and_records_no_address_failure(app, monkeypatch):
+    register(app.test_client())
+    svc = app.extensions["webcheck_auth"]
+    monkeypatch.setattr(svc.limiter, "limit", 3)
+    assert fail(app, n=3) == [401] * 3
+    r = login(app.test_client(), password=WRONG)
+    assert r.status_code == 429 and "Too many sign-in attempts" in r.get_data(as_text=True)
+    assert svc.failures.count("ana@example.com") == 3   # the IP refusal did not reserve a failure
+
+
+# ---- persistence, privacy, the app role, purge -----------------------------------------------------------
+def test_the_lock_is_stored_hashed_survives_restart_and_is_purged(db, tmp_path):
+    past = 1_700_000_100                                # 2023: old enough for the real-clock purge
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(past))
+    for _ in range(LIMIT):
+        assert lock.reserve("Victim@Example.com ")
+    again = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(past + 1))   # "restart"
+    assert again.locked("victim@example.com") and not again.reserve("VICTIM@example.com")
+    with db.session() as s:
+        rows = s.execute(text("select bucket, window_start, hits from rate_limits")).all()
+    assert rows == [(lock.bucket("victim@example.com"), past, LIMIT)]
+    assert "victim" not in rows[0][0].lower()
+    assert purge_old(db, older_than_seconds=0) == 1     # whole-second epoch rows: the existing purge works
+
+
+def test_a_rolled_back_reservation_records_nothing(db, monkeypatch):
+    lock = FailureLock(db, "secret", "login-lock", 1, WINDOW, clock=Clock(BOUNDARY))
+    from webcheck import ratelimit
+    monkeypatch.setattr(ratelimit, "_UPSERT", text("SELECT 1/0"))
+    from sqlalchemy.exc import DataError
+    with pytest.raises(DataError):                      # division by zero after the count was read
+        lock.reserve("a@example.com")
+    monkeypatch.undo()
+    assert lock.count("a@example.com") == 0 and lock.reserve("a@example.com")
+
+
+def test_the_app_role_can_reserve_and_reset(db, app_role_url):
+    from webcheck.db import Database
+    app_db = Database(app_role_url)
+    try:
+        lock = FailureLock(app_db, "secret", "login-lock", 2, WINDOW, clock=Clock(BOUNDARY))
+        assert lock.reserve("a@example.com") and lock.reserve("a@example.com")
+        assert not lock.reserve("a@example.com")
+        lock.reset("a@example.com")
+        assert lock.count("a@example.com") == 0
+    finally:
+        app_db.dispose()
+
+
+def test_invalid_limits_are_refused(db):
+    with pytest.raises(ValueError):
+        FailureLock(db, "s", "x", 0, WINDOW)
+    with pytest.raises(ValueError):
+        FailureLock(db, "s", "x", 1, 0)
+
+
+def test_count_and_locked_use_the_same_exact_window_as_reserve(db):
+    lock = FailureLock(db, "secret", "login-lock", 2, WINDOW)
+    lock.reserve("k", now=BOUNDARY + 0.9)
+    lock.reserve("k", now=BOUNDARY + 0.1)               # both in second BOUNDARY
+    assert lock.count("k", now=BOUNDARY + WINDOW - 0.01) == 2 and lock.locked("k", now=BOUNDARY + WINDOW - 0.01)
+    assert lock.count("k", now=BOUNDARY + WINDOW) == 0 and not lock.locked("k", now=BOUNDARY + WINDOW)
+
+
+def test_a_reservation_waits_for_one_in_progress_and_sees_its_failures(db):
+    """Deterministic version of the race: without the per-address lock, the second reservation would read
+    the count before the first commits and both would pass (two password checks for one remaining slot)."""
+    import time as _t
+
+    from webcheck import ratelimit
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    b = lock.bucket("a@example.com")
+    holder = db.engine.connect()
+    tx = holder.begin()
+    holder.execute(ratelimit._LOCK_BUCKET, {"cls": ratelimit._LOCK_CLASS, "b": b})
+    holder.execute(text("INSERT INTO rate_limits (bucket, window_start, hits) VALUES (:b, :s, :n)"),
+                   {"b": b, "s": BOUNDARY, "n": LIMIT})              # a full window, not yet committed
+    pid = holder.execute(text("select pg_backend_pid()")).scalar_one()
+    result = []
+    t = threading.Thread(target=lambda: result.append(lock.reserve("a@example.com")))
+    t.start()
+    try:
+        deadline = _t.monotonic() + 20
+        with db.engine.connect() as probe:
+            while True:                                 # wait until PostgreSQL reports it blocked by us
+                if probe.execute(text("select exists (select 1 from pg_stat_activity "
+                                      "where :h = any(pg_blocking_pids(pid)))"), {"h": pid}).scalar_one():
+                    break
+                assert t.is_alive(), f"the reservation did not wait for the one in progress (got {result})"
+                assert _t.monotonic() < deadline, "the reservation never blocked"
+                probe.rollback()
+        tx.commit()
+    finally:
+        if tx.is_active:
+            tx.rollback()
+        holder.close()
+    t.join(20)
+    assert result == [False]                            # it saw the committed failures and refused

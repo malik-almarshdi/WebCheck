@@ -107,6 +107,7 @@ def test_login_attempt_limit_is_shared_between_processes(db, tmp_path):
 def test_lockout_does_not_reveal_whether_an_account_exists(app):
     register(app.test_client(), email="real@example.com")
     import webcheck.auth as auth_mod
+    app.extensions["webcheck_auth"].failures.clock = lambda: 1_800_000_100.0     # issue #5: no wall clock
     answers = {}
     for email in ("real@example.com", "ghost@example.com"):
         for _ in range(auth_mod.MAX_FAILED):
