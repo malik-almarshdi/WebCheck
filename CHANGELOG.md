@@ -22,7 +22,7 @@ Built on the sign-in lockout fix below (PR #6). Progress record: `docs/PROGRESS.
 - No migration. Counts use the existing `rate_limits` table (bucket prefix `login-lock:`); old `login-fail:` rows are ignored and purged. **Upgrading clears existing lockouts**; upgrades from releases with the old counter already require stopping every old instance (P1), so the two counters never run side by side.
 - **A success no longer frees the slots of guesses in flight** (Phase 1, closes I5-03): attempts are pending until their password check ends; a success clears recorded failures and its own attempt only. Reservations are single-use tokens.
 - **Real and unknown addresses run the same SQL statements** on a failed sign-in (closes I5-09).
-- **`python -m webcheck unlock-signin EMAIL`**: audited operator unlock (replaces the Python snippet in OPERATIONS.md).
+- **`python -m webcheck unlock-signin EMAIL`**: operator unlock of the recorded failures (attempts in flight keep counting until they finish), audited in the same transaction (replaces the Python snippet in OPERATIONS.md).
 - Accepted and documented: targeted lockout of an address remains possible by design (I5-08).
 
 ### Tests

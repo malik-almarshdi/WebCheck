@@ -258,9 +258,12 @@ def test_the_app_role_can_reserve_and_reset(db, app_role_url):
     app_db = Database(app_role_url)
     try:
         lock = FailureLock(app_db, "secret", "login-lock", 2, WINDOW, clock=Clock(BOUNDARY))
-        assert lock.reserve("a@example.com") and lock.reserve("a@example.com")
-        assert not lock.reserve("a@example.com")
-        lock.reset("a@example.com")
+        a, b = lock.reserve("a@example.com"), lock.reserve("a@example.com")
+        assert a and b and not lock.reserve("a@example.com")
+        lock.fail(a)
+        lock.succeed(b)                                                # every step works as the app role
+        lock.fail(lock.reserve("a@example.com"))
+        assert lock.reset("a@example.com") == (1, 0, 0)
         assert lock.count("a@example.com") == 0
     finally:
         app_db.dispose()
@@ -464,12 +467,46 @@ def test_an_attempt_that_never_reports_counts_until_the_window_passes(db):
     assert not lock.locked("k", now=BOUNDARY + WINDOW)
 
 
-def test_an_outcome_after_an_operator_reset_records_nothing(db):
+def test_an_unlock_clears_recorded_failures_and_leaves_attempts_in_flight(db):
     lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
-    r = lock.reserve("k")
-    lock.reset("k")                                                    # operator unlock
-    lock.fail(r)
-    assert lock.count("k") == 0
+    for _ in range(3):
+        lock.fail(lock.reserve("k"))
+    r = lock.reserve("k")                                              # a check still running
+    assert lock.reset("k") == (4, 1, 1)
+    lock.fail(r)                                                       # it fails after the unlock: counted
+    assert lock.count("k") == 1 and lock.pending("k") == 0
+
+
+def test_an_unlock_amid_a_sign_in_cannot_give_an_attacker_an_extra_check(db):
+    """Review P1A-01: the unlock used to delete pending entries; the real user's later success then took a
+    *new* guess's entry and freed a slot (11 checks in a window). Now the window allows exactly 10."""
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    for _ in range(LIMIT - 1):
+        lock.fail(lock.reserve("k"))
+    user = lock.reserve("k")                                           # the real user's check is running
+    lock.reset("k")                                                    # operator unlock meanwhile
+    checks = []
+    while (r := lock.reserve("k")) is not None:
+        checks.append(r)
+    lock.succeed(user)                                                 # the user signs in
+    while (r := lock.reserve("k")) is not None:
+        checks.append(r)
+    for r in checks:
+        lock.fail(r)
+    assert len(checks) == LIMIT and lock.locked("k")
+
+
+def test_an_unlock_whose_audit_record_fails_changes_nothing(db):
+    """Review P1A-02: the audit event is written in the reset's own transaction."""
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    for _ in range(LIMIT):
+        lock.fail(lock.reserve("k"))
+
+    def broken(s, before, after):
+        raise RuntimeError("audit insert failed")
+    with pytest.raises(RuntimeError):
+        lock.reset("k", record=broken)
+    assert lock.locked("k")
 
 
 def test_each_outcome_moves_only_its_own_attempt(db):
@@ -528,11 +565,11 @@ def test_the_unlock_command_clears_the_lock_and_is_audited(db):
     assert pending and lock.count("ana@example.com") == LIMIT + 1
     r = _cli(db, "unlock-signin", " ANA@example.com ", secret=SECRET)
     assert r.returncode == 0, r.stderr
-    assert "11 failed or in-flight sign-in(s) in the window before, 0 now." in r.stdout
-    assert lock.count("ana@example.com") == 0
+    assert "10 recorded failed sign-in(s) cleared; 1 sign-in(s) still in progress" in r.stdout
+    assert lock.count("ana@example.com") == 1 and not lock.locked("ana@example.com")
     with db.session() as s:
         row = s.execute(text("select details, client from audit_events where action = 'auth.unlock'")).one()
-    assert row.client == "cli" and row.details["before"] == LIMIT + 1 and row.details["after"] == 0
+    assert row.client == "cli" and row.details["before"] == LIMIT + 1 and row.details["after"] == 1
     assert "ana@example.com" not in str(row.details).lower()
 
 
