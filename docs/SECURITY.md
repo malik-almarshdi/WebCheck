@@ -288,6 +288,12 @@ stay blocked.
    uid). Public, private, metadata and the host's own addresses are unreachable from inside, at the
    kernel level: WebRTC, DNS, QUIC or a compromised renderer have nowhere to go. The single channel out
    is a Unix socket (a file) to the egress proxy, reached through an in-namespace relay.
+   **Private mounts (finding P3-00, Critical, found and fixed in Phase 3):** a network namespace does not
+   hide the filesystem, and in testing the sandbox could connect to PostgreSQL's Unix socket in `/tmp`
+   (and another host socket under `/run`). The sandbox now also gets its own mount namespace: `/tmp`,
+   `/var/tmp`, `/run` and `/dev/shm` are empty private tmpfs mounts (propagation private), and only the
+   run directory is bind-mounted back in (`/run/webcheck-run`). Tested from inside: no host socket
+   connects, `/tmp` is empty; without the private mounts the test fails and shows both host sockets.
 2. **Egress proxy** (`proxy.py`, one per run): HTTP `CONNECT` and absolute-form HTTP only. It resolves each
    host **once**, requires *every* address to pass `egress.decide()` (unchanged: public under the SSRF
    rules, or an approved internal target for an in-scope host; metadata, loopback and link-local never)
@@ -313,7 +319,8 @@ stay blocked.
 
 **Proof (automated):** `tests/test_browser_proxy_p3.py` (44: every never-allowed range, metadata names,
 IPv6 forms, DNS rebinding, pinning, scope, ports, malformed requests, limits, untrusted output) and
-`tests/e2e/test_browser_isolation.py` (4, real Chromium in the sandbox): direct connections from inside to
+`tests/e2e/test_browser_isolation.py` (5, real Chromium in the sandbox): host Unix sockets unreachable and
+shared directories empty from inside; direct connections from inside to
 public, private, metadata, host-loopback and host addresses all fail; a hostile page's image, iframe,
 fetch (IPv4 and IPv6), WebSocket, beacon, prefetch, metadata request and redirect never reach the
 forbidden service (its connection counter stays at 0); no service worker registers; an overstaying run

@@ -146,7 +146,7 @@ class BrowserRunner:
             sock = os.path.join(run_dir, "proxy.sock")
             proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident)
             proxy.start()
-            job = {**job, "socket": sock}
+            job = {**job, "socket": os.path.basename(sock)}       # inside: relative to the mounted run dir
             job_path = os.path.join(run_dir, "job.json")
             with open(job_path, "w", encoding="utf-8") as f:
                 json.dump(job, f)
@@ -157,7 +157,7 @@ class BrowserRunner:
                    "PYTHONDONTWRITEBYTECODE": "1"}
             if self.browsers_path:
                 env["PLAYWRIGHT_BROWSERS_PATH"] = self.browsers_path
-            cmd = ["unshare", "--user", "--map-root-user", "--net",
+            cmd = ["unshare", "--user", "--map-root-user", "--net", "--mount",
                    sys.executable, "-E", "-s", "-m", "webcheck.browser.sandbox", run_dir]
             if ident:
                 cmd = ["setpriv", f"--reuid={ident[0]}", f"--regid={ident[1]}", "--clear-groups",

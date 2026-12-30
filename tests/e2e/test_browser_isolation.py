@@ -123,6 +123,27 @@ def test_the_sandbox_has_no_network_but_its_own_loopback(world, tmp_path):
     assert secret.hits == 0
 
 
+def test_host_unix_sockets_and_shared_directories_are_hidden(world, tmp_path):
+    """Phase 3 finding P3-00: a network namespace does not hide filesystem sockets. In testing the sandbox
+    could reach PostgreSQL's socket in /tmp; private tmpfs mounts now hide /tmp, /var/tmp, /run, /dev/shm."""
+    import glob
+    site, secret, policy = world
+    host_sockets = [p for p in glob.glob("/tmp/.s.PGSQL.*") + glob.glob("/run/**/*.sock", recursive=True)
+                    + glob.glob("/var/run/postgresql/.s.PGSQL.*") + ["/var/run/docker.sock"]
+                    if not p.endswith(".lock")]
+    marker = os.path.join("/tmp", f"wcb-host-marker-{os.getpid()}")
+    open(marker, "w").close()
+    try:
+        r = _runner(tmp_path).run({"pages": [], "socket_probes": host_sockets,
+                                   "list_dirs": ["/tmp", "/var/tmp", "/dev/shm", "/run"]}, policy)
+    finally:
+        os.unlink(marker)
+    assert r.ok, (r.data, r.stderr)
+    assert not any(p["connected"] for p in r.data["socket_probes"]), r.data["socket_probes"]
+    assert r.data["listings"]["/tmp"] == [] and os.path.basename(marker) not in str(r.data["listings"])
+    assert r.data["listings"]["/run"] == ["webcheck-run"]
+
+
 def test_a_hostile_page_cannot_reach_forbidden_destinations(world, tmp_path):
     site, secret, policy = world
     base = f"http://127.0.0.1:{site.port}"

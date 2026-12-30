@@ -45,6 +45,26 @@ def _direct_probe(host: str, port: int) -> dict:
                 "errno": getattr(exc, "errno", None)}
 
 
+def _socket_probe(path: str) -> dict:
+    """Try a host service's Unix socket: must fail (private mounts hide them)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(path)
+        return {"path": path, "connected": True}
+    except OSError as exc:
+        return {"path": path, "connected": False, "error": exc.__class__.__name__}
+    finally:
+        s.close()
+
+
+def _listing(path: str):
+    try:
+        return sorted(os.listdir(path))[:100]
+    except OSError as exc:
+        return f"error: {exc.__class__.__name__}"
+
+
 def _bounded(items: list, item) -> None:
     if len(items) < MAX_EVENTS:
         items.append(item)
@@ -63,8 +83,10 @@ def run(run_dir: str) -> int:
     except OSError:
         result["interfaces"] = None
 
+    result["socket_probes"] = [_socket_probe(p) for p in job.get("socket_probes", [])]
+    result["listings"] = {d: _listing(d) for d in job.get("list_dirs", [])}
     from webcheck.browser.relay import Relay
-    relay = Relay(job["socket"]).start()
+    relay = Relay(os.path.join(run_dir, os.path.basename(job["socket"]))).start()
     secrets = [s for s in job.get("secrets", []) if isinstance(s, str) and len(s) >= 4]
     try:
         from playwright.sync_api import sync_playwright
