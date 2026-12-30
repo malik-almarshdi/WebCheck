@@ -271,8 +271,9 @@ class EgressProxy:
                 await self._reply(writer, 431, "request headers too large")
                 return
             text = head.decode("latin-1")
-            if "\n" in text.replace("\r\n", "") or "\r" in text.replace("\r\n", ""):
-                await self._reply(writer, 400, "bare CR or LF in the request head")     # review P3-15
+            bare = text.replace("\r\n", "")
+            if any(c in bare for c in "\r\n") or any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in bare):
+                await self._reply(writer, 400, "control characters in the request head")  # review P3-15/P3-20
                 return
             lines = text.split("\r\n")
             parts = lines[0].split(" ")
@@ -324,7 +325,7 @@ class EgressProxy:
                         return
                     seen_length = True
                     v = value.strip()
-                    length = int(v) if v.isdigit() else -1
+                    length = int(v) if v.isascii() and v.isdigit() else -1         # "²" is a digit, not ASCII
                     if not 0 <= length <= MAX_REQUEST_BODY:
                         await self._reply(writer, 413 if length > 0 else 400, "invalid or too large Content-Length")
                         return

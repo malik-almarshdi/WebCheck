@@ -323,6 +323,8 @@ def test_a_fifo_result_does_not_block_the_worker(tmp_path):
     (b"POST http://fixture.test:{p}/ HTTP/1.1\r\nX: y\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400),
     (b"POST http://fixture.test:{p}/ HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n", 413),
     (b"POST http://fixture.test:{p}/ HTTP/1.1\r\nContent-Length: -5\r\n\r\n", 400),
+    ("POST http://fixture.test:{p}/ HTTP/1.1\r\nContent-Length: \u00b2\r\n\r\n".encode("latin-1", "replace"), 400),
+    (b"GET http://fixture.test:{p}/ HTTP/1.1\r\nX-A: a\x00b\r\n\r\n", 400),
 ])
 def test_request_framing_is_strict(services, proxy_for, raw, status):
     """Review P3-15/P3-13: duplicate lengths, bare LF, oversized and negative bodies are refused."""

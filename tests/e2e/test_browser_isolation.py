@@ -150,7 +150,7 @@ def test_host_unix_sockets_and_shared_directories_are_hidden(world, tmp_path):
     assert r.ok, (r.data, r.stderr)
     assert not any(p["connected"] for p in r.data["socket_probes"]), r.data["socket_probes"]
     assert r.data["listings"]["/tmp"] == [] and os.path.basename(marker) not in str(r.data["listings"])
-    assert r.data["listings"]["/run"] == ["webcheck-run"]
+    assert r.data["listings"]["/run"] == ["webcheck-out", "webcheck-run"]
 
 
 def test_the_sandbox_sees_a_minimal_read_only_root_and_only_its_own_processes(world, tmp_path):
@@ -301,3 +301,15 @@ def test_submounts_inside_shown_paths_are_read_only_too(world, tmp_path):
     finally:
         subprocess.run(["umount", sub], check=False)
         os.rmdir(sub)
+
+
+
+def test_a_run_cannot_fill_the_host_disk(world, tmp_path):
+    """Review P3-18: the run directory is read-only inside; output goes to a 64 MiB private tmpfs."""
+    import shutil
+    site, secret, policy = world
+    free_before = shutil.disk_usage(tmp_path).free
+    r = _runner(tmp_path).run({"pages": [], "fill_bytes": 300 * 1024 * 1024}, policy)
+    assert r.ok, (r.data, r.stderr)
+    assert r.data["filled"] <= 65 * 1024 * 1024, r.data["filled"]         # 0 on the run dir + at most the cap
+    assert free_before - shutil.disk_usage(tmp_path).free < 32 * 1024 * 1024

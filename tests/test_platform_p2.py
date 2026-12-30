@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from test_auth import make_app
@@ -94,7 +95,7 @@ def test_the_app_role_sees_only_its_projects_environments(app, db, site, app_rol
     eve = client_for(app, "eve@example.com")
     epid = eve.post("/api/projects", json={"name": "Eve's"}).get_json()["project"]["id"]
     eve.post(f"/api/projects/{epid}/environments", json={"name": "Hidden"})
-    eng = create_engine(app_role_url)
+    eng = create_engine(make_url(app_role_url).set(drivername="postgresql+psycopg"))
     try:
         with eng.begin() as conn:
             conn.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(uid(db, "ana@example.com"))})
@@ -212,7 +213,7 @@ def test_the_app_role_cannot_write_evidence_and_rls_scopes_reads(app, db, site, 
     eve = client_for(app, "eve@example.com")
     ewid = eve.post("/api/websites", json={"url": site + "/eve"}).get_json()["website"]["id"]
     EvidenceWriter(db).add(_scan(db, ewid), "text", "b.txt", "hidden")
-    eng = create_engine(app_role_url)
+    eng = create_engine(make_url(app_role_url).set(drivername="postgresql+psycopg"))
     try:
         with eng.begin() as conn:
             conn.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(uid(db, "ana@example.com"))})

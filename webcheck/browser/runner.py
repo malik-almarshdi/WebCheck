@@ -181,23 +181,24 @@ class BrowserRunner:
         app = os.path.realpath(ROOT)                      # never a path that is, or contains, the app directory
         return [p for p in out if not (app == p or app.startswith(p.rstrip("/") + "/"))]
 
-    _socket_check: list | None = None
-
     def _sockets_in_shown_paths(self) -> list[str]:
-        """Review P3-11: a read-only mount does not stop connect(); no socket may live where the sandbox looks."""
-        if self._socket_check is None:
-            found = []
-            for top in [CODE_PACKAGE, *self.read_only_paths()]:
-                for dirpath, _dirs, filenames in os.walk(top):
-                    for name in filenames:
-                        p = os.path.join(dirpath, name)
-                        try:
-                            if os.path.stat.S_ISSOCK(os.lstat(p).st_mode):
-                                found.append(p)
-                        except OSError:
-                            continue
-            self._socket_check = found
-        return self._socket_check
+        """Review P3-11/P3-19: a read-only mount does not stop connect(); no socket may live where the sandbox
+        looks. Checked before every run (not cached), over every shown path except /usr, which only root can
+        change and which is too large to walk per run."""
+        from webcheck.browser.sandbox import ETC_FILES
+        found = []
+        for top in [CODE_PACKAGE, *self.read_only_paths(), *(os.path.join("/etc", f) for f in ETC_FILES)]:
+            if not os.path.isdir(top) or os.path.islink(top):
+                continue
+            for dirpath, _dirs, filenames in os.walk(top):
+                for name in filenames:
+                    p = os.path.join(dirpath, name)
+                    try:
+                        if os.path.stat.S_ISSOCK(os.lstat(p).st_mode):
+                            found.append(p)
+                    except OSError:
+                        continue
+        return found
 
     def run(self, job: dict, policy: EgressPolicy, resolver=None) -> RunResult:
         problem = self.available()

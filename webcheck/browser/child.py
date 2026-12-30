@@ -79,6 +79,22 @@ def _writable(path: str) -> bool:
         return False
 
 
+def _fill(directory: str, total: int) -> int:
+    written, chunk = 0, b"\0" * (1 << 20)
+    try:
+        with open(os.path.join(directory, "fill.bin"), "wb") as f:
+            while written < total:
+                f.write(chunk)
+                written += len(chunk)
+    except OSError:
+        pass
+    try:
+        os.unlink(os.path.join(directory, "fill.bin"))
+    except OSError:
+        pass
+    return written
+
+
 def _spawn_escapee(token: str) -> None:
     if os.fork() == 0:
         os.setsid()
@@ -112,10 +128,12 @@ def _bounded(items: list, item) -> None:
         items.append(item)
 
 
-def run(run_dir: str) -> int:
+def run(run_dir: str, write_dir: str | None = None) -> int:
+    """``run_dir``: the job (read-only inside the sandbox); ``write_dir``: where results go (a capped tmpfs)."""
     with open(os.path.join(run_dir, "job.json"), encoding="utf-8") as f:
         job = json.load(f)
-    out_dir = os.path.join(run_dir, "out")
+    write_dir = write_dir or run_dir
+    out_dir = os.path.join(write_dir, "out")
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
     result: dict = {"ok": False, "direct_probes": [], "pages": [], "page_probes": []}
     result["direct_probes"] = [_direct_probe(h, int(p)) for h, p in job.get("direct_probes", [])]
@@ -130,6 +148,9 @@ def run(run_dir: str) -> int:
     result["root_entries"] = sorted(os.listdir("/"))
     result["write_root"] = _writable("/webcheck-write-test")
     result["writable"] = {p: _writable(os.path.join(p, "webcheck-write-test")) for p in job.get("write_paths", [])}
+    if job.get("fill_bytes"):                       # tests: try to fill the disk (review P3-18)
+        result["filled"] = _fill(os.path.join(run_dir), int(job["fill_bytes"])) + \
+            _fill(write_dir, int(job["fill_bytes"]))
     if job.get("rename_ctl"):                       # tests: the socket directory must not be replaceable (P3-14)
         try:
             os.rename(os.path.join(os.path.dirname(run_dir), "ctl"), os.path.join(run_dir, "stolen-ctl"))
@@ -175,10 +196,10 @@ def run(run_dir: str) -> int:
         result["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:300] if str(exc) else ''}"
     finally:
         relay.stop()
-    tmp = os.path.join(run_dir, "results.json.tmp")
+    tmp = os.path.join(write_dir, "results.json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(result, f)
-    os.replace(tmp, os.path.join(run_dir, "results.json"))
+    os.replace(tmp, os.path.join(write_dir, "results.json"))
     return 0
 
 
@@ -253,4 +274,4 @@ def _page_probes(context, urls: list[str], origin: str | None) -> list[dict]:
 
 
 if __name__ == "__main__":
-    raise SystemExit(run(sys.argv[1]))
+    raise SystemExit(run(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None))

@@ -26,6 +26,7 @@ import fcntl
 import os
 import platform
 import socket
+import stat
 import struct
 import sys
 
@@ -34,6 +35,9 @@ INNER_UID = INNER_GID = 1000
 NEW_ROOT = "/run/webcheck-root"            # built on a private tmpfs over /run before pivoting
 RUN_MOUNT = "/run/webcheck-run"            # the run directory, inside the new root
 CODE_MOUNT = "/opt/webcheck-code"          # only the `webcheck` package is bound under it (review P3-09)
+OUT_MOUNT = "/run/webcheck-out"            # the child's only writable output: a size-limited private tmpfs (P3-18)
+OUT_SIZE, OUT_INODES = 64 * 1024 * 1024, 1024
+_OUT_FILE = __import__("re").compile(r"^(page|shot)-\d{1,4}\.(html|png)$")
 ETC_FILES = ("passwd", "group", "nsswitch.conf", "hosts", "localtime", "ld.so.cache", "ld.so.conf",
              "ld.so.conf.d", "fonts", "ssl", "ca-certificates", "alternatives", "mime.types", "os-release")
 DEV_NODES = ("null", "zero", "full", "random", "urandom")
@@ -134,6 +138,7 @@ def build_root(run_dir: str, ro_paths: list[str], code_package: str) -> None:
         os.makedirs(r + "/proc", exist_ok=True)
         _mount("proc", r + "/proc", "proc", MS_NOSUID | MS_NODEV)          # this PID namespace only
         os.makedirs(r + RUN_MOUNT, exist_ok=True)
+        os.makedirs(r + OUT_MOUNT, exist_ok=True)          # mounted after the root becomes read-only
         _mount(f"/proc/self/fd/{keep}", r + RUN_MOUNT, None, MS_BIND)
     finally:
         os.close(keep)
@@ -145,6 +150,61 @@ def build_root(run_dir: str, ro_paths: list[str], code_package: str) -> None:
     _check(_libc.umount2(b"/.oldroot", MNT_DETACH), "umount old root")
     os.rmdir("/.oldroot")
     _mount(None, "/", None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)   # the root dir itself
+    # review P3-18: the run directory (on the host's disk) is read-only while the child runs; the child writes
+    # only to a private tmpfs capped in bytes and files, copied out with limits when it is done
+    _mount(None, RUN_MOUNT, None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
+    _mount("tmpfs", OUT_MOUNT, "tmpfs", MS_NOSUID | MS_NODEV, f"mode=0755,size={OUT_SIZE},nr_inodes={OUT_INODES}")
+
+
+def _copy_untrusted(src_dir_fd: int, name: str, dst_dir: str, limit: int) -> int:
+    """Copy one regular file the child wrote, never through a link, FIFO or device, within ``limit``."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src_dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return 0
+        data = os.read(fd, limit + 1)
+        if len(data) > limit:
+            return 0
+    finally:
+        os.close(fd)
+    out = os.open(os.path.join(dst_dir, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(out, data)
+    finally:
+        os.close(out)
+    return len(data)
+
+
+def copy_outputs(dst: str, total_limit: int = OUT_SIZE) -> None:
+    """After the child exits: results.json and out/<page|shot>-N.<html|png> only, within the byte budget."""
+    _mount(None, RUN_MOUNT, None, MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NODEV)      # writable again, for us only
+    nofollow_dir = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    src = os.open(OUT_MOUNT, nofollow_dir)
+    budget = total_limit
+    try:
+        try:
+            budget -= _copy_untrusted(src, "results.json", dst, min(20 * 1024 * 1024, budget))
+        except OSError:
+            return
+        try:
+            out_fd = os.open("out", nofollow_dir, dir_fd=src)
+        except OSError:
+            return
+        try:
+            os.makedirs(os.path.join(dst, "out"), mode=0o700, exist_ok=True)
+            for name in sorted(os.listdir(out_fd))[:500]:
+                if budget <= 0:
+                    break
+                if _OUT_FILE.match(name):
+                    try:
+                        budget -= _copy_untrusted(out_fd, name, os.path.join(dst, "out"), min(10 * 1024 * 1024, budget))
+                    except OSError:
+                        continue
+        finally:
+            os.close(out_fd)
+    finally:
+        os.close(src)
 
 
 def loopback_up() -> None:
@@ -164,8 +224,9 @@ def main(argv: list[str]) -> int:
     pid = os.fork()                          # PID 1 stays as the reaper; its exit ends the whole namespace
     if pid == 0:
         os.execvpe("unshare", ["unshare", "--user", f"--map-user={INNER_UID}", f"--map-group={INNER_GID}",
-                               sys.executable, "-E", "-s", "-m", "webcheck.browser.child", RUN_MOUNT + "/work"],
-                   {**os.environ, "HOME": RUN_MOUNT, "TMPDIR": "/tmp"})
+                               sys.executable, "-E", "-s", "-m", "webcheck.browser.child", RUN_MOUNT + "/work",
+                               OUT_MOUNT],
+                   {**os.environ, "HOME": "/tmp", "TMPDIR": "/tmp"})
     status = 0
     while True:                              # reap everything; return when the child is done
         try:
@@ -175,6 +236,10 @@ def main(argv: list[str]) -> int:
         if done == pid:
             status = os.waitstatus_to_exitcode(st)
             break
+    try:
+        copy_outputs(RUN_MOUNT + "/work")
+    except OSError:
+        status = status or 1
     return status if status >= 0 else 1      # returning kills every remaining process of the run
 
 

@@ -12,6 +12,7 @@ import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
 import log_safety
 from config import ConfigError, load_settings
@@ -229,7 +230,7 @@ def test_the_app_role_sees_only_its_projects_credentials(app, db, site, app_role
     eve = client_for(app, "eve@example.com")
     epid = eve.post("/api/projects", json={"name": "Eve"}).get_json()["project"]["id"]
     eve.post(f"/api/projects/{epid}/credentials", json={**_form(), "name": "Eve's"})
-    eng = create_engine(app_role_url)
+    eng = create_engine(make_url(app_role_url).set(drivername="postgresql+psycopg"))
     try:
         with eng.begin() as conn:
             conn.execute(text("select set_config('webcheck.user_id', :u, true)"),

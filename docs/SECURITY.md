@@ -350,7 +350,14 @@ service-worker removal the hostile-page test fails.
 | P3-14 | Low | (re-review) The child owned the run directory and could swap `ctl/` for a link, so root deleted a file named `proxy.sock` elsewhere | **Fixed:** the run directory is root-owned (0711); the child owns only `work/`; tested that renaming `ctl` fails |
 | P3-15 | Low | (re-review) Duplicate `Content-Length` and bare-LF headers were forwarded; read errors escaped as task exceptions | **Fixed:** refused (400) before any upstream connection; errors caught; tested |
 | P3-16 | Info | (re-review) `/tmp` was mounted after the binds | **Fixed:** mounted first |
+| P3-18 | Medium | (third review) No disk quota: a run could write hundreds of MiB into its run directory on the worker's disk | **Fixed:** the run directory is read-only inside the sandbox; the child writes only to a private tmpfs (64 MiB, 1024 files); the sandbox's init copies back only `results.json` and `out/<page|shot>-N.<html|png>`, regular files only, within that budget. Tested: a 300 MiB fill writes at most the cap, and nothing to the run directory |
+| P3-19 | Low | (third review) The socket check was cached per runner, and skipped the bound `/etc` entries | **Fixed:** checked before every run, including `/etc` entries; `/usr` excluded (root-owned, too large to walk per run) |
+| P3-20 | Info | (third review) A non-ASCII digit in `Content-Length` raised an error; a NUL byte in a header was forwarded | **Fixed:** ASCII digits only; control characters in the head refused (400); tested |
 | P3-17 | Info | (re-review) If the worker process itself dies, `unshare --kill-child` does not fire | **Open (deployment):** run workers in a systemd service or container so the service manager's cgroup kill ends every sandbox (OPERATIONS.md) |
+
+**Third review verdict (on `390f2a9`):** "the boundary is now adequate for real targets, subject to the owner's
+explicit approval; nothing Critical or High remains open". Its one Medium (P3-18) and the Low/Info items are
+fixed above; P3-17 stays open as a deployment requirement.
 
 **Still gated:** real-target browser testing stays **off** until the repository owner approves it after
 an independent review of this layer (directive: "do not enable real-target browser testing until
