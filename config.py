@@ -54,6 +54,9 @@ class Settings:
     vault_current_key: str | None = None   # WEBCHECK_VAULT_CURRENT_KEY (default: the newest key id)
     browser_testing: str = "off"       # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production)
     org_name: str | None = None        # WEBCHECK_ORG_NAME: "Prepared for …" on reports (branding is configurable)
+    extra_ca_file: str | None = None   # WEBCHECK_EXTRA_CA_FILE: one more CA trusted when scanning (never "verify off")
+    tls_cert: str | None = None        # WEBCHECK_TLS_CERT / WEBCHECK_TLS_KEY: the development server serves HTTPS
+    tls_key: str | None = field(default=None, repr=False)
     warnings: tuple = field(default_factory=tuple)   # non-fatal findings, logged at start-up
 
     @property
@@ -221,6 +224,26 @@ def load_settings(environ=None) -> Settings:
         raise ConfigError("WEBCHECK_BROWSER_TESTING=local runs against local synthetic fixtures only and is not "
                           "allowed in production.")
 
+    extra_ca = (environ.get("WEBCHECK_EXTRA_CA_FILE") or "").strip() or None
+    if extra_ca:
+        import ssl
+        try:
+            ssl.create_default_context().load_verify_locations(cafile=extra_ca)
+        except (OSError, ssl.SSLError, ValueError) as exc:
+            raise ConfigError(f"WEBCHECK_EXTRA_CA_FILE could not be read as PEM certificates: {exc}") from None
+        warnings.append(f"WEBCHECK_EXTRA_CA_FILE is set: scans also trust the certificate authority in {extra_ca}. "
+                        "Certificate checking stays on; only this one CA is added.")
+    tls_cert = (environ.get("WEBCHECK_TLS_CERT") or "").strip() or None
+    tls_key = (environ.get("WEBCHECK_TLS_KEY") or "").strip() or None
+    if bool(tls_cert) != bool(tls_key):
+        raise ConfigError("Set both WEBCHECK_TLS_CERT and WEBCHECK_TLS_KEY, or neither.")
+    for name, path in (("WEBCHECK_TLS_CERT", tls_cert), ("WEBCHECK_TLS_KEY", tls_key)):
+        if path and not os.path.isfile(path):
+            raise ConfigError(f"{name} is not a readable file.")
+    if tls_cert and not secure_cookies:
+        warnings.append("WEBCHECK_TLS_CERT is set but WEBCHECK_SECURE_COOKIES is off: session cookies would not be "
+                        "marked Secure. Set WEBCHECK_SECURE_COOKIES=1 when serving HTTPS.")
+
     return Settings(
         env=env,
         secret_key=secret,
@@ -243,5 +266,8 @@ def load_settings(environ=None) -> Settings:
         vault_current_key=(environ.get("WEBCHECK_VAULT_CURRENT_KEY") or "").strip() or None,
         browser_testing=browser_testing,
         org_name=(re.sub(r"[\x00-\x1f\x7f]", "", environ.get("WEBCHECK_ORG_NAME") or "").strip()[:100] or None),
+        extra_ca_file=extra_ca,
+        tls_cert=tls_cert,
+        tls_key=tls_key,
         warnings=tuple(warnings),
     )

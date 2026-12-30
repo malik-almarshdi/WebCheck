@@ -643,6 +643,8 @@ def _quiet_dev_server() -> None:
 if __name__ == "__main__":
     _quiet_dev_server()
     _settings: Settings = app.config["WEBCHECK_SETTINGS"]
-    log.info(f"WebCheck {__version__} running on http://{_settings.host}:{_settings.port}/",
+    _scheme = "https" if _settings.tls_cert else "http"
+    log.info(f"WebCheck {__version__} running on {_scheme}://{_settings.host}:{_settings.port}/",
              extra={"event": "startup", "env": _settings.env, "version": __version__})
-    app.run(host=_settings.host, port=_settings.port, debug=_settings.debug, threaded=True)
+    app.run(host=_settings.host, port=_settings.port, debug=_settings.debug, threaded=True,
+            ssl_context=(_settings.tls_cert, _settings.tls_key) if _settings.tls_cert else None)

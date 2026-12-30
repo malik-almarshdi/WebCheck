@@ -216,6 +216,8 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
         secrets += [v for k, v in cred.items() if k not in ("kind",) and isinstance(v, str) and len(v) >= 4
                     and k in SECRET_FIELDS]
         IDENTIFIERS[:] = [v for k, v in cred.items() if k == "username" and isinstance(v, str) and len(v) >= 4]
+    if job.get("trusted_ca_pem"):
+        result["trusted_ca"] = _trust_ca(str(job["trusted_ca_pem"]))
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -300,6 +302,30 @@ def _pattern(url: str) -> str:
 
 
 PER_PATTERN = 2          # pages of one kind visited at most (a list of 50 websites is not 50 kinds of page)
+
+
+_PEM_CERT = re.compile(r"\A(\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+\Z")
+
+
+def _trust_ca(pem: str) -> str:
+    """The operator's extra CA (WEBCHECK_EXTRA_CA_FILE), added to Chromium's certificate database in this run's own
+    HOME (a fresh tmpfs inside the sandbox), as a CA for TLS servers only. Certificate errors are never ignored:
+    a site whose certificate does not chain to a trusted CA still fails. Returns "added" or the reason it was not."""
+    import subprocess
+    if len(pem) > 20_000 or not _PEM_CERT.match(pem):
+        return "refused: not PEM certificates"
+    home = os.environ.get("HOME") or "/tmp"
+    db = os.path.join(home, ".pki", "nssdb")
+    try:
+        os.makedirs(db, mode=0o700, exist_ok=True)
+        ca = os.path.join(home, "webcheck-extra-ca.pem")
+        with open(ca, "w", encoding="ascii") as f:
+            f.write(pem)
+        for args in (["-N", "--empty-password"], ["-A", "-t", "C,,", "-n", "webcheck-extra-ca", "-i", ca]):
+            subprocess.run(["certutil", "-d", f"sql:{db}", *args], check=True, capture_output=True, timeout=30)
+        return "added"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"failed: {exc.__class__.__name__}"
 
 
 def _crawlable(url: str, origin: str) -> bool:

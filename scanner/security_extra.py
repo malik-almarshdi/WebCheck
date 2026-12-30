@@ -125,7 +125,8 @@ def _certificate_days_left(host, port, first):
         safe = validate_url(f"https://{host}:{port}/", resolve=True)
         if not safe.addresses:
             return None
-        ctx = ssl.create_default_context()
+        from .pinned_connection import verifying_context
+        ctx = verifying_context()
         with socket.create_connection((safe.addresses[0], port), timeout=10) as raw:
             with ctx.wrap_socket(raw, server_hostname=host) as tls:
                 not_after = tls.getpeercert().get("notAfter")

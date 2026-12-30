@@ -177,12 +177,20 @@ class ExtendedEngine:
                "total_seconds": 150, "screenshots": True, "html": True, "secrets": [],
                "target_origin": origin, "login_url": options.login_url,
                "restricted_paths": list(options.restricted_paths) if opened else []}
+        extra_ca = getattr(self.settings, "extra_ca_file", None)
+        if extra_ca:                                  # the lab's CA: the browser checks certificates against it too
+            try:
+                with open(extra_ca, encoding="ascii") as f:
+                    job["trusted_ca_pem"] = f.read(20_001)
+            except (OSError, UnicodeDecodeError) as exc:
+                log.warning("extra CA not readable", extra={"event": "extra_ca", "error": exc.__class__.__name__})
         secret_input = {k: str(v) for k, v in opened.items()} if opened else None
         rr = self.runner().run(job, policy, secret_input=secret_input)
         data = rr.data or {}
         meta["browser"] = {"ran": True, "ok": rr.ok, "timed_out": rr.timed_out, "seconds": rr.seconds,
                            "pages": len(data.get("pages") or []), "browser": str(data.get("browser", ""))[:40],
-                           "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None}
+                           "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None,
+                           "trusted_ca": str(data.get("trusted_ca"))[:60] if data.get("trusted_ca") else None}
         resp = bc.responsive(data)
         checks += [bc.navigation(data), bc.console(data), bc.network(data), *bc.forms(data),
                    *([resp] if resp else []), *bc.input_probes(data),
