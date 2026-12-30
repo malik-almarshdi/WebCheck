@@ -180,6 +180,27 @@ does not measure how long a production-sized restore takes.
 
 ## 6. Routine procedures
 
+**Clearing a sign-in lockout early.** An address unlocks by itself 15 minutes after its tenth failure
+(docs/SECURITY.md, sign-in lockout). To clear it sooner, for a user you have verified, run this with the
+production settings (`WEBCHECK_DATABASE_URL` as the app role, `WEBCHECK_SECRET_KEY` as the web app's):
+
+```sh
+python - user@example.com <<'PY'
+import os, sys
+from webcheck import auth
+from webcheck.db import Database
+from webcheck.ratelimit import FailureLock
+db = Database(os.environ["WEBCHECK_DATABASE_URL"])
+FailureLock(db, os.environ["WEBCHECK_SECRET_KEY"], "login-lock", auth.MAX_FAILED, auth.LOCK_MINUTES * 60).reset(sys.argv[1])
+db.dispose()
+PY
+```
+
+The key must be the web app's secret: the stored keys are HMACs of the address with it. Rows from the
+previous counter (bucket prefix `login-fail:`) are no longer read and are purged by the maintenance task.
+Deploying this change therefore clears existing lockouts, and while old and new web processes run side
+by side an address can get up to 20 attempts in one window: finish the rollout promptly (review I5-06).
+
 **Upgrading from a version before P1 (schema below 0014).** Stop **every** old web app instance before
 running the migration. Old instances keep running their own stale-scan recovery, which marks every
 scan waiting in the new durable queue as "interrupted" (those rows have no heartbeat). Rolling

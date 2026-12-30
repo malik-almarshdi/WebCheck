@@ -256,7 +256,7 @@ All of these are recorded in the audit trail. Security model, browser isolation 
 - **Accounts.** Register, sign in and sign out.
   - Passwords are stored only as scrypt hashes (N=2^15, r=8, p=3, an OWASP-equivalent setting) and need at least 10 characters; common passwords are refused. Older hashes are upgraded at the next sign-in.
   - Rate limits are stored in PostgreSQL, so they hold across every process:
-    - each e-mail address is locked for 15 minutes after 10 failed sign-ins
+    - each e-mail address is refused while it has 10 failed sign-ins in the last 15 minutes (an exact count; each attempt is reserved before the password is checked, so concurrent attempts can't exceed it, and refused attempts don't extend the lock)
     - each IP address may try 30 sign-ins per 10 minutes and 10 sign-ups per hour
   - The lockout counts failures per address whether or not an account exists, so it doesn't reveal which addresses have accounts. Counters store HMAC keys, never raw IP or e-mail addresses.
   - Every form carries a CSRF token.

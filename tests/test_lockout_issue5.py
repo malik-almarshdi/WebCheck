@@ -26,10 +26,16 @@ class Clock:
 
 
 @pytest.fixture()
-def app(db, tmp_path):
+def app(db, tmp_path, monkeypatch):
+    import types
+
+    from webcheck import ratelimit
     a = make_app(db, tmp_path)
     a.clock = Clock(BOUNDARY - 100)
     a.extensions["webcheck_auth"].failures.clock = a.clock
+    # review I5-04: the per-IP limiter (and the old lockout counter, if it came back) read time.time;
+    # drive it with the same clock, so these app-level tests also fail on the old implementation
+    monkeypatch.setattr(ratelimit, "time", types.SimpleNamespace(time=a.clock))
     yield a
     a.extensions["webcheck_jobs"].shutdown(timeout=30)
     a.extensions["webcheck_db"].dispose()
@@ -173,7 +179,7 @@ def test_concurrent_attempts_never_get_more_than_the_threshold_of_password_check
         assert user_row(db, email).failed_logins == LIMIT
 
 
-def test_the_count_is_shared_by_separate_processes(db, tmp_path):
+def test_the_count_is_shared_by_separate_app_instances(db, tmp_path):
     a1, a2 = make_app(db, tmp_path), make_app(db, tmp_path)
     clock = Clock(BOUNDARY)
     try:
@@ -307,3 +313,71 @@ def test_a_reservation_waits_for_one_in_progress_and_sees_its_failures(db):
         holder.close()
     t.join(20)
     assert result == [False]                            # it saw the committed failures and refused
+
+
+# ---- review I5-02: one clock for every process -----------------------------------------------------------
+def test_without_an_injected_clock_the_database_clock_is_used(db, monkeypatch):
+    import types
+
+    from webcheck import ratelimit
+    monkeypatch.setattr(ratelimit, "time", types.SimpleNamespace(time=lambda: 4_000_000_000.0))  # skewed host
+    lock = FailureLock(db, "secret", "login-lock", 2, WINDOW)
+    assert lock.reserve("a@example.com")
+    with db.session() as s:
+        stamped = s.scalar(text("select window_start from rate_limits"))
+        db_now = s.scalar(text("select floor(extract(epoch from clock_timestamp()))::bigint"))
+    assert 0 <= db_now - stamped <= 5                   # the database's second, not the skewed host's
+    assert lock.count("a@example.com") == 1
+
+
+# ---- review I5-01: a bounded wait, answered as "locked" --------------------------------------------------
+def _hold_address_lock(db, lock, key):
+    from webcheck import ratelimit
+    holder = db.engine.connect()
+    tx = holder.begin()
+    holder.execute(ratelimit._LOCK_BUCKET, {"cls": ratelimit._LOCK_CLASS, "b": lock.bucket(key)})
+    return holder, tx
+
+
+def test_a_reservation_that_waits_too_long_is_refused_as_locked(app, db):
+    import time as _t
+    register(app.test_client())
+    svc = app.extensions["webcheck_auth"]
+    holder, tx = _hold_address_lock(db, svc.failures, "ana@example.com")
+    try:
+        started = _t.monotonic()
+        r = login(app.test_client())                    # the right password, while another attempt holds it
+        waited = _t.monotonic() - started
+    finally:
+        tx.rollback()
+        holder.close()
+    assert r.status_code == 429 and "Too many failed sign-ins" in r.get_data(as_text=True)   # not a 500
+    assert waited < 10
+    with db.session() as s:
+        assert s.scalar(text("select count(*) from audit_events where action = 'auth.login' "
+                             "and details->>'reason' = 'locked'")) == 1
+    c = app.test_client()                               # once released, the address works normally
+    login(c)
+    assert signed_in(c)
+
+
+def test_a_reset_that_waits_too_long_does_not_fail_the_sign_in(db):
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    assert lock.reserve("a@example.com")
+    holder, tx = _hold_address_lock(db, lock, "a@example.com")
+    try:
+        lock.reset("a@example.com")                     # returns (logged), the failure stays
+    finally:
+        tx.rollback()
+        holder.close()
+    assert lock.count("a@example.com") == 1
+
+
+def test_other_database_errors_are_not_mistaken_for_a_lock(db, monkeypatch):
+    from sqlalchemy.exc import ProgrammingError
+
+    from webcheck import ratelimit
+    lock = FailureLock(db, "secret", "login-lock", LIMIT, WINDOW, clock=Clock(BOUNDARY))
+    monkeypatch.setattr(ratelimit, "_SUM", text("SELECT * FROM no_such_table"))
+    with pytest.raises(ProgrammingError):
+        lock.reserve("a@example.com")
