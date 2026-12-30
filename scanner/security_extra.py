@@ -18,7 +18,6 @@ from __future__ import annotations
 import re
 import secrets
 import socket
-import ssl
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
