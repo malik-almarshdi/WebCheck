@@ -30,7 +30,7 @@ COPY reporting/ reporting/
 COPY migrations/ migrations/
 COPY templates/ templates/
 COPY static/ static/
-COPY deploy/gunicorn.conf.py deploy/gunicorn.conf.py
+COPY deploy/__init__.py deploy/gunicorn.conf.py deploy/gunicorn_logging.py deploy/
 COPY deploy/healthcheck/ deploy/healthcheck/
 # bytecode now, because the root filesystem is read-only at run time; then nothing in /app is writable
 RUN /opt/venv/bin/python -m compileall -q /app /opt/venv \

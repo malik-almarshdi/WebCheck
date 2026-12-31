@@ -66,6 +66,9 @@ header_map = "drop"                             # headers with underscores are d
 # %(h)s is the proxy; the client address is the X-Forwarded-For value nginx sets ($remote_addr).
 accesslog = "-"
 access_log_format = '%({x-forwarded-for}i)s via %(h)s "%(m)s %(U)s %(H)s" %(s)s %(B)s %(M)sms "%(a)s"'
+# One-time tokens travel in the path (/reset/<token>, /invitations/<token>): the logger replaces every
+# secret-looking path segment with the app's own redaction (log_safety.redact_path) before writing a line.
+logger_class = "deploy.gunicorn_logging.RedactingLogger"
 errorlog = "-"
 loglevel = os.environ.get("GUNICORN_LOGLEVEL", "info")
 capture_output = False

@@ -18,6 +18,8 @@
 !requirements-lock.txt
 !requirements-worker-lock.txt
 !deploy/gunicorn.conf.py
+!deploy/gunicorn_logging.py
+!deploy/__init__.py
 !deploy/healthcheck/
 !deploy/browser/
 **/__pycache__

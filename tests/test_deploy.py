@@ -116,3 +116,30 @@ def test_nftables_rules_parse():
     r = subprocess.run(["nft", "-c", "-f", str(DEPLOY / "egress" / "webcheck-egress.nft")],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
+
+
+def test_access_logs_never_carry_one_time_tokens():
+    """/reset/<token> and /invitations/<token>: gunicorn's logger and nginx's log format redact the token."""
+    import datetime
+    import os
+    import secrets
+
+    from gunicorn.config import Config
+
+    from deploy.gunicorn_logging import RedactingLogger
+    token = secrets.token_urlsafe(32)
+
+    class Req:
+        method, path, query, version, headers = "GET", f"/invitations/{token}", "", (1, 1), []
+        uri = path
+
+    class Resp:
+        status, sent, headers, response_length = "200 OK", 10, [], 10
+    env = {"REQUEST_METHOD": "GET", "RAW_URI": Req.path, "PATH_INFO": Req.path, "QUERY_STRING": "",
+           "SERVER_PROTOCOL": "HTTP/1.1", "REMOTE_ADDR": "127.0.0.1"}
+    atoms = RedactingLogger(Config()).atoms(Resp(), Req(), env, datetime.timedelta(seconds=0.1))
+    assert token not in atoms["U"] and token not in atoms["r"]
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    conf = open(os.path.join(root, "deploy", "nginx", "nginx.conf")).read()
+    assert "$webcheck_log_uri" in conf and "~^/(reset|invitations)/" in conf
+    assert '"$request_method $uri' not in conf
