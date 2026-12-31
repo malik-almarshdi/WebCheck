@@ -234,7 +234,7 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
     rows = [r for r in (data.get("restricted") or []) if isinstance(r, dict)]
     if not rows:
         return []
-    f, inconclusive = [], []
+    f, inconclusive, by_message = [], [], []
     for r in rows:
         path = _s(r.get("path"), 300)
         status, final = r.get("status"), _s(r.get("final_url"), 500)
@@ -248,6 +248,8 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
         # access this page!", Juice Shop): counted as denied only with an explicit refusal, never on silence
         refused_in_page = status == 200 and bool(SOFT_DENIAL.search(_s(r.get("text"), 2000)))
         denied = status in (401, 403, 404) or redirected_away or refused_in_page
+        if refused_in_page and not (status in (401, 403, 404) or redirected_away):
+            by_message.append(path)
         if not denied and 400 <= status:
             inconclusive.append(path)
         elif not denied:
@@ -256,6 +258,13 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
                              f"{path} is listed as off-limits for this credential but answered {status} with content.",
                              "Enforce the role check on the server for this page.",
                              evidence=f"HTTP {status}; text starts: {_s(r.get('text'), 120)!r}"))
+    if by_message:       # independent review QA-06: a refusal shown in the page is weaker evidence than a 403
+        f.append(Finding("access_control", "Restricted pages refused only by a message in the page", "Security", INFO,
+                         target, f"{len(by_message)} restricted path(s) answered 200 and showed a refusal message "
+                         "(typical of single-page apps). Counted as denied; confirm that the data behind them is "
+                         "also refused by the server: " + ", ".join(by_message[:5]),
+                         "Check that the app's API refuses these data to this role, not only its pages.",
+                         evidence=", ".join(by_message[:10])))
     if inconclusive:
         f.append(Finding("access_control", "Restricted pages could not be checked", "Security", INFO, target,
                          f"{len(inconclusive)} restricted path(s) gave an error or an unexpected answer, so access "
@@ -346,7 +355,7 @@ def script_signals(data: dict) -> list[CheckResult]:
                         f"{n} search field(s) probed; dialogs watched on {len(pages)} page(s)", found)]
 
 
-def object_access(data: dict) -> list[CheckResult]:
+def object_access(data: dict, standard_account: bool = False) -> list[CheckResult]:
     """Object-level authorisation (IDOR) for the app's own numeric-id GET calls (QA phase).
 
     High only when both objects name an owner and the owners differ, and the neighbour is refused without
@@ -367,12 +376,15 @@ def object_access(data: dict) -> list[CheckResult]:
                 continue                                   # another object of this same user
             if own and theirs and own != theirs:
                 found.append(Finding(
-                    "idor", "Signed-in user can read another user's object (IDOR)", "Security", HIGH,
+                    "idor", "Signed-in user can read another user's object (IDOR)", "Security",
+                    HIGH if standard_account else MEDIUM,
                     _s(n.get("url"), 500),
                     f"With this session's own credentials, {_s(n.get('url'), 200)} answered 200 with an object owned "
                     f"by {_s(theirs, 60)}, while the session's own object ({_s(r.get('url'), 200)}) is owned by "
                     f"{_s(own, 60)}. Without credentials it answered {anon}.",
-                    "Check on the server that the signed-in user owns (or may read) every object requested by id.",
+                    "Check on the server that the signed-in user owns (or may read) every object requested by id."
+                    + ("" if standard_account else " If this credential is an administrator's, this can be "
+                       "intended: mark the profile's account as standard to rate such findings High."),
                     evidence=f"own {_s(own, 60)}; neighbour {_s(theirs, 60)}; anonymous HTTP {anon}"))
             else:
                 found.append(Finding(

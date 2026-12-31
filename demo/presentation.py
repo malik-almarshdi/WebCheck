@@ -129,7 +129,7 @@ def main(argv=None) -> int:
                        "success_selector": "#welcome"}})["credential"]["id"]
         owner.api("PUT", f"/api/websites/{wid}/test-profile", json={
             "browser": True, "credential_id": cid, "login_url": base + "/login", "restricted_paths": ["/admin"],
-            "security_probes": True})
+            "security_probes": True, "standard_account": True})
         sites[key] = wid
     api_wid = owner.api("POST", "/api/websites", json={"url": a.vulnerable + "/api/openapi.json", "project_id": pid,
                                                        "name": "Northwind shop API – release candidate"})["website"]["id"]

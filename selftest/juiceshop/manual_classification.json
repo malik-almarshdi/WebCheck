@@ -48,5 +48,10 @@
   "label": "tp",
   "why": "Checked by hand while signed in: the file input has no label, aria-label or aria-labelledby.",
   "round": "js1"
+ },
+ "error_handling|Missing pages answer success (soft 404)|http://127.0.0.1:3000/webcheck-missing-*": {
+  "label": "tp",
+  "why": "Juice Shop answers 200 with its app page for any unknown path (a single-page app catch-all); true, Low. Not the JS03 stack-trace weakness (independent review QA-01).",
+  "round": "js0"
  }
 }

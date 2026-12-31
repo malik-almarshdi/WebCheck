@@ -43,3 +43,37 @@ an automated, non-destructive scanner can observe the weakness with GET requests
 read-only API calls, without solving a puzzle or chaining exploits. The developer made this selection. The
 challenges are also not a complete list of Juice Shop's weaknesses, so findings outside them are classified by
 hand in `manual_classification.json`.
+
+## Results
+
+| Round | Scanner | In scope detected (automatic rule) | By hand | Missed | Findings judged false | Precision* |
+|---|---|---|---|---|---|---|
+| js0 | unchanged (`d556bf9`), **independent** | 1 / 11 | 0 / 11 (the one match, a soft-404, is not the stack-trace weakness) | 10 | 3 (failed sign-in; two "restricted page reachable") | 0.40 |
+| js4 | after this phase (`b632f1f`), **after tuning** | 7 / 11 | 6 / 11 (same caveat for JS03) | JS05, JS09, JS10, JS11 | 0 | 1.00 |
+
+\* (findings matching a defect + real weaknesses outside the list) / all judged findings; findings that are true
+of the lab (plain HTTP) are left out. Every unmatched finding is labelled in `manual_classification.json`.
+
+| Id | Weakness | js0 | js4 | What changed |
+|---|---|---|---|---|
+| JS01 | `/ftp` directory listing | missed | found (High, lists backups) | exposed-file probes no longer stop on a catch-all site; serve-index listings recognised |
+| JS02 | `/metrics` exposed | missed | found | `/metrics` (Prometheus format) added to the sensitive paths |
+| JS03 | unhandled error / stack trace | matched by the rule, not by hand | same | not improved: the database-error page the SQL probe provoked was reported as SQL injection (JS06); no finding reported the unhandled error itself |
+| JS04 | DOM XSS in the search | missed | found (High) | hash-route crawling, SPA sign-in, search-field probe |
+| JS05 | reflected XSS on order tracking | missed | missed | no order-tracking URL was reached in the signed-in crawl, so the parameter was never probed |
+| JS06 | SQL injection in product search | missed | found (High) | the app's own API calls are probed; an empty value gets a sample before the quote |
+| JS07 | IDOR on `/rest/basket/{id}` | missed | found (High, other owner) | neighbouring-id probe on the app's own requests |
+| JS08 | open redirect (substring allow-list) | missed | found | links rendered by the SPA are probed; allow-list variant |
+| JS09 | credentials hard-coded in `main.js` | missed | missed | no secret scanning of JavaScript |
+| JS10 | `/support/logs` listing | missed | missed | not a well-known path; not added (that would only fit this benchmark) |
+| JS11 | CSRF on `/profile` | missed | missed | `/profile` is only linked from a menu that renders when clicked |
+
+Changes made after the baseline, and whether they are general: hash routes, SPA sign-in, session storage across
+tabs, router links, in-page refusals, search fields, dialogs, neighbouring ids and probes on the app's own
+requests apply to any single-page app. The serve-index title and `/metrics` were added after seeing Juice
+Shop; both are common in real deployments, but the JS01/JS02 gains are partly fitted. That is why only js0 is
+called independent.
+
+The challenge list is not a complete list of Juice Shop's weaknesses, and 107 of its 118 challenges are out of
+scope for a non-destructive scanner (reasons in `ground_truth.json`). These figures do not claim complete
+coverage.

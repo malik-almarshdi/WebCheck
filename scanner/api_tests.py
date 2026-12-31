@@ -269,7 +269,8 @@ def _json(res):
         return None
 
 
-def _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_headers, res, label, site):
+def _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_headers, res, label, site,
+                       standard_account=False):
     """The same GET for the neighbouring integer ids, with this credential; a neighbour that answers with data is
     retried without credentials (public data is not an IDOR). High when both objects name different owners,
     otherwise a candidate to verify. Read-only: at most two neighbours."""
@@ -299,7 +300,8 @@ def _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_
             if mine and theirs and mine == theirs:
                 continue
             if mine and theirs:
-                out.append(Finding("idor", "API returns another user's object (IDOR)", "API", HIGH, url,
+                out.append(Finding("idor", "API returns another user's object (IDOR)", "API",
+                                   HIGH if standard_account else MEDIUM, url,
                                    f"{label} with id {nid} answered 200 with an object owned by {theirs}; the "
                                    f"credential's own object ({own_url}) is owned by {mine}.",
                                    "Check object ownership on the server for every request by id.",
@@ -318,7 +320,7 @@ def _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_
 
 def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | None = None,
                   allow_unsafe: bool = False, stop=None, anon_client=None,
-                  examples: dict | None = None) -> tuple[list[CheckResult], dict]:
+                  examples: dict | None = None, standard_account: bool = False) -> tuple[list[CheckResult], dict]:
     """Returns the checks and an exchange log (for evidence; header values of auth are never recorded).
 
     ``site_origin`` is the authorised website's origin (scheme, host and port): every request's final URL must
@@ -403,9 +405,10 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         # operation does not have (the blind API's booking id on /rooms/{id}, QA round js3). On a 404 the
         # operation is tried once more with its own documented example.
         used = {p.get("name") for p in params if p.get("in") == "path"} & set(examples or {})
+        effective = dict(examples or {})
         if used and method in SAFE and res.error is None and res.status_code == 404:
-            url2, extra2 = build_request(base, path, params, resolve, {k: v for k, v in (examples or {}).items()
-                                                                        if k not in used})
+            effective = {k: v for k, v in (examples or {}).items() if k not in used}
+            url2, extra2 = build_request(base, path, params, resolve, effective)
             if origin_of(url2) == site and url2 != url:
                 res, ms = call(method, url2, {**extra2, **auth_headers}, body)
                 url, extra = url2, extra2
@@ -506,8 +509,8 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         # path, with this credential, for the neighbouring ids; once more without credentials for any that answer
         if auth_headers and method == "get" and res.status_code == 200 and idor_probes < 6 and \
                 not any(fi.check_id == "idor" and fi.url.startswith(base + path.split("{", 1)[0]) for fi in auth):
-            auth += _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_headers, res, label,
-                                       site)
+            auth += _neighbour_objects(call, base, path, params, resolve, effective, extra, auth_headers, res, label,
+                                       site, standard_account)
             idor_probes += 1
         # malformed parameters: integers given text
         for p in params:

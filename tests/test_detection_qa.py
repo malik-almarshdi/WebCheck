@@ -199,9 +199,11 @@ def test_search_field_rendered_as_markup_and_dialogs_are_reported():
 def test_object_of_another_owner_is_high_public_or_own_objects_are_not_reported():
     row = {"url": BASE + "/rest/basket/6", "own_owner": "UserId=6", "neighbours": [
         {"url": BASE + "/rest/basket/5", "status": 200, "json": True, "owner": "UserId=5", "anonymous_status": 401}]}
-    (c,) = bc.object_access({"object_probes": [row]})
+    (c,) = bc.object_access({"object_probes": [row]}, standard_account=True)
     assert [(f.issue_type, f.severity) for f in c.findings] == [
         ("Signed-in user can read another user's object (IDOR)", "high")]
+    # QA-04: without knowing the account is an ordinary user's (an admin may read others' objects): Medium
+    assert bc.object_access({"object_probes": [row]})[0].findings[0].severity == "medium"
     public = {**row, "neighbours": [{**row["neighbours"][0], "anonymous_status": 200}]}
     own = {**row, "neighbours": [{**row["neighbours"][0], "owner": "UserId=6"}]}
     missing = {**row, "neighbours": [{"url": BASE + "/rest/basket/5", "status": 404}]}
@@ -216,7 +218,8 @@ def test_single_page_app_refusal_counts_as_denied_only_when_explicit():
     refused = {"restricted": [{"path": "/#/administration", "status": 200, "final_url": BASE + "/#/administration",
                                "text": "Account\n 403\nYou are not allowed to access this page!"}]}
     (c,) = bc.access_control(refused, target, None)
-    assert c.status == "passed" and not c.findings
+    assert c.status == "passed" and [(f.issue_type, f.severity) for f in c.findings] == [
+        ("Restricted pages refused only by a message in the page", "info")]          # QA-06: said, not hidden
     shown = {"restricted": [{"path": "/#/administration", "status": 200, "final_url": BASE + "/#/administration",
                              "text": "Administration\nRegistered users\nCustomer feedback"}]}
     assert bc.access_control(shown, target, None)[0].findings[0].issue_type == "Restricted page reachable with this role"
@@ -279,16 +282,18 @@ class _HeaderFake(Fake):
         return super().api_request(url, method, body, extra_headers, allow_unsafe)
 
 
-def _run_orders(**kw):
+def _run_orders(standard=True, **kw):
     from scanner.api_tests import run_api_tests
     fake = _HeaderFake(_orders_api(**kw))
-    checks, _ = run_api_tests(fake, BASE + "/openapi.json", BASE, {"Authorization": "Bearer good"}, anon_client=fake)
+    checks, _ = run_api_tests(fake, BASE + "/openapi.json", BASE, {"Authorization": "Bearer good"}, anon_client=fake,
+                              standard_account=standard)
     return [f for c in checks for f in c.findings if f.check_id == "idor"]
 
 
 def test_api_returns_another_users_object():
     found = _run_orders(enforces_owner=False)
     assert [(f.issue_type, f.severity) for f in found] == [("API returns another user's object (IDOR)", "high")]
+    assert _run_orders(standard=False, enforces_owner=False)[0].severity == "medium"        # QA-04
 
 
 def test_api_that_checks_ownership_or_serves_public_data_is_not_reported():
@@ -326,3 +331,22 @@ def test_example_for_another_operations_id_falls_back_to_the_documented_example(
     fake = Fake(answer)
     checks, _ = run_api_tests(fake, BASE + "/openapi.json", BASE, examples={"id": "1001"}, anon_client=fake)
     assert any(f.issue_type == "Response does not match its schema" for c in checks for f in c.findings)
+
+
+# ---- negative cases the independent review's mutation checks asked for (QA-07) ----------------------------------
+def test_boolean_sqli_not_reported_when_the_app_ignores_the_suffix():
+    """Every variant gives the original page (the app strips what follows the value): nothing differs, so the
+    guard "the false condition must change the page" must hold."""
+    def answer(method, url, body):
+        ref = q(url, "ref").split("'")[0].split(" ")[0]
+        return 200, {}, HTML, f"<p>{'A booking exists.' if ref == 'HR-1001' else 'No booking.'}</p>"
+    assert not check_boolean_sqli(Fake(answer), [BASE + "/lookup?ref=HR-1001"]).findings
+
+
+def test_backup_path_from_robots_behind_a_catch_all_is_not_a_finding():
+    def answer(method, url, body):
+        if urlsplit(url).path == "/robots.txt":
+            return 200, {}, "text/plain", "User-agent: *\nDisallow: /db.sql\n"
+        return 200, {}, HTML, INDEX                      # the app page for every path, /db.sql included
+    c = check_exposed_files(Fake(answer), BASE + "/")
+    assert not c.findings

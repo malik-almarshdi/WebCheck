@@ -61,8 +61,27 @@
      "information_disclosure",
      "api_errors"
     ],
-    "url_contains": ""
-   }
+    "url_contains": "",
+    "issue_contains": [
+     "stack trace",
+     "error details",
+     "debug"
+    ]
+   },
+   "rule_history": [
+    {
+     "rule": {
+      "check_ids": [
+       "error_handling",
+       "information_disclosure",
+       "api_errors"
+      ],
+      "url_contains": ""
+     },
+     "used": "rounds js0-js4 as first published",
+     "why_replaced": "Independent review QA-01: with url_contains \"\" any error_handling finding matched, so a soft-404 finding counted as the stack-trace weakness. Tightened after the review; earlier figures are re-scored with the new rule and both are reported."
+    }
+   ]
   },
   {
    "id": "JS04",
@@ -172,8 +191,21 @@
      "information_disclosure",
      "secrets"
     ],
-    "url_contains": ".js"
-   }
+    "url_contains": "main.js"
+   },
+   "rule_history": [
+    {
+     "rule": {
+      "check_ids": [
+       "information_disclosure",
+       "secrets"
+      ],
+      "url_contains": ".js"
+     },
+     "used": "rounds js0-js4",
+     "why_replaced": "Independent review QA-08: '.js' matched any script URL; tightened to main.js."
+    }
+   ]
   },
   {
    "id": "JS10",
@@ -854,5 +886,6 @@
    "category": "Improper Input Validation",
    "reason": "needs data-changing requests (registration, orders, reviews, feedback, uploads); WebCheck does not send them by default"
   }
- ]
+ ],
+ "rule_changes": "JS03 and JS09 rules tightened after the independent review (QA-01, QA-08); see rule_history. No rule was loosened."
 }

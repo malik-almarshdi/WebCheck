@@ -537,7 +537,7 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
             out["page_url"] = page.url
         except Exception:                        # noqa: BLE001
             pass
-        if page.locator("[role=dialog]:visible, dialog[open], mat-dialog-container").count():
+        if page.locator("[role=dialog]:visible, dialog[open]").count():
             page.keyboard.press("Escape")        # a welcome or notice dialog covering the form (Juice Shop)
             page.wait_for_timeout(300)
         # each selector in turn, first visible match: a union picked the first text field in the page, which on
@@ -692,8 +692,11 @@ def _carry_session_storage(context, page, origin: str) -> None:
         pass
 
 
-SEARCH_FIELD = ("input[type=search], input[name*=search i], input[name=q], input[aria-label*=search i], "
-                "input[placeholder*=search i], input[type=text]:not(form input)")
+# real search fields only (independent review QA-02: "any text field outside a form" reached chat and comment
+# boxes): by type, role, name, label or placeholder, or a text field inside a container named for search
+SEARCH_FIELD = ("input[type=search], [role=searchbox], input[name*=search i], input[name=q], "
+                "input[aria-label*=search i], input[placeholder*=search i], input[id*=search i], "
+                "[role=search] input[type=text], [class*=search i] input[type=text], [id*=search i] input[type=text]")
 
 
 def _probe_search_fields(context, pages: list, job: dict, deadline: float) -> list[dict]:
@@ -706,14 +709,24 @@ def _probe_search_fields(context, pages: list, job: dict, deadline: float) -> li
     origin = job["target_origin"].lower()
     for p in pages[:20]:
         url = p.get("final_url") or p.get("url") or ""
-        if len(out) >= 4 or time.monotonic() > deadline or _origin(url) != origin or p.get("error"):
+        if len(out) >= 4 or time.monotonic() > deadline:
             break
+        if _origin(url) != origin or p.get("error"):
+            continue
         kind = _pattern(url).split("#", 1)[0]
         if kind in done:
             continue
         page = context.new_page()
-        rec: dict = {"url": url}
+        rec: dict = {"url": url, "blocked_writes": 0}
         page.on("dialog", lambda d, rec=rec: _dialog(rec, d))
+
+        def no_writes(route, request, rec=rec):         # QA-02: the probe never lets the page send a change
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                rec["blocked_writes"] += 1
+                route.abort()
+            else:
+                route.continue_()
+        page.route("**/*", no_writes)
         try:
             page.goto(url, wait_until="load")
             _settle(page)
@@ -731,8 +744,7 @@ def _probe_search_fields(context, pages: list, job: dict, deadline: float) -> li
             done.add(kind)
             tok = "wc" + _s.token_hex(4)
             if not field.is_visible():               # a search box that opens from an icon (Juice Shop)
-                opener = page.locator("[aria-label*=search i]:not(input), .mat-search_icon-search, "
-                                      "button:has-text('search')")
+                opener = page.locator("[aria-label*=search i]:not(input), button:has-text('search')")
                 if opener.count():
                     try:
                         opener.first.click(timeout=3000)
@@ -785,7 +797,7 @@ def _probe_objects(context, calls: list, job: dict, deadline: float) -> list[dic
     of URL and 2 neighbours each; the answers' bodies are not kept."""
     import json as _json
     out, kinds = [], set()
-    page = None
+    page = anon = anon_ctx = None
     try:
         for c in calls:
             if len(kinds) >= 4 or time.monotonic() > deadline:
@@ -797,6 +809,12 @@ def _probe_objects(context, calls: list, job: dict, deadline: float) -> list[dic
             if page is None:
                 page = context.new_page()
                 page.goto(job["target_origin"].rstrip("/") + "/", wait_until="load")
+                # independent review QA-03: header credentials are added by a route on the signed-in context, so
+                # an "anonymous" fetch there still carried them. A fresh context has no routes and no cookies.
+                anon_ctx = context.browser.new_context(service_workers="block", accept_downloads=False)
+                anon_ctx.add_init_script(NO_SERVICE_WORKERS)
+                anon = anon_ctx.new_page()
+                anon.goto(job["target_origin"].rstrip("/") + "/", wait_until="load")
             own_id = int(m.group(2))
             headers = c.get("auth_value") or {}
             st, ct, body = page.evaluate(_FETCH, [c["url"], headers, False])
@@ -817,7 +835,7 @@ def _probe_objects(context, calls: list, job: dict, deadline: float) -> list[dic
                         val = None
                     n["owner"] = _owner(val) if val is not None else None
                     n["empty"] = val in (None, {}, []) or (isinstance(val, dict) and val.get("data") in (None, {}, []))
-                    st3, _, _ = page.evaluate(_FETCH, [url, {}, True])
+                    st3, _, _ = anon.evaluate(_FETCH, [url, {}, True])
                     n["anonymous_status"] = st3
                 rec["neighbours"].append(n)
             out.append(rec)
@@ -826,6 +844,8 @@ def _probe_objects(context, calls: list, job: dict, deadline: float) -> list[dic
     finally:
         if page is not None:
             page.close()
+        if anon_ctx is not None:
+            anon_ctx.close()
     return out
 
 

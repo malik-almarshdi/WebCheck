@@ -1,27 +1,22 @@
 {
  "benchmark": "OWASP Juice Shop 20.5.0 (official release juice-shop-20.5.0_node22_linux_x64.tgz, SHA-256 575002323d9b26d543d713f09998830ff540fe59c041acb66dad631b23f9c210)",
  "in_scope": 11,
- "detected": 1,
+ "detected": 6,
  "missed": [
-  "JS01",
-  "JS02",
-  "JS04",
+  "JS03",
   "JS05",
-  "JS06",
-  "JS07",
-  "JS08",
   "JS09",
   "JS10",
   "JS11"
  ],
- "recall_in_scope": 0.091,
- "non_info_findings": 7,
- "matched_findings": 1,
- "unmatched_findings": 6,
+ "recall_in_scope": 0.545,
+ "non_info_findings": 13,
+ "matched_findings": 6,
+ "unmatched_findings": 7,
  "manual_labels": {
-  "tp": 1,
+  "tp": 5,
   "dup": 0,
-  "fp": 3,
+  "fp": 0,
   "env": 2
  },
  "unlabelled": 0,
@@ -32,9 +27,13 @@
    "class": "exposed_files",
    "path": "/ftp",
    "severity_truth": "medium",
-   "detected": false,
-   "severity_found": [],
-   "findings": []
+   "detected": true,
+   "severity_found": [
+    "high"
+   ],
+   "findings": [
+    "high exposed_files: Directory listing exposes backup files @ http://127.0.0.1:3000/ftp"
+   ]
   },
   {
    "id": "JS02",
@@ -42,9 +41,13 @@
    "class": "exposed_files",
    "path": "/metrics",
    "severity_truth": "medium",
-   "detected": false,
-   "severity_found": [],
-   "findings": []
+   "detected": true,
+   "severity_found": [
+    "medium"
+   ],
+   "findings": [
+    "medium exposed_files: Metrics endpoint exposed @ http://127.0.0.1:3000/metrics"
+   ]
   },
   {
    "id": "JS03",
@@ -52,13 +55,9 @@
    "class": "error_handling",
    "path": "/rest/*",
    "severity_truth": "medium",
-   "detected": true,
-   "severity_found": [
-    "low"
-   ],
-   "findings": [
-    "low error_handling: Missing pages answer success (soft 404) @ http://127.0.0.1:3000/webcheck-missing-ad3c6c66"
-   ]
+   "detected": false,
+   "severity_found": [],
+   "findings": []
   },
   {
    "id": "JS04",
@@ -66,9 +65,13 @@
    "class": "xss",
    "path": "/#/search?q=",
    "severity_truth": "high",
-   "detected": false,
-   "severity_found": [],
-   "findings": []
+   "detected": true,
+   "severity_found": [
+    "high"
+   ],
+   "findings": [
+    "high dom_xss: Search text rendered as markup (DOM-based or reflected XSS) @ http://127.0.0.1:3000/#/search?q=wc710ca202%22%3E%3Cwc710ca202%3E"
+   ]
   },
   {
    "id": "JS05",
@@ -86,9 +89,13 @@
    "class": "sqli",
    "path": "/rest/products/search?q=",
    "severity_truth": "high",
-   "detected": false,
-   "severity_found": [],
-   "findings": []
+   "detected": true,
+   "severity_found": [
+    "high"
+   ],
+   "findings": [
+    "high sqli_indicators: Database error after a quote in a parameter @ http://127.0.0.1:3000/rest/products/search?q="
+   ]
   },
   {
    "id": "JS07",
@@ -96,9 +103,13 @@
    "class": "idor",
    "path": "/rest/basket/{id}",
    "severity_truth": "high",
-   "detected": false,
-   "severity_found": [],
-   "findings": []
+   "detected": true,
+   "severity_found": [
+    "high"
+   ],
+   "findings": [
+    "high idor: Signed-in user can read another user's object (IDOR) @ http://127.0.0.1:3000/rest/basket/5"
+   ]
   },
   {
    "id": "JS08",
@@ -106,9 +117,13 @@
    "class": "open_redirect",
    "path": "/redirect?to=",
    "severity_truth": "medium",
-   "detected": false,
-   "severity_found": [],
-   "findings": []
+   "detected": true,
+   "severity_found": [
+    "medium"
+   ],
+   "findings": [
+    "medium open_redirect: Open redirect @ http://127.0.0.1:3000/redirect?to=https://github.com/juice-shop/juice-shop"
+   ]
   },
   {
    "id": "JS09",
@@ -143,33 +158,6 @@
  ],
  "unmatched": [
   {
-   "key": "authentication|Sign-in with the configured credential failed|http://127.0.0.1:3000/",
-   "severity": "high",
-   "check_id": "authentication",
-   "issue_type": "Sign-in with the configured credential failed",
-   "url": "http://127.0.0.1:3000/",
-   "label": "fp",
-   "why": "The credential is valid (Juice Shop's seeded demo customer); WebCheck's form sign-in waited for a page navigation, which a single-page app does not make. A WebCheck defect."
-  },
-  {
-   "key": "access_control|Restricted page reachable with this role|http://127.0.0.1:3000/#/accounting",
-   "severity": "high",
-   "check_id": "access_control",
-   "issue_type": "Restricted page reachable with this role",
-   "url": "http://127.0.0.1:3000/#/accounting",
-   "label": "fp",
-   "why": "Hash routes are rendered by the client; the server answers the same page for every fragment, and sign-in had failed. Not evidence of access."
-  },
-  {
-   "key": "access_control|Restricted page reachable with this role|http://127.0.0.1:3000/#/administration",
-   "severity": "high",
-   "check_id": "access_control",
-   "issue_type": "Restricted page reachable with this role",
-   "url": "http://127.0.0.1:3000/#/administration",
-   "label": "fp",
-   "why": "As above."
-  },
-  {
    "key": "forms|Password field on a page without HTTPS|http://127.0.0.1:3000/#/login",
    "severity": "high",
    "check_id": "forms",
@@ -188,6 +176,42 @@
    "why": "True of the lab."
   },
   {
+   "key": "session_security|Session cookie readable by scripts|http://127.0.0.1:3000/",
+   "severity": "medium",
+   "check_id": "session_security",
+   "issue_type": "Session cookie readable by scripts",
+   "url": "http://127.0.0.1:3000/",
+   "label": "tp",
+   "why": "Juice Shop's 'token' cookie (the JWT) is set without HttpOnly; checked in the browser."
+  },
+  {
+   "key": "forms|Form fields without labels|http://127.0.0.1:3000/#/contact",
+   "severity": "low",
+   "check_id": "forms",
+   "issue_type": "Form fields without labels",
+   "url": "http://127.0.0.1:3000/#/contact",
+   "label": "tp",
+   "why": "Checked by hand: the rating slider (input type=range) and the search box have no label or aria-label."
+  },
+  {
+   "key": "forms|Form fields without labels|http://127.0.0.1:3000/#/photo-wall",
+   "severity": "low",
+   "check_id": "forms",
+   "issue_type": "Form fields without labels",
+   "url": "http://127.0.0.1:3000/#/photo-wall",
+   "label": "tp",
+   "why": "Checked by hand while signed in: the file input has no label, aria-label or aria-labelledby."
+  },
+  {
+   "key": "error_handling|Missing pages answer success (soft 404)|http://127.0.0.1:3000/webcheck-missing-*",
+   "severity": "low",
+   "check_id": "error_handling",
+   "issue_type": "Missing pages answer success (soft 404)",
+   "url": "http://127.0.0.1:3000/webcheck-missing-b975d4d4",
+   "label": "tp",
+   "why": "Juice Shop answers 200 with its app page for any unknown path (a single-page app catch-all); true, Low. Not the JS03 stack-trace weakness (independent review QA-01)."
+  },
+  {
    "key": "header_csp|Missing Content-Security-Policy header|http://127.0.0.1:3000/",
    "severity": "low",
    "check_id": "header_csp",
@@ -197,5 +221,5 @@
    "why": "Juice Shop sends no Content-Security-Policy; a real weakness outside the in-scope list."
   }
  ],
- "precision": 0.4
+ "precision": 1.0
 }

@@ -18,7 +18,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def key(f: dict) -> str:
-    return f"{f['check_id']}|{f['issue_type']}|{f['url']}"
+    """A finding's identity across rounds (the random probe names WebCheck uses are normalised)."""
+    import re
+    url = re.sub(r"webcheck-(missing|nonexistent)-[0-9a-f]+", r"webcheck-\1-*", f["url"])
+    return f"{f['check_id']}|{f['issue_type']}|{url}"
 
 
 def score(result: dict, labels: dict | None = None) -> dict:
@@ -27,7 +30,9 @@ def score(result: dict, labels: dict | None = None) -> dict:
     rows, used = [], set()
     for d in gt["defects"]:
         rule = d["rule"]
-        hits = [f for f in findings if f["check_id"] in rule["check_ids"] and rule["url_contains"] in f["url"]]
+        hits = [f for f in findings if f["check_id"] in rule["check_ids"] and rule["url_contains"] in f["url"]
+                and (not rule.get("issue_contains")
+                     or any(w in f["issue_type"].lower() for w in rule["issue_contains"]))]
         used.update(key(f) for f in hits)
         rows.append({"id": d["id"], "challenge": d["challenge"], "class": d["class"], "path": d["path"],
                      "severity_truth": d["severity"], "detected": bool(hits),

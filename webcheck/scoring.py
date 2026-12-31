@@ -41,9 +41,9 @@ Cap for open severe findings (version 2, QA phase)
 --------------------------------------------------
 The categories above cover quality checks; the security probes, browser, API and asset checks are not in them.
 Version 1 could therefore call a site with nine High security findings "Excellent" (92/100: the demo shop with
-planted defects). From version 2 the overall score is capped while any finding of the scan, from any check, is
-open at High (at most 74, "Needs work") or Critical (at most 49, "Poor"); the explanation says so. The category
-scores are unchanged.
+planted defects). From version 2 the overall score is capped while the scan reports any finding, from any check, at High (at
+most 74, "Needs work") or Critical (at most 49, "Poor"); the explanation says so. Review statuses (false
+positive, accepted risk) are not taken into account (independent review QA-10). Category scores are unchanged.
 
 The score covers only these checks (by check id). The extended checks (safe probes, browser, API and
 asset audit) appear with their own results and in the report's risk rating, not in the score.
@@ -157,8 +157,9 @@ def compute(result: dict) -> dict | None:
             n = sum(1 for f in findings if f.get("severity") == sev)
             if n and overall is not None and overall > CAPS[sev]:
                 overall = CAPS[sev]
-                explanation += (f" Capped at {CAPS[sev]}: {n} {sev}-severity finding{'s' if n != 1 else ''} open "
-                                "(from any check, security included).")
+                explanation += (f" Capped at {CAPS[sev]}: {n} {sev}-severity finding{'s' if n != 1 else ''} "
+                                "reported in this scan (any check, security included; review statuses are not "
+                                "taken into account).")
                 break
     return {"version": SCORE_VERSION, "score": overall, "grade": grade(overall), "explanation": explanation,
             "categories": categories}

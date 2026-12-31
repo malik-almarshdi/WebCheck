@@ -1,6 +1,7 @@
 # Self-testing: WebCheck scans WebCheck
 
-Branch `feature/self-testing` (from `4ad5fb0` on `feature/m1-quality-platform`). Seven rounds, 2026-12-30. Full suites at `2894557`: 1074 passed, 14 skipped on Python 3.10, 3.11, 3.12 and 3.14; 1104 passed, 14 skipped on 3.13 with the real-browser e2e tests; CI 18/18.
+Branch `feature/self-testing` (from `4ad5fb0` on `feature/m1-quality-platform`), continued on
+`feature/qa-hardening` (QA phase, rounds js0–js4). Seven rounds, 2026-12-30. Full suites at `2894557`: 1074 passed, 14 skipped on Python 3.10, 3.11, 3.12 and 3.14; 1104 passed, 14 skipped on 3.13 with the real-browser e2e tests; CI 18/18.
 Everything ran on one isolated machine: loopback addresses only, synthetic accounts and data, databases
 named `webcheck_demo_selftest`, no external sites, no Saha systems, no deployment.
 
@@ -48,6 +49,16 @@ script check), **manual** (review by reading code or results, including an indep
 | 5 | `b610dce` | 33/33 | 22/22 | 0 | 21/28, 0/12 (tuned) | report page wider than phone (Low), environmental |
 | 6 | `defb127` | 33/33 | 22/22 | 0 | 22/28, 0/12 (tuned) | **environmental only**; manual: wrong UTC labels (R6-1) |
 | 7 | `2894557` | 33/33 | 22/22 | 0 | 22/28, 0/12 (tuned) | **environmental only**; R6-1 confirmed fixed in the UI |
+| js0 | `3f1f4a0` (QA phase start, detection unchanged) | 33/33 | 22/22 | 0 | — | environmental only (HTTP lab); Juice Shop baseline 1/11 |
+| js1 | `0d38753` | 33/33 | 22/22 | 0 | 23/28 (scorer not yet mapping new checks; 26/28 when rescored) | **HTTPS lab:** only "TLS certificate expires soon" (the lab certificate was valid for 2 days; now 90) |
+| js2 | `339e254` | 33/33 | 22/22 | 0 | 26/28, 0/12 (tuned) | **none** in all six scans of WebCheck |
+| js3 | `64ca923` | 33/33 | 22/22 | 0 | 26/28 (D25 lost: a shared example id; fixed) | none |
+| js4 | `b632f1f` (final) | 33/33 | 22/22 | 0 | **27/28 automatic, 28/28 by hand, 0/12 flagged (tuned)** | **none**; Juice Shop 7/11 (tuned) |
+
+From js1 on, WebCheck serves HTTPS with a throw-away lab CA trusted through `WEBCHECK_EXTRA_CA_FILE` (certificate
+checking stays on), so "Site not served over HTTPS" and "Password field on a page without HTTPS" are gone because
+the lab now matches production, not because the checks were relaxed. The QA phase (rounds js0 to js4) is
+reported in `docs/QA_REPORT.md`; Juice Shop in `docs/JUICE_SHOP.md`.
 
 **The only honest accuracy figure is round 4's 13/28 (46%)**: the blind benchmark was written by an agent that
 never read the scanner, and round 4 was the first time WebCheck saw it. Rounds 5 and 6 were run after changing

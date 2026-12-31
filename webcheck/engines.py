@@ -244,7 +244,7 @@ class ExtendedEngine:
         resp = bc.responsive(data)
         checks += [bc.navigation(data), bc.console(data), bc.network(data), *bc.forms(data),
                    *([resp] if resp else []), *bc.input_probes(data), *bc.script_signals(data),
-                   *bc.object_access(data),
+                   *bc.object_access(data, standard_account=options.standard_account),
                    *bc.authentication(data, origin + "/", opened and opened.get("kind")),
                    *bc.access_control(data, origin + "/", options.login_url)]
         if options.security_probes:
@@ -337,7 +337,8 @@ class ExtendedEngine:
                 headers["Cookie"] = f"{opened['name']}={opened['value']}"
         api_checks, exchange = run_api_tests(self.client(), options.api_spec_url, origin, headers,
                                              allow_unsafe=options.allow_unsafe_api, stop=stop,
-                                             anon_client=self.client(), examples=dict(options.api_examples))
+                                             anon_client=self.client(), examples=dict(options.api_examples),
+                                             standard_account=options.standard_account)
         checks += api_checks
         meta["api"] = {"spec_url": options.api_spec_url, "requests": len(exchange["requests"]),
                        "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api}

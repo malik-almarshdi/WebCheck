@@ -278,10 +278,12 @@ def main(argv=None) -> int:
             "browser": True, "security_probes": True, "credential_id": cid, "login_url": base + "/login",
             "restricted_paths": ["/admin"] if kind == "shop" else
             [p for p in os.environ.get("WEBCHECK_BLIND_RESTRICTED", "").split(",") if p],
-            # the opt-in sign-in rate-limit probe on the blind benchmark (its ground truth lists a missing limit)
-            **({"rate_limit_probe": True} if kind == "blind" else {})})
+            # the opt-in sign-in rate-limit probe on the blind benchmark (its ground truth lists a missing limit:
+            # harness knowledge, said so in docs/SELFTEST.md); the accounts are ordinary customers
+            "standard_account": True, **({"rate_limit_probe": True} if kind == "blind" else {})})
         tid = cred(f"{kind} {label} API token", "bearer_token", {"origin": base, "token": token})
-        api_profile = {"security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json"}
+        api_profile = {"security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json",
+                       "standard_account": True}
         if kind == "blind":
             # as a tester would: one id of this account's own bookings, read from the API with its own token, so
             # requests by id start from a real object (QA phase; the API engine's own example, 1, does not exist)
@@ -300,6 +302,7 @@ def main(argv=None) -> int:
             "login_url": js + "/#/login"})
         bench["juiceshop"] = site("OWASP Juice Shop (local)", js + "/", {
             "browser": True, "security_probes": True, "credential_id": jcid, "login_url": js + "/#/login",
+            "standard_account": True,
             "restricted_paths": ["/#/administration", "/#/accounting"]})
 
     results = {}
