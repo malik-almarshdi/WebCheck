@@ -7,7 +7,7 @@
    "title": "OWASP Juice Shop",
    "images": 0,
    "final_url": "http://127.0.0.1:3000/",
-   "elapsed_ms": 9.1,
+   "elapsed_ms": 6.5,
    "redirected": false,
    "status_code": 200,
    "content_type": "text/html; charset=UTF-8",
@@ -28,7 +28,7 @@
   {
    "name": "Response time",
    "status": "passed",
-   "summary": "9 ms",
+   "summary": "6 ms",
    "category": "Availability",
    "check_id": "response_time",
    "automation": "automated",
@@ -47,7 +47,7 @@
    "name": "Broken internal links",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 checked, 0 broken)",
+   "summary": "Not tested \u2014 0 checked, 0 broken",
    "category": "Links",
    "check_id": "broken_links",
    "automation": "automated",
@@ -57,7 +57,7 @@
    "name": "Broken images",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 checked, 0 broken)",
+   "summary": "Not tested \u2014 0 checked, 0 broken",
    "category": "Images",
    "check_id": "broken_images",
    "automation": "automated",
@@ -87,7 +87,7 @@
    "name": "Image alt text",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0/0 images have an alt attribute)",
+   "summary": "Not tested \u2014 0/0 images have an alt attribute",
    "category": "Accessibility",
    "check_id": "alt_text",
    "automation": "automated",
@@ -114,7 +114,8 @@
   },
   {
    "name": "Strict-Transport-Security (HSTS)",
-   "status": "passed",
+   "status": "skipped",
+   "tested": 0,
    "summary": "Not applicable over HTTP",
    "category": "Security",
    "check_id": "header_hsts",
@@ -143,7 +144,7 @@
    "name": "Cookie attributes",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 cookie(s) checked)",
+   "summary": "Not tested \u2014 0 cookie(s) checked",
    "category": "Security",
    "check_id": "cookie_attributes",
    "automation": "automated",
@@ -170,6 +171,7 @@
   {
    "name": "Cross-origin resource sharing",
    "status": "passed",
+   "tested": 1,
    "summary": "Probed with a foreign Origin",
    "category": "Security",
    "check_id": "cors",
@@ -179,6 +181,7 @@
   {
    "name": "Error pages and missing pages",
    "status": "warning",
+   "tested": 1,
    "summary": "Unknown path answered 200",
    "category": "Security",
    "check_id": "error_handling",
@@ -199,7 +202,7 @@
    "name": "Open redirect",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 redirect-like parameter(s) probed)",
+   "summary": "Not tested \u2014 0 redirect probe(s) answered",
    "category": "Security",
    "check_id": "open_redirect",
    "automation": "partial",
@@ -219,7 +222,7 @@
    "name": "Database error disclosure (SQL injection indicators)",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 probe(s))",
+   "summary": "Not tested \u2014 0 probe(s)",
    "category": "Security",
    "check_id": "sqli_indicators",
    "automation": "partial",
@@ -229,7 +232,7 @@
    "name": "Boolean-based SQL injection",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 parameter(s) tested with true/false conditions (0 requests))",
+   "summary": "Not tested \u2014 0 of 0 parameter(s) tested with true/false conditions (0 requests)",
    "category": "Security",
    "check_id": "sqli_boolean",
    "automation": "partial",
@@ -289,7 +292,7 @@
    "name": "CSRF protection indicators",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (POST forms checked for anti-CSRF tokens (needs confirmation))",
+   "summary": "Not tested \u2014 POST forms checked for anti-CSRF tokens (needs confirmation)",
    "category": "Security",
    "check_id": "csrf_indicators",
    "automation": "partial",
@@ -319,7 +322,7 @@
    "name": "Database errors on signed-in pages",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 parameter(s) probed in the browser)",
+   "summary": "Not tested \u2014 0 parameter(s) probed in the browser",
    "category": "Security",
    "check_id": "sqli_signed_in",
    "automation": "partial",
@@ -398,7 +401,7 @@
    "name": "Known-vulnerable front-end components",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 component(s) identified; checked against WebCheck's curated advisory list)",
+   "summary": "Not tested \u2014 0 component(s) identified; checked against WebCheck's curated advisory list",
    "category": "Assets",
    "check_id": "vulnerable_components",
    "automation": "automated",
@@ -408,7 +411,7 @@
    "name": "Front-end component licences",
    "status": "skipped",
    "tested": 0,
-   "summary": "Not tested: nothing to test (0 component(s))",
+   "summary": "Not tested \u2014 0 component(s)",
    "category": "Assets",
    "check_id": "licences",
    "automation": "automated",
@@ -423,11 +426,11 @@
   "max_links": 300,
   "max_pages": 20,
   "max_images": 300,
-  "project_id": "0abadd60-bfed-46cc-875d-9a60ade67da8",
+  "project_id": "639ccf3d-c37a-4edd-a395-a64a38762ea7",
   "api_examples": [],
   "api_spec_url": null,
   "max_duration": 300.0,
-  "credential_id": "91b31a84-9d27-4b69-a16b-8fadf314609b",
+  "credential_id": "756eee00-2273-420e-a65e-fa74d21cfd48",
   "security_probes": true,
   "allow_unsafe_api": false,
   "rate_limit_probe": false,
@@ -448,10 +451,10 @@
   "informational": 3,
   "links_checked": 0,
   "pages_scanned": 1,
-  "passed_checks": 20,
+  "passed_checks": 19,
   "requests_made": 16,
   "images_checked": 0,
-  "skipped_checks": 12,
+  "skipped_checks": 13,
   "warning_checks": 2,
   "severity_counts": {
    "low": 4,
@@ -476,7 +479,7 @@
    "asvs": "",
    "name": "Response time",
    "status": "passed",
-   "summary": "9 ms",
+   "summary": "6 ms",
    "category": "Performance",
    "check_id": "response_time",
    "automation": "automated",
@@ -496,7 +499,7 @@
    "asvs": "",
    "name": "Broken internal links",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 checked, 0 broken)",
+   "summary": "Not tested \u2014 0 checked, 0 broken",
    "category": "Links",
    "check_id": "broken_links",
    "automation": "automated",
@@ -506,7 +509,7 @@
    "asvs": "",
    "name": "Broken images",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 checked, 0 broken)",
+   "summary": "Not tested \u2014 0 checked, 0 broken",
    "category": "Images",
    "check_id": "broken_images",
    "automation": "automated",
@@ -536,7 +539,7 @@
    "asvs": "",
    "name": "Image alt text",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0/0 images have an alt attribute)",
+   "summary": "Not tested \u2014 0/0 images have an alt attribute",
    "category": "Accessibility",
    "check_id": "alt_text",
    "automation": "automated",
@@ -565,7 +568,7 @@
   {
    "asvs": "V14.4",
    "name": "Strict-Transport-Security",
-   "status": "passed",
+   "status": "skipped",
    "summary": "Not applicable over HTTP",
    "category": "Security",
    "check_id": "header_hsts",
@@ -596,7 +599,7 @@
    "asvs": "V3.4",
    "name": "Cookie attributes",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 cookie(s) checked)",
+   "summary": "Not tested \u2014 0 cookie(s) checked",
    "category": "Security",
    "check_id": "cookie_attributes",
    "automation": "automated",
@@ -656,7 +659,7 @@
    "asvs": "V5.1.5",
    "name": "Open redirect",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 redirect-like parameter(s) probed)",
+   "summary": "Not tested \u2014 0 redirect probe(s) answered",
    "category": "Security",
    "check_id": "open_redirect",
    "automation": "partial",
@@ -676,7 +679,7 @@
    "asvs": "V5.3",
    "name": "Database error disclosure (SQL injection indicators)",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 probe(s))",
+   "summary": "Not tested \u2014 0 probe(s)",
    "category": "Security",
    "check_id": "sqli_indicators",
    "automation": "partial",
@@ -686,7 +689,7 @@
    "asvs": "V5.3.4",
    "name": "Boolean-based SQL injection (true/false conditions)",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 parameter(s) tested with true/false conditions (0 requests))",
+   "summary": "Not tested \u2014 0 of 0 parameter(s) tested with true/false conditions (0 requests)",
    "category": "Security",
    "check_id": "sqli_boolean",
    "automation": "partial",
@@ -746,7 +749,7 @@
    "asvs": "V4.2.2",
    "name": "CSRF protection indicators",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (POST forms checked for anti-CSRF tokens (needs confirmation))",
+   "summary": "Not tested \u2014 POST forms checked for anti-CSRF tokens (needs confirmation)",
    "category": "Security",
    "check_id": "csrf_indicators",
    "automation": "partial",
@@ -776,7 +779,7 @@
    "asvs": "V5.3",
    "name": "Database errors on signed-in pages",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 parameter(s) probed in the browser)",
+   "summary": "Not tested \u2014 0 parameter(s) probed in the browser",
    "category": "Security",
    "check_id": "sqli_signed_in",
    "automation": "partial",
@@ -856,7 +859,7 @@
    "asvs": "V14.2",
    "name": "Known-vulnerable front-end components",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 component(s) identified; checked against WebCheck's curated advisory list)",
+   "summary": "Not tested \u2014 0 component(s) identified; checked against WebCheck's curated advisory list",
    "category": "Assets",
    "check_id": "vulnerable_components",
    "automation": "automated",
@@ -866,7 +869,7 @@
    "asvs": "",
    "name": "Front-end component licences",
    "status": "skipped",
-   "summary": "Not tested: nothing to test (0 component(s))",
+   "summary": "Not tested \u2014 0 component(s)",
    "category": "Assets",
    "check_id": "licences",
    "automation": "automated",
@@ -897,10 +900,10 @@
    "error": null,
    "pages": 11,
    "egress": {
-    "bytes": 5136444,
+    "bytes": 5078868,
     "events": [
      {
-      "at": 1798696241.111,
+      "at": 1798697736.478,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -912,7 +915,7 @@
       ]
      },
      {
-      "at": 1798696241.148,
+      "at": 1798697736.501,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -924,7 +927,7 @@
       ]
      },
      {
-      "at": 1798696241.155,
+      "at": 1798697736.502,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -936,7 +939,7 @@
       ]
      },
      {
-      "at": 1798696241.155,
+      "at": 1798697736.508,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -948,7 +951,7 @@
       ]
      },
      {
-      "at": 1798696241.155,
+      "at": 1798697736.508,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -960,7 +963,7 @@
       ]
      },
      {
-      "at": 1798696241.156,
+      "at": 1798697736.511,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -972,7 +975,7 @@
       ]
      },
      {
-      "at": 1798696241.157,
+      "at": 1798697736.513,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -984,7 +987,7 @@
       ]
      },
      {
-      "at": 1798696241.159,
+      "at": 1798697736.513,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -996,7 +999,7 @@
       ]
      },
      {
-      "at": 1798696241.169,
+      "at": 1798697736.525,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1008,7 +1011,7 @@
       ]
      },
      {
-      "at": 1798696241.435,
+      "at": 1798697736.71,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1020,7 +1023,7 @@
       ]
      },
      {
-      "at": 1798696241.447,
+      "at": 1798697736.718,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1032,7 +1035,7 @@
       ]
      },
      {
-      "at": 1798696241.493,
+      "at": 1798697736.756,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1044,7 +1047,7 @@
       ]
      },
      {
-      "at": 1798696241.497,
+      "at": 1798697736.757,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1056,7 +1059,7 @@
       ]
      },
      {
-      "at": 1798696241.502,
+      "at": 1798697736.766,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1068,7 +1071,7 @@
       ]
      },
      {
-      "at": 1798696241.502,
+      "at": 1798697736.768,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1080,7 +1083,7 @@
       ]
      },
      {
-      "at": 1798696241.509,
+      "at": 1798697736.773,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1092,7 +1095,7 @@
       ]
      },
      {
-      "at": 1798696241.547,
+      "at": 1798697736.818,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1104,7 +1107,7 @@
       ]
      },
      {
-      "at": 1798696241.566,
+      "at": 1798697736.83,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1116,7 +1119,7 @@
       ]
      },
      {
-      "at": 1798696241.588,
+      "at": 1798697736.841,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1128,7 +1131,7 @@
       ]
      },
      {
-      "at": 1798696241.614,
+      "at": 1798697736.864,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1140,7 +1143,7 @@
       ]
      },
      {
-      "at": 1798696241.616,
+      "at": 1798697736.864,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1152,7 +1155,7 @@
       ]
      },
      {
-      "at": 1798696241.635,
+      "at": 1798697736.868,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1164,19 +1167,7 @@
       ]
      },
      {
-      "at": 1798696241.64,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696241.644,
+      "at": 1798697736.894,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1188,7 +1179,7 @@
       ]
      },
      {
-      "at": 1798696241.655,
+      "at": 1798697736.896,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1200,7 +1191,7 @@
       ]
      },
      {
-      "at": 1798696241.702,
+      "at": 1798697736.979,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1212,7 +1203,7 @@
       ]
      },
      {
-      "at": 1798696241.798,
+      "at": 1798697736.988,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1224,7 +1215,7 @@
       ]
      },
      {
-      "at": 1798696241.833,
+      "at": 1798697737.035,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1236,7 +1227,7 @@
       ]
      },
      {
-      "at": 1798696241.839,
+      "at": 1798697737.172,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1248,7 +1239,7 @@
       ]
      },
      {
-      "at": 1798696241.839,
+      "at": 1798697738.182,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1260,7 +1251,7 @@
       ]
      },
      {
-      "at": 1798696241.84,
+      "at": 1798697738.187,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1272,7 +1263,7 @@
       ]
      },
      {
-      "at": 1798696242.069,
+      "at": 1798697738.194,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1284,7 +1275,7 @@
       ]
      },
      {
-      "at": 1798696243.133,
+      "at": 1798697738.24,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1296,7 +1287,7 @@
       ]
      },
      {
-      "at": 1798696243.14,
+      "at": 1798697738.243,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1308,19 +1299,7 @@
       ]
      },
      {
-      "at": 1798696243.14,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "POST",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696243.354,
+      "at": 1798697738.244,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1332,7 +1311,7 @@
       ]
      },
      {
-      "at": 1798696243.361,
+      "at": 1798697738.264,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1344,7 +1323,7 @@
       ]
      },
      {
-      "at": 1798696243.362,
+      "at": 1798697738.268,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1356,7 +1335,7 @@
       ]
      },
      {
-      "at": 1798696243.388,
+      "at": 1798697738.414,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1368,7 +1347,7 @@
       ]
      },
      {
-      "at": 1798696243.392,
+      "at": 1798697738.418,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1380,7 +1359,7 @@
       ]
      },
      {
-      "at": 1798696243.548,
+      "at": 1798697738.419,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1392,7 +1371,7 @@
       ]
      },
      {
-      "at": 1798696243.549,
+      "at": 1798697738.419,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1404,7 +1383,7 @@
       ]
      },
      {
-      "at": 1798696243.55,
+      "at": 1798697738.422,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1416,7 +1395,7 @@
       ]
      },
      {
-      "at": 1798696243.554,
+      "at": 1798697738.422,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1428,7 +1407,7 @@
       ]
      },
      {
-      "at": 1798696243.554,
+      "at": 1798697738.432,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1440,7 +1419,7 @@
       ]
      },
      {
-      "at": 1798696243.554,
+      "at": 1798697738.433,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1452,7 +1431,7 @@
       ]
      },
      {
-      "at": 1798696243.658,
+      "at": 1798697738.44,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1464,7 +1443,7 @@
       ]
      },
      {
-      "at": 1798696243.659,
+      "at": 1798697738.445,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1476,7 +1455,7 @@
       ]
      },
      {
-      "at": 1798696243.661,
+      "at": 1798697738.447,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1488,7 +1467,7 @@
       ]
      },
      {
-      "at": 1798696243.754,
+      "at": 1798697738.45,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1500,7 +1479,7 @@
       ]
      },
      {
-      "at": 1798696243.859,
+      "at": 1798697738.46,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1512,7 +1491,7 @@
       ]
      },
      {
-      "at": 1798696243.87,
+      "at": 1798697738.461,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1524,7 +1503,7 @@
       ]
      },
      {
-      "at": 1798696243.871,
+      "at": 1798697738.461,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1536,7 +1515,7 @@
       ]
      },
      {
-      "at": 1798696243.873,
+      "at": 1798697738.549,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1548,7 +1527,7 @@
       ]
      },
      {
-      "at": 1798696243.873,
+      "at": 1798697738.559,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1560,7 +1539,7 @@
       ]
      },
      {
-      "at": 1798696243.875,
+      "at": 1798697738.563,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1572,7 +1551,7 @@
       ]
      },
      {
-      "at": 1798696243.918,
+      "at": 1798697738.566,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1584,7 +1563,7 @@
       ]
      },
      {
-      "at": 1798696243.93,
+      "at": 1798697738.566,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1596,7 +1575,7 @@
       ]
      },
      {
-      "at": 1798696244.043,
+      "at": 1798697738.567,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1608,7 +1587,7 @@
       ]
      },
      {
-      "at": 1798696244.056,
+      "at": 1798697738.567,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1620,7 +1599,7 @@
       ]
      },
      {
-      "at": 1798696244.101,
+      "at": 1798697738.578,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1632,7 +1611,7 @@
       ]
      },
      {
-      "at": 1798696244.102,
+      "at": 1798697738.579,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1644,7 +1623,7 @@
       ]
      },
      {
-      "at": 1798696244.106,
+      "at": 1798697738.688,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1656,7 +1635,7 @@
       ]
      },
      {
-      "at": 1798696244.111,
+      "at": 1798697738.696,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1668,7 +1647,7 @@
       ]
      },
      {
-      "at": 1798696244.139,
+      "at": 1798697738.725,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1680,7 +1659,7 @@
       ]
      },
      {
-      "at": 1798696244.14,
+      "at": 1798697738.727,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1692,7 +1671,7 @@
       ]
      },
      {
-      "at": 1798696244.14,
+      "at": 1798697738.728,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1704,7 +1683,7 @@
       ]
      },
      {
-      "at": 1798696244.146,
+      "at": 1798697738.735,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1716,7 +1695,7 @@
       ]
      },
      {
-      "at": 1798696244.161,
+      "at": 1798697738.737,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1728,7 +1707,7 @@
       ]
      },
      {
-      "at": 1798696244.213,
+      "at": 1798697738.741,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1740,7 +1719,7 @@
       ]
      },
      {
-      "at": 1798696244.235,
+      "at": 1798697738.745,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1752,7 +1731,7 @@
       ]
      },
      {
-      "at": 1798696244.263,
+      "at": 1798697738.749,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1764,7 +1743,7 @@
       ]
      },
      {
-      "at": 1798696244.298,
+      "at": 1798697738.756,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1776,7 +1755,7 @@
       ]
      },
      {
-      "at": 1798696244.298,
+      "at": 1798697738.791,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1788,7 +1767,7 @@
       ]
      },
      {
-      "at": 1798696244.322,
+      "at": 1798697738.809,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1800,7 +1779,43 @@
       ]
      },
      {
-      "at": 1798696244.34,
+      "at": 1798697738.81,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697738.812,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697738.83,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697738.847,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1812,7 +1827,7 @@
       ]
      },
      {
-      "at": 1798696244.543,
+      "at": 1798697738.87,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1824,7 +1839,7 @@
       ]
      },
      {
-      "at": 1798696244.568,
+      "at": 1798697738.919,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1836,7 +1851,7 @@
       ]
      },
      {
-      "at": 1798696244.57,
+      "at": 1798697738.919,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1848,7 +1863,7 @@
       ]
      },
      {
-      "at": 1798696244.58,
+      "at": 1798697738.925,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1860,7 +1875,7 @@
       ]
      },
      {
-      "at": 1798696244.711,
+      "at": 1798697738.933,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1872,7 +1887,7 @@
       ]
      },
      {
-      "at": 1798696244.795,
+      "at": 1798697738.999,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1884,7 +1899,7 @@
       ]
      },
      {
-      "at": 1798696244.8,
+      "at": 1798697739.079,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1896,7 +1911,7 @@
       ]
      },
      {
-      "at": 1798696244.8,
+      "at": 1798697739.08,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1908,7 +1923,7 @@
       ]
      },
      {
-      "at": 1798696244.8,
+      "at": 1798697739.081,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1920,7 +1935,7 @@
       ]
      },
      {
-      "at": 1798696244.806,
+      "at": 1798697739.081,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1932,7 +1947,7 @@
       ]
      },
      {
-      "at": 1798696244.807,
+      "at": 1798697739.082,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1944,7 +1959,7 @@
       ]
      },
      {
-      "at": 1798696244.819,
+      "at": 1798697739.082,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1956,7 +1971,7 @@
       ]
      },
      {
-      "at": 1798696244.826,
+      "at": 1798697739.084,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1968,7 +1983,7 @@
       ]
      },
      {
-      "at": 1798696244.826,
+      "at": 1798697739.096,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1980,7 +1995,7 @@
       ]
      },
      {
-      "at": 1798696244.827,
+      "at": 1798697739.101,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -1992,7 +2007,7 @@
       ]
      },
      {
-      "at": 1798696244.829,
+      "at": 1798697739.109,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2004,7 +2019,7 @@
       ]
      },
      {
-      "at": 1798696244.83,
+      "at": 1798697739.11,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2016,7 +2031,7 @@
       ]
      },
      {
-      "at": 1798696244.832,
+      "at": 1798697739.11,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2028,7 +2043,7 @@
       ]
      },
      {
-      "at": 1798696244.849,
+      "at": 1798697739.112,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2040,7 +2055,7 @@
       ]
      },
      {
-      "at": 1798696244.855,
+      "at": 1798697739.113,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2052,7 +2067,7 @@
       ]
      },
      {
-      "at": 1798696245.905,
+      "at": 1798697739.117,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2064,7 +2079,7 @@
       ]
      },
      {
-      "at": 1798696245.919,
+      "at": 1798697740.02,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2076,7 +2091,7 @@
       ]
      },
      {
-      "at": 1798696245.921,
+      "at": 1798697740.035,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2088,7 +2103,7 @@
       ]
      },
      {
-      "at": 1798696245.924,
+      "at": 1798697740.037,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2100,7 +2115,7 @@
       ]
      },
      {
-      "at": 1798696245.934,
+      "at": 1798697740.038,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2112,7 +2127,7 @@
       ]
      },
      {
-      "at": 1798696245.934,
+      "at": 1798697740.038,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2124,7 +2139,7 @@
       ]
      },
      {
-      "at": 1798696245.935,
+      "at": 1798697740.038,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2136,7 +2151,7 @@
       ]
      },
      {
-      "at": 1798696245.969,
+      "at": 1798697740.039,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2148,7 +2163,7 @@
       ]
      },
      {
-      "at": 1798696245.973,
+      "at": 1798697740.042,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2160,7 +2175,7 @@
       ]
      },
      {
-      "at": 1798696246.098,
+      "at": 1798697740.06,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2172,7 +2187,7 @@
       ]
      },
      {
-      "at": 1798696246.102,
+      "at": 1798697740.167,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2184,7 +2199,7 @@
       ]
      },
      {
-      "at": 1798696246.144,
+      "at": 1798697740.176,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2196,7 +2211,7 @@
       ]
      },
      {
-      "at": 1798696246.146,
+      "at": 1798697740.213,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2208,7 +2223,7 @@
       ]
      },
      {
-      "at": 1798696246.15,
+      "at": 1798697740.214,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2220,7 +2235,7 @@
       ]
      },
      {
-      "at": 1798696246.156,
+      "at": 1798697740.223,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2232,7 +2247,7 @@
       ]
      },
      {
-      "at": 1798696246.156,
+      "at": 1798697740.225,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2244,7 +2259,7 @@
       ]
      },
      {
-      "at": 1798696246.167,
+      "at": 1798697740.229,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2256,7 +2271,7 @@
       ]
      },
      {
-      "at": 1798696246.168,
+      "at": 1798697740.231,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2268,7 +2283,7 @@
       ]
      },
      {
-      "at": 1798696246.174,
+      "at": 1798697740.232,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2280,7 +2295,7 @@
       ]
      },
      {
-      "at": 1798696246.219,
+      "at": 1798697740.234,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2292,7 +2307,7 @@
       ]
      },
      {
-      "at": 1798696246.263,
+      "at": 1798697740.261,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2304,7 +2319,7 @@
       ]
      },
      {
-      "at": 1798696246.295,
+      "at": 1798697740.301,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2316,7 +2331,7 @@
       ]
      },
      {
-      "at": 1798696246.33,
+      "at": 1798697740.309,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2328,7 +2343,7 @@
       ]
      },
      {
-      "at": 1798696246.344,
+      "at": 1798697740.309,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2340,7 +2355,7 @@
       ]
      },
      {
-      "at": 1798696246.408,
+      "at": 1798697740.31,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2352,7 +2367,7 @@
       ]
      },
      {
-      "at": 1798696246.437,
+      "at": 1798697740.364,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2364,7 +2379,19 @@
       ]
      },
      {
-      "at": 1798696246.445,
+      "at": 1798697740.38,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697740.392,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2376,7 +2403,7 @@
       ]
      },
      {
-      "at": 1798696246.535,
+      "at": 1798697740.402,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2388,7 +2415,7 @@
       ]
      },
      {
-      "at": 1798696246.536,
+      "at": 1798697740.486,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2400,7 +2427,7 @@
       ]
      },
      {
-      "at": 1798696246.625,
+      "at": 1798697740.49,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2412,7 +2439,7 @@
       ]
      },
      {
-      "at": 1798696246.703,
+      "at": 1798697740.563,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2424,7 +2451,7 @@
       ]
      },
      {
-      "at": 1798696246.79,
+      "at": 1798697740.574,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2436,7 +2463,7 @@
       ]
      },
      {
-      "at": 1798696246.943,
+      "at": 1798697740.702,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2448,7 +2475,7 @@
       ]
      },
      {
-      "at": 1798696247.987,
+      "at": 1798697741.597,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2460,7 +2487,7 @@
       ]
      },
      {
-      "at": 1798696248.009,
+      "at": 1798697741.609,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2472,7 +2499,7 @@
       ]
      },
      {
-      "at": 1798696248.013,
+      "at": 1798697741.61,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2484,7 +2511,7 @@
       ]
      },
      {
-      "at": 1798696248.014,
+      "at": 1798697741.614,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2496,7 +2523,7 @@
       ]
      },
      {
-      "at": 1798696248.014,
+      "at": 1798697741.614,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2508,7 +2535,7 @@
       ]
      },
      {
-      "at": 1798696248.014,
+      "at": 1798697741.615,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2520,7 +2547,7 @@
       ]
      },
      {
-      "at": 1798696248.015,
+      "at": 1798697741.615,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2532,7 +2559,7 @@
       ]
      },
      {
-      "at": 1798696248.033,
+      "at": 1798697741.624,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2544,7 +2571,7 @@
       ]
      },
      {
-      "at": 1798696248.053,
+      "at": 1798697741.624,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2556,7 +2583,7 @@
       ]
      },
      {
-      "at": 1798696248.191,
+      "at": 1798697741.732,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2568,7 +2595,7 @@
       ]
      },
      {
-      "at": 1798696248.205,
+      "at": 1798697741.74,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2580,7 +2607,7 @@
       ]
      },
      {
-      "at": 1798696248.248,
+      "at": 1798697741.771,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2592,7 +2619,7 @@
       ]
      },
      {
-      "at": 1798696248.251,
+      "at": 1798697741.772,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2604,7 +2631,7 @@
       ]
      },
      {
-      "at": 1798696248.252,
+      "at": 1798697741.774,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2616,7 +2643,7 @@
       ]
      },
      {
-      "at": 1798696248.255,
+      "at": 1798697741.779,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2628,7 +2655,7 @@
       ]
      },
      {
-      "at": 1798696248.258,
+      "at": 1798697741.788,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2640,7 +2667,7 @@
       ]
      },
      {
-      "at": 1798696248.26,
+      "at": 1798697741.792,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2652,7 +2679,7 @@
       ]
      },
      {
-      "at": 1798696248.268,
+      "at": 1798697741.793,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2664,7 +2691,7 @@
       ]
      },
      {
-      "at": 1798696248.309,
+      "at": 1798697741.793,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2676,7 +2703,7 @@
       ]
      },
      {
-      "at": 1798696248.336,
+      "at": 1798697741.802,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2688,7 +2715,7 @@
       ]
      },
      {
-      "at": 1798696248.37,
+      "at": 1798697741.841,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2700,7 +2727,7 @@
       ]
      },
      {
-      "at": 1798696248.375,
+      "at": 1798697741.846,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2712,7 +2739,7 @@
       ]
      },
      {
-      "at": 1798696248.392,
+      "at": 1798697741.859,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2724,7 +2751,7 @@
       ]
      },
      {
-      "at": 1798696248.397,
+      "at": 1798697741.876,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2736,7 +2763,31 @@
       ]
      },
      {
-      "at": 1798696248.427,
+      "at": 1798697741.877,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697741.878,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697741.896,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2748,7 +2799,7 @@
       ]
      },
      {
-      "at": 1798696248.428,
+      "at": 1798697741.897,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2760,7 +2811,7 @@
       ]
      },
      {
-      "at": 1798696248.442,
+      "at": 1798697741.907,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2772,7 +2823,7 @@
       ]
      },
      {
-      "at": 1798696248.443,
+      "at": 1798697742.01,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2784,7 +2835,7 @@
       ]
      },
      {
-      "at": 1798696248.573,
+      "at": 1798697742.025,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2796,7 +2847,7 @@
       ]
      },
      {
-      "at": 1798696248.614,
+      "at": 1798697742.029,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2808,7 +2859,7 @@
       ]
      },
      {
-      "at": 1798696248.686,
+      "at": 1798697742.983,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2820,7 +2871,7 @@
       ]
      },
      {
-      "at": 1798696248.837,
+      "at": 1798697742.993,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2832,7 +2883,7 @@
       ]
      },
      {
-      "at": 1798696249.781,
+      "at": 1798697742.996,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2844,7 +2895,7 @@
       ]
      },
      {
-      "at": 1798696249.793,
+      "at": 1798697742.998,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2856,7 +2907,7 @@
       ]
      },
      {
-      "at": 1798696249.794,
+      "at": 1798697742.998,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2868,7 +2919,7 @@
       ]
      },
      {
-      "at": 1798696249.794,
+      "at": 1798697742.998,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2880,7 +2931,7 @@
       ]
      },
      {
-      "at": 1798696249.795,
+      "at": 1798697743.0,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2892,7 +2943,7 @@
       ]
      },
      {
-      "at": 1798696249.795,
+      "at": 1798697743.001,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2904,7 +2955,7 @@
       ]
      },
      {
-      "at": 1798696249.796,
+      "at": 1798697743.008,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2916,7 +2967,7 @@
       ]
      },
      {
-      "at": 1798696249.826,
+      "at": 1798697743.123,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2928,7 +2979,7 @@
       ]
      },
      {
-      "at": 1798696249.828,
+      "at": 1798697743.133,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2940,7 +2991,7 @@
       ]
      },
      {
-      "at": 1798696249.936,
+      "at": 1798697743.17,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2952,7 +3003,7 @@
       ]
      },
      {
-      "at": 1798696249.946,
+      "at": 1798697743.173,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2964,7 +3015,7 @@
       ]
      },
      {
-      "at": 1798696249.984,
+      "at": 1798697743.174,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2976,7 +3027,7 @@
       ]
      },
      {
-      "at": 1798696249.985,
+      "at": 1798697743.174,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -2988,7 +3039,7 @@
       ]
      },
      {
-      "at": 1798696250.009,
+      "at": 1798697743.174,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3000,7 +3051,7 @@
       ]
      },
      {
-      "at": 1798696250.009,
+      "at": 1798697743.182,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3012,7 +3063,7 @@
       ]
      },
      {
-      "at": 1798696250.009,
+      "at": 1798697743.186,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3024,7 +3075,7 @@
       ]
      },
      {
-      "at": 1798696250.011,
+      "at": 1798697743.19,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3036,7 +3087,7 @@
       ]
      },
      {
-      "at": 1798696250.011,
+      "at": 1798697743.213,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3048,7 +3099,7 @@
       ]
      },
      {
-      "at": 1798696250.018,
+      "at": 1798697743.272,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3060,7 +3111,7 @@
       ]
      },
      {
-      "at": 1798696250.029,
+      "at": 1798697743.289,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3072,7 +3123,7 @@
       ]
      },
      {
-      "at": 1798696250.118,
+      "at": 1798697743.294,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3084,7 +3135,7 @@
       ]
      },
      {
-      "at": 1798696250.132,
+      "at": 1798697743.296,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3096,7 +3147,7 @@
       ]
      },
      {
-      "at": 1798696250.157,
+      "at": 1798697743.303,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3108,67 +3159,7 @@
       ]
      },
      {
-      "at": 1798696250.177,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.178,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.196,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.211,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "CONNECT",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.235,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.249,
+      "at": 1798697743.307,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3180,331 +3171,7 @@
       ]
      },
      {
-      "at": 1798696250.309,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.406,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.419,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696250.439,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.433,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.449,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.462,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.465,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.467,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.468,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.472,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.491,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.495,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.637,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.649,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.693,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.694,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.695,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.699,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.705,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.709,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.714,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.737,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.773,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.853,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.856,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.889,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696251.956,
+      "at": 1798697743.319,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3516,7 +3183,7 @@
       ]
      },
      {
-      "at": 1798696251.957,
+      "at": 1798697743.353,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3528,19 +3195,7 @@
       ]
      },
      {
-      "at": 1798696251.959,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "POST",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696252.001,
+      "at": 1798697743.353,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3552,7 +3207,7 @@
       ]
      },
      {
-      "at": 1798696252.061,
+      "at": 1798697743.392,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3564,7 +3219,7 @@
       ]
      },
      {
-      "at": 1798696252.077,
+      "at": 1798697743.429,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3576,7 +3231,7 @@
       ]
      },
      {
-      "at": 1798696252.122,
+      "at": 1798697743.481,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3588,7 +3243,7 @@
       ]
      },
      {
-      "at": 1798696252.206,
+      "at": 1798697743.556,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3600,7 +3255,7 @@
       ]
      },
      {
-      "at": 1798696252.235,
+      "at": 1798697744.447,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3612,7 +3267,7 @@
       ]
      },
      {
-      "at": 1798696252.237,
+      "at": 1798697744.46,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3624,7 +3279,7 @@
       ]
      },
      {
-      "at": 1798696252.359,
+      "at": 1798697744.466,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3636,7 +3291,7 @@
       ]
      },
      {
-      "at": 1798696252.508,
+      "at": 1798697744.466,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3648,7 +3303,7 @@
       ]
      },
      {
-      "at": 1798696252.509,
+      "at": 1798697744.468,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3660,7 +3315,7 @@
       ]
      },
      {
-      "at": 1798696252.509,
+      "at": 1798697744.468,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3672,7 +3327,7 @@
       ]
      },
      {
-      "at": 1798696253.084,
+      "at": 1798697744.469,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3684,7 +3339,7 @@
       ]
      },
      {
-      "at": 1798696253.084,
+      "at": 1798697744.487,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3696,7 +3351,7 @@
       ]
      },
      {
-      "at": 1798696253.085,
+      "at": 1798697744.487,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3708,7 +3363,7 @@
       ]
      },
      {
-      "at": 1798696253.085,
+      "at": 1798697744.59,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3720,7 +3375,7 @@
       ]
      },
      {
-      "at": 1798696253.398,
+      "at": 1798697744.597,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3732,7 +3387,7 @@
       ]
      },
      {
-      "at": 1798696253.409,
+      "at": 1798697744.638,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3744,7 +3399,7 @@
       ]
      },
      {
-      "at": 1798696253.419,
+      "at": 1798697744.638,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3756,7 +3411,7 @@
       ]
      },
      {
-      "at": 1798696253.421,
+      "at": 1798697744.641,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3768,7 +3423,7 @@
       ]
      },
      {
-      "at": 1798696253.422,
+      "at": 1798697744.642,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3780,7 +3435,7 @@
       ]
      },
      {
-      "at": 1798696253.423,
+      "at": 1798697744.645,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3792,7 +3447,7 @@
       ]
      },
      {
-      "at": 1798696253.423,
+      "at": 1798697744.653,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3804,7 +3459,7 @@
       ]
      },
      {
-      "at": 1798696253.423,
+      "at": 1798697744.654,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3816,7 +3471,7 @@
       ]
      },
      {
-      "at": 1798696253.427,
+      "at": 1798697744.664,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3828,7 +3483,7 @@
       ]
      },
      {
-      "at": 1798696253.541,
+      "at": 1798697744.679,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3840,7 +3495,7 @@
       ]
      },
      {
-      "at": 1798696253.549,
+      "at": 1798697744.717,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3852,7 +3507,7 @@
       ]
      },
      {
-      "at": 1798696253.593,
+      "at": 1798697744.721,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3864,7 +3519,7 @@
       ]
      },
      {
-      "at": 1798696253.595,
+      "at": 1798697744.727,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3876,7 +3531,7 @@
       ]
      },
      {
-      "at": 1798696253.605,
+      "at": 1798697744.737,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -3888,139 +3543,7 @@
       ]
      },
      {
-      "at": 1798696253.61,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.611,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.612,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.613,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.615,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.658,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.67,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.7,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.7,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.708,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.714,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696253.735,
+      "at": 1798697744.799,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4032,7 +3555,7 @@
       ]
      },
      {
-      "at": 1798696253.749,
+      "at": 1798697744.812,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4044,7 +3567,7 @@
       ]
      },
      {
-      "at": 1798696253.765,
+      "at": 1798697744.832,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4056,7 +3579,7 @@
       ]
      },
      {
-      "at": 1798696253.798,
+      "at": 1798697744.871,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4068,7 +3591,7 @@
       ]
      },
      {
-      "at": 1798696253.801,
+      "at": 1798697744.873,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4080,7 +3603,7 @@
       ]
      },
      {
-      "at": 1798696253.809,
+      "at": 1798697744.946,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4092,7 +3615,7 @@
       ]
      },
      {
-      "at": 1798696253.893,
+      "at": 1798697744.974,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4104,7 +3627,7 @@
       ]
      },
      {
-      "at": 1798696253.938,
+      "at": 1798697744.983,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4116,7 +3639,7 @@
       ]
      },
      {
-      "at": 1798696253.977,
+      "at": 1798697745.074,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4128,7 +3651,7 @@
       ]
      },
      {
-      "at": 1798696253.981,
+      "at": 1798697745.175,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4140,7 +3663,7 @@
       ]
      },
      {
-      "at": 1798696253.986,
+      "at": 1798697745.176,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4152,7 +3675,7 @@
       ]
      },
      {
-      "at": 1798696254.007,
+      "at": 1798697745.177,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4164,7 +3687,7 @@
       ]
      },
      {
-      "at": 1798696254.007,
+      "at": 1798697745.758,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4176,7 +3699,7 @@
       ]
      },
      {
-      "at": 1798696254.049,
+      "at": 1798697745.759,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4188,7 +3711,7 @@
       ]
      },
      {
-      "at": 1798696254.06,
+      "at": 1798697745.761,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4200,7 +3723,7 @@
       ]
      },
      {
-      "at": 1798696254.061,
+      "at": 1798697745.762,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4212,7 +3735,7 @@
       ]
      },
      {
-      "at": 1798696254.075,
+      "at": 1798697746.044,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4224,7 +3747,7 @@
       ]
      },
      {
-      "at": 1798696254.075,
+      "at": 1798697746.059,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4236,7 +3759,7 @@
       ]
      },
      {
-      "at": 1798696254.076,
+      "at": 1798697746.061,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4248,7 +3771,7 @@
       ]
      },
      {
-      "at": 1798696255.003,
+      "at": 1798697746.061,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4260,7 +3783,7 @@
       ]
      },
      {
-      "at": 1798696255.02,
+      "at": 1798697746.061,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4272,7 +3795,7 @@
       ]
      },
      {
-      "at": 1798696255.024,
+      "at": 1798697746.064,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4284,7 +3807,7 @@
       ]
      },
      {
-      "at": 1798696255.026,
+      "at": 1798697746.064,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4296,7 +3819,7 @@
       ]
      },
      {
-      "at": 1798696255.026,
+      "at": 1798697746.067,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4308,7 +3831,7 @@
       ]
      },
      {
-      "at": 1798696255.026,
+      "at": 1798697746.085,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4320,7 +3843,7 @@
       ]
      },
      {
-      "at": 1798696255.026,
+      "at": 1798697746.182,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4332,7 +3855,7 @@
       ]
      },
      {
-      "at": 1798696255.049,
+      "at": 1798697746.194,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4344,7 +3867,7 @@
       ]
      },
      {
-      "at": 1798696255.052,
+      "at": 1798697746.228,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4356,7 +3879,7 @@
       ]
      },
      {
-      "at": 1798696255.148,
+      "at": 1798697746.228,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4368,7 +3891,7 @@
       ]
      },
      {
-      "at": 1798696255.157,
+      "at": 1798697746.233,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4380,7 +3903,7 @@
       ]
      },
      {
-      "at": 1798696255.204,
+      "at": 1798697746.24,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4392,7 +3915,7 @@
       ]
      },
      {
-      "at": 1798696255.207,
+      "at": 1798697746.245,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4404,7 +3927,7 @@
       ]
      },
      {
-      "at": 1798696255.208,
+      "at": 1798697746.246,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4416,7 +3939,7 @@
       ]
      },
      {
-      "at": 1798696255.208,
+      "at": 1798697746.25,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4428,7 +3951,7 @@
       ]
      },
      {
-      "at": 1798696255.209,
+      "at": 1798697746.253,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4440,7 +3963,7 @@
       ]
      },
      {
-      "at": 1798696255.209,
+      "at": 1798697746.273,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4452,7 +3975,7 @@
       ]
      },
      {
-      "at": 1798696255.227,
+      "at": 1798697746.302,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4464,7 +3987,7 @@
       ]
      },
      {
-      "at": 1798696255.259,
+      "at": 1798697746.314,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4476,7 +3999,7 @@
       ]
      },
      {
-      "at": 1798696255.293,
+      "at": 1798697746.336,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4488,7 +4011,7 @@
       ]
      },
      {
-      "at": 1798696255.303,
+      "at": 1798697746.346,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4500,7 +4023,7 @@
       ]
      },
      {
-      "at": 1798696255.308,
+      "at": 1798697746.353,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4512,67 +4035,7 @@
       ]
      },
      {
-      "at": 1798696255.32,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696255.323,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696255.346,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696255.362,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "POST",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696255.363,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696255.368,
+      "at": 1798697746.385,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4584,7 +4047,7 @@
       ]
      },
      {
-      "at": 1798696255.378,
+      "at": 1798697746.386,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4596,7 +4059,7 @@
       ]
      },
      {
-      "at": 1798696255.454,
+      "at": 1798697746.441,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4608,7 +4071,7 @@
       ]
      },
      {
-      "at": 1798696255.465,
+      "at": 1798697746.441,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4620,7 +4083,19 @@
       ]
      },
      {
-      "at": 1798696255.483,
+      "at": 1798697746.445,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.453,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4632,7 +4107,7 @@
       ]
      },
      {
-      "at": 1798696255.541,
+      "at": 1798697746.526,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4644,7 +4119,7 @@
       ]
      },
      {
-      "at": 1798696255.603,
+      "at": 1798697746.527,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4656,7 +4131,7 @@
       ]
      },
      {
-      "at": 1798696256.529,
+      "at": 1798697746.557,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4668,7 +4143,547 @@
       ]
      },
      {
-      "at": 1798696256.552,
+      "at": 1798697746.624,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.631,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.631,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.631,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.631,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.635,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.649,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.65,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.65,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697746.65,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.569,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.58,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.582,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.582,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.583,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.584,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.584,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.602,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.604,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.715,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.725,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.753,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.768,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.769,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.769,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.769,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.77,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.77,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.776,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.797,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.83,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.84,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.845,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.867,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.883,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.895,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.905,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "CONNECT",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.927,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.936,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.946,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697747.991,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697748.024,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697748.044,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697748.099,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697749.02,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697749.037,
       "host": "github.com",
       "kind": "blocked",
       "port": 443,
@@ -4676,11 +4691,11 @@
       "reason": "outside the authorised scope",
       "allowed": false,
       "addresses": [
-       "140.82.114.4"
+       "140.82.112.4"
       ]
      },
      {
-      "at": 1798696256.617,
+      "at": 1798697749.096,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4692,7 +4707,7 @@
       ]
      },
      {
-      "at": 1798696256.631,
+      "at": 1798697749.107,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4704,7 +4719,7 @@
       ]
      },
      {
-      "at": 1798696256.632,
+      "at": 1798697749.109,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4716,7 +4731,7 @@
       ]
      },
      {
-      "at": 1798696256.632,
+      "at": 1798697749.111,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4728,7 +4743,7 @@
       ]
      },
      {
-      "at": 1798696256.633,
+      "at": 1798697749.12,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4740,7 +4755,7 @@
       ]
      },
      {
-      "at": 1798696256.635,
+      "at": 1798697749.121,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4752,7 +4767,7 @@
       ]
      },
      {
-      "at": 1798696256.636,
+      "at": 1798697749.121,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4764,7 +4779,7 @@
       ]
      },
      {
-      "at": 1798696256.657,
+      "at": 1798697749.13,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4776,7 +4791,7 @@
       ]
      },
      {
-      "at": 1798696256.662,
+      "at": 1798697749.134,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4788,7 +4803,7 @@
       ]
      },
      {
-      "at": 1798696256.77,
+      "at": 1798697749.24,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4800,7 +4815,7 @@
       ]
      },
      {
-      "at": 1798696256.78,
+      "at": 1798697749.249,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4812,7 +4827,7 @@
       ]
      },
      {
-      "at": 1798696256.818,
+      "at": 1798697749.281,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4824,7 +4839,7 @@
       ]
      },
      {
-      "at": 1798696256.818,
+      "at": 1798697749.289,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4836,7 +4851,7 @@
       ]
      },
      {
-      "at": 1798696256.824,
+      "at": 1798697749.296,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4848,7 +4863,7 @@
       ]
      },
      {
-      "at": 1798696256.825,
+      "at": 1798697749.299,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4860,7 +4875,7 @@
       ]
      },
      {
-      "at": 1798696256.828,
+      "at": 1798697749.299,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4872,7 +4887,7 @@
       ]
      },
      {
-      "at": 1798696256.829,
+      "at": 1798697749.299,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4884,7 +4899,7 @@
       ]
      },
      {
-      "at": 1798696256.833,
+      "at": 1798697749.3,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4896,7 +4911,7 @@
       ]
      },
      {
-      "at": 1798696256.849,
+      "at": 1798697749.304,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4908,7 +4923,7 @@
       ]
      },
      {
-      "at": 1798696256.855,
+      "at": 1798697749.333,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4920,7 +4935,7 @@
       ]
      },
      {
-      "at": 1798696256.899,
+      "at": 1798697749.356,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4932,7 +4947,7 @@
       ]
      },
      {
-      "at": 1798696256.909,
+      "at": 1798697749.366,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4944,7 +4959,7 @@
       ]
      },
      {
-      "at": 1798696256.912,
+      "at": 1798697749.367,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4956,7 +4971,7 @@
       ]
      },
      {
-      "at": 1798696256.914,
+      "at": 1798697749.371,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4968,7 +4983,7 @@
       ]
      },
      {
-      "at": 1798696256.921,
+      "at": 1798697749.403,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4980,7 +4995,7 @@
       ]
      },
      {
-      "at": 1798696256.949,
+      "at": 1798697749.407,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -4992,7 +5007,7 @@
       ]
      },
      {
-      "at": 1798696257.004,
+      "at": 1798697749.5,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5004,7 +5019,7 @@
       ]
      },
      {
-      "at": 1798696257.034,
+      "at": 1798697749.5,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5016,7 +5031,7 @@
       ]
      },
      {
-      "at": 1798696257.041,
+      "at": 1798697749.508,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5028,7 +5043,7 @@
       ]
      },
      {
-      "at": 1798696257.043,
+      "at": 1798697749.516,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5040,7 +5055,7 @@
       ]
      },
      {
-      "at": 1798696257.072,
+      "at": 1798697749.571,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5052,7 +5067,7 @@
       ]
      },
      {
-      "at": 1798696257.101,
+      "at": 1798697749.575,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5064,7 +5079,7 @@
       ]
      },
      {
-      "at": 1798696257.112,
+      "at": 1798697749.594,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5076,7 +5091,7 @@
       ]
      },
      {
-      "at": 1798696257.216,
+      "at": 1798697749.652,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5088,7 +5103,7 @@
       ]
      },
      {
-      "at": 1798696257.223,
+      "at": 1798697749.654,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5100,7 +5115,7 @@
       ]
      },
      {
-      "at": 1798696257.223,
+      "at": 1798697749.657,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5112,7 +5127,7 @@
       ]
      },
      {
-      "at": 1798696257.224,
+      "at": 1798697749.662,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5124,7 +5139,7 @@
       ]
      },
      {
-      "at": 1798696257.225,
+      "at": 1798697749.662,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5136,7 +5151,7 @@
       ]
      },
      {
-      "at": 1798696257.226,
+      "at": 1798697749.665,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5148,7 +5163,7 @@
       ]
      },
      {
-      "at": 1798696257.232,
+      "at": 1798697749.666,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5160,7 +5175,7 @@
       ]
      },
      {
-      "at": 1798696257.233,
+      "at": 1798697749.667,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5172,7 +5187,7 @@
       ]
      },
      {
-      "at": 1798696257.234,
+      "at": 1798697749.672,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5184,7 +5199,7 @@
       ]
      },
      {
-      "at": 1798696257.234,
+      "at": 1798697749.673,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5196,7 +5211,7 @@
       ]
      },
      {
-      "at": 1798696257.234,
+      "at": 1798697749.673,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5208,7 +5223,7 @@
       ]
      },
      {
-      "at": 1798696257.234,
+      "at": 1798697749.677,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5220,7 +5235,7 @@
       ]
      },
      {
-      "at": 1798696257.247,
+      "at": 1798697749.681,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5232,7 +5247,7 @@
       ]
      },
      {
-      "at": 1798696257.247,
+      "at": 1798697749.682,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5244,7 +5259,7 @@
       ]
      },
      {
-      "at": 1798696257.247,
+      "at": 1798697749.688,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5256,7 +5271,7 @@
       ]
      },
      {
-      "at": 1798696258.183,
+      "at": 1798697750.58,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5268,7 +5283,7 @@
       ]
      },
      {
-      "at": 1798696258.204,
+      "at": 1798697750.595,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5280,7 +5295,7 @@
       ]
      },
      {
-      "at": 1798696258.207,
+      "at": 1798697750.598,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5292,7 +5307,7 @@
       ]
      },
      {
-      "at": 1798696258.207,
+      "at": 1798697750.598,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5304,7 +5319,7 @@
       ]
      },
      {
-      "at": 1798696258.207,
+      "at": 1798697750.6,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5316,7 +5331,7 @@
       ]
      },
      {
-      "at": 1798696258.208,
+      "at": 1798697750.602,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5328,7 +5343,7 @@
       ]
      },
      {
-      "at": 1798696258.208,
+      "at": 1798697750.602,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5340,7 +5355,7 @@
       ]
      },
      {
-      "at": 1798696258.232,
+      "at": 1798697750.604,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5352,7 +5367,7 @@
       ]
      },
      {
-      "at": 1798696258.237,
+      "at": 1798697750.621,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5364,7 +5379,7 @@
       ]
      },
      {
-      "at": 1798696258.335,
+      "at": 1798697750.728,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5376,7 +5391,7 @@
       ]
      },
      {
-      "at": 1798696258.344,
+      "at": 1798697750.736,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5388,7 +5403,7 @@
       ]
      },
      {
-      "at": 1798696258.372,
+      "at": 1798697750.767,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5400,7 +5415,7 @@
       ]
      },
      {
-      "at": 1798696258.377,
+      "at": 1798697750.773,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5412,7 +5427,7 @@
       ]
      },
      {
-      "at": 1798696258.377,
+      "at": 1798697750.773,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5424,7 +5439,7 @@
       ]
      },
      {
-      "at": 1798696258.378,
+      "at": 1798697750.773,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5436,7 +5451,7 @@
       ]
      },
      {
-      "at": 1798696258.383,
+      "at": 1798697750.784,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5448,7 +5463,7 @@
       ]
      },
      {
-      "at": 1798696258.385,
+      "at": 1798697750.785,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5460,7 +5475,7 @@
       ]
      },
      {
-      "at": 1798696258.393,
+      "at": 1798697750.785,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5472,7 +5487,7 @@
       ]
      },
      {
-      "at": 1798696258.409,
+      "at": 1798697750.797,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5484,7 +5499,7 @@
       ]
      },
      {
-      "at": 1798696258.461,
+      "at": 1798697750.813,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5496,7 +5511,7 @@
       ]
      },
      {
-      "at": 1798696258.5,
+      "at": 1798697750.846,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5508,7 +5523,7 @@
       ]
      },
      {
-      "at": 1798696258.542,
+      "at": 1798697750.854,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5520,7 +5535,7 @@
       ]
      },
      {
-      "at": 1798696258.556,
+      "at": 1798697750.877,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5532,7 +5547,7 @@
       ]
      },
      {
-      "at": 1798696258.569,
+      "at": 1798697750.878,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5544,7 +5559,43 @@
       ]
      },
      {
-      "at": 1798696258.581,
+      "at": 1798697750.889,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697750.917,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697750.917,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697750.928,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5556,19 +5607,7 @@
       ]
      },
      {
-      "at": 1798696258.597,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "POST",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696258.598,
+      "at": 1798697750.93,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5580,7 +5619,7 @@
       ]
      },
      {
-      "at": 1798696258.603,
+      "at": 1798697751.034,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5592,7 +5631,7 @@
       ]
      },
      {
-      "at": 1798696258.7,
+      "at": 1798697751.096,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5604,7 +5643,7 @@
       ]
      },
      {
-      "at": 1798696258.705,
+      "at": 1798697751.177,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5616,7 +5655,7 @@
       ]
      },
      {
-      "at": 1798696258.823,
+      "at": 1798697751.187,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5628,7 +5667,7 @@
       ]
      },
      {
-      "at": 1798696258.894,
+      "at": 1798697752.143,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5640,7 +5679,7 @@
       ]
      },
      {
-      "at": 1798696258.895,
+      "at": 1798697752.956,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5652,7 +5691,7 @@
       ]
      },
      {
-      "at": 1798696259.928,
+      "at": 1798697753.016,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5664,7 +5703,7 @@
       ]
      },
      {
-      "at": 1798696260.758,
+      "at": 1798697753.08,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5676,31 +5715,7 @@
       ]
      },
      {
-      "at": 1798696260.809,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696260.849,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696260.857,
+      "at": 1798697753.087,
       "host": "github.com",
       "kind": "blocked",
       "port": 443,
@@ -5708,11 +5723,11 @@
       "reason": "outside the authorised scope",
       "allowed": false,
       "addresses": [
-       "140.82.114.4"
+       "140.82.112.4"
       ]
      },
      {
-      "at": 1798696260.916,
+      "at": 1798697753.17,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5724,7 +5739,7 @@
       ]
      },
      {
-      "at": 1798696260.943,
+      "at": 1798697753.203,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5736,7 +5751,7 @@
       ]
      },
      {
-      "at": 1798696260.943,
+      "at": 1798697753.206,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5748,7 +5763,7 @@
       ]
      },
      {
-      "at": 1798696260.943,
+      "at": 1798697753.213,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5760,7 +5775,7 @@
       ]
      },
      {
-      "at": 1798696260.944,
+      "at": 1798697753.216,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5772,7 +5787,7 @@
       ]
      },
      {
-      "at": 1798696260.944,
+      "at": 1798697753.222,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5784,7 +5799,7 @@
       ]
      },
      {
-      "at": 1798696260.944,
+      "at": 1798697753.223,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5796,7 +5811,7 @@
       ]
      },
      {
-      "at": 1798696260.956,
+      "at": 1798697753.224,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5808,7 +5823,7 @@
       ]
      },
      {
-      "at": 1798696260.963,
+      "at": 1798697753.235,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5820,7 +5835,7 @@
       ]
      },
      {
-      "at": 1798696261.357,
+      "at": 1798697753.492,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5832,7 +5847,7 @@
       ]
      },
      {
-      "at": 1798696261.359,
+      "at": 1798697753.495,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5844,7 +5859,7 @@
       ]
      },
      {
-      "at": 1798696261.36,
+      "at": 1798697753.497,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5856,7 +5871,7 @@
       ]
      },
      {
-      "at": 1798696261.363,
+      "at": 1798697753.498,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5868,7 +5883,7 @@
       ]
      },
      {
-      "at": 1798696261.363,
+      "at": 1798697753.501,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5880,7 +5895,7 @@
       ]
      },
      {
-      "at": 1798696261.363,
+      "at": 1798697753.502,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5892,7 +5907,7 @@
       ]
      },
      {
-      "at": 1798696261.368,
+      "at": 1798697753.51,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5904,7 +5919,7 @@
       ]
      },
      {
-      "at": 1798696261.379,
+      "at": 1798697753.512,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -5916,367 +5931,7 @@
       ]
      },
      {
-      "at": 1798696261.393,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "CONNECT",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.414,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.417,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.422,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.437,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.442,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.46,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.465,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.507,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.522,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.586,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.603,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.61,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.657,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.864,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.865,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.871,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.896,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.917,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.926,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.927,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.935,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.94,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.964,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.967,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.967,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.967,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.969,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696261.976,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696262.019,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696262.041,
+      "at": 1798697753.524,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6288,7 +5943,7 @@
       ]
      },
      {
-      "at": 1798696262.061,
+      "at": 1798697753.539,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6300,7 +5955,7 @@
       ]
      },
      {
-      "at": 1798696262.625,
+      "at": 1798697753.541,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6312,7 +5967,331 @@
       ]
      },
      {
-      "at": 1798696262.632,
+      "at": 1798697753.565,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.571,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.576,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.583,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.588,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.63,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.655,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.742,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.753,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.762,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697753.869,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.137,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.141,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.141,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.141,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.141,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.162,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.165,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.19,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.192,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.193,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.211,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.211,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.214,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.215,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.216,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.518,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697754.526,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6324,7 +6303,7 @@
       ]
      },
      {
-      "at": 1798696262.642,
+      "at": 1798697754.532,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6336,7 +6315,7 @@
       ]
      },
      {
-      "at": 1798696263.927,
+      "at": 1798697755.388,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6348,7 +6327,7 @@
       ]
      },
      {
-      "at": 1798696263.935,
+      "at": 1798697755.394,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6360,7 +6339,7 @@
       ]
      },
      {
-      "at": 1798696263.94,
+      "at": 1798697755.403,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6372,7 +6351,7 @@
       ]
      },
      {
-      "at": 1798696264.296,
+      "at": 1798697756.386,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6384,331 +6363,7 @@
       ]
      },
      {
-      "at": 1798696264.309,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696264.393,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696264.52,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.13,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.141,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.143,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.143,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.149,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.15,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.15,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.158,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.169,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.313,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.322,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.373,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.388,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.388,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.388,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.388,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.389,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.416,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.464,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.5,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.589,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.597,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.597,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.646,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.664,
+      "at": 1798697756.401,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6720,7 +6375,7 @@
       ]
      },
      {
-      "at": 1798696265.693,
+      "at": 1798697756.413,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6732,7 +6387,7 @@
       ]
      },
      {
-      "at": 1798696265.783,
+      "at": 1798697756.474,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6744,7 +6399,379 @@
       ]
      },
      {
-      "at": 1798696265.867,
+      "at": 1798697756.475,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697756.524,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697756.597,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.194,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.208,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.213,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.215,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.215,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.216,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.218,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.242,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.244,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.386,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.395,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.43,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.444,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.446,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.448,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.451,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.453,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.457,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.464,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.476,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.512,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.529,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.532,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.534,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.539,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.574,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "CONNECT",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.622,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.68,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697757.681,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6756,7 +6783,7 @@
       ]
      },
      {
-      "at": 1798696265.87,
+      "at": 1798697757.692,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6768,7 +6795,7 @@
       ]
      },
      {
-      "at": 1798696265.883,
+      "at": 1798697757.694,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6780,7 +6807,7 @@
       ]
      },
      {
-      "at": 1798696265.969,
+      "at": 1798697757.823,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6792,19 +6819,7 @@
       ]
      },
      {
-      "at": 1798696265.969,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "POST",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696265.97,
+      "at": 1798697757.878,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6816,7 +6831,7 @@
       ]
      },
      {
-      "at": 1798696265.97,
+      "at": 1798697757.879,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6828,7 +6843,7 @@
       ]
      },
      {
-      "at": 1798696265.97,
+      "at": 1798697757.879,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6840,7 +6855,7 @@
       ]
      },
      {
-      "at": 1798696266.078,
+      "at": 1798697757.879,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6852,7 +6867,7 @@
       ]
      },
      {
-      "at": 1798696266.119,
+      "at": 1798697757.887,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6864,7 +6879,7 @@
       ]
      },
      {
-      "at": 1798696266.12,
+      "at": 1798697757.887,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6876,7 +6891,7 @@
       ]
      },
      {
-      "at": 1798696266.12,
+      "at": 1798697757.926,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6888,7 +6903,7 @@
       ]
      },
      {
-      "at": 1798696266.12,
+      "at": 1798697757.969,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6900,7 +6915,7 @@
       ]
      },
      {
-      "at": 1798696266.12,
+      "at": 1798697757.991,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6912,7 +6927,7 @@
       ]
      },
      {
-      "at": 1798696266.121,
+      "at": 1798697758.004,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6924,7 +6939,7 @@
       ]
      },
      {
-      "at": 1798696266.145,
+      "at": 1798697758.005,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6936,7 +6951,7 @@
       ]
      },
      {
-      "at": 1798696266.158,
+      "at": 1798697758.005,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6948,7 +6963,7 @@
       ]
      },
      {
-      "at": 1798696266.229,
+      "at": 1798697758.005,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6960,7 +6975,7 @@
       ]
      },
      {
-      "at": 1798696266.33,
+      "at": 1798697758.039,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6972,7 +6987,7 @@
       ]
      },
      {
-      "at": 1798696266.33,
+      "at": 1798697758.069,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6984,7 +6999,7 @@
       ]
      },
      {
-      "at": 1798696266.331,
+      "at": 1798697758.089,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -6996,7 +7011,7 @@
       ]
      },
      {
-      "at": 1798696266.331,
+      "at": 1798697758.133,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7008,7 +7023,7 @@
       ]
      },
      {
-      "at": 1798696266.332,
+      "at": 1798697758.134,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7020,7 +7035,7 @@
       ]
      },
      {
-      "at": 1798696266.332,
+      "at": 1798697758.135,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7032,7 +7047,7 @@
       ]
      },
      {
-      "at": 1798696266.365,
+      "at": 1798697758.136,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7044,7 +7059,7 @@
       ]
      },
      {
-      "at": 1798696266.366,
+      "at": 1798697758.136,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7056,7 +7071,7 @@
       ]
      },
      {
-      "at": 1798696266.366,
+      "at": 1798697758.14,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7068,7 +7083,7 @@
       ]
      },
      {
-      "at": 1798696266.366,
+      "at": 1798697758.149,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7080,7 +7095,7 @@
       ]
      },
      {
-      "at": 1798696266.367,
+      "at": 1798697758.152,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7092,7 +7107,7 @@
       ]
      },
      {
-      "at": 1798696266.367,
+      "at": 1798697758.344,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7104,7 +7119,7 @@
       ]
      },
      {
-      "at": 1798696266.37,
+      "at": 1798697758.354,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7116,7 +7131,7 @@
       ]
      },
      {
-      "at": 1798696266.372,
+      "at": 1798697758.391,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7128,7 +7143,7 @@
       ]
      },
      {
-      "at": 1798696266.38,
+      "at": 1798697758.392,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7140,7 +7155,7 @@
       ]
      },
      {
-      "at": 1798696266.606,
+      "at": 1798697758.396,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7152,7 +7167,7 @@
       ]
      },
      {
-      "at": 1798696266.633,
+      "at": 1798697758.396,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7164,7 +7179,7 @@
       ]
      },
      {
-      "at": 1798696266.853,
+      "at": 1798697758.405,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7176,7 +7191,7 @@
       ]
      },
      {
-      "at": 1798696266.874,
+      "at": 1798697758.444,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7188,7 +7203,7 @@
       ]
      },
      {
-      "at": 1798696266.883,
+      "at": 1798697758.453,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7200,7 +7215,7 @@
       ]
      },
      {
-      "at": 1798696266.897,
+      "at": 1798697758.455,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7212,7 +7227,7 @@
       ]
      },
      {
-      "at": 1798696266.898,
+      "at": 1798697758.461,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7224,7 +7239,7 @@
       ]
      },
      {
-      "at": 1798696266.981,
+      "at": 1798697758.488,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7236,7 +7251,7 @@
       ]
      },
      {
-      "at": 1798696267.017,
+      "at": 1798697758.493,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7248,79 +7263,7 @@
       ]
      },
      {
-      "at": 1798696267.031,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696267.056,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696267.122,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696267.126,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696267.148,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696267.176,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696267.243,
+      "at": 1798697758.5,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7332,7 +7275,19 @@
       ]
      },
      {
-      "at": 1798696267.367,
+      "at": 1798697758.574,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697758.583,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7344,7 +7299,7 @@
       ]
      },
      {
-      "at": 1798696267.367,
+      "at": 1798697758.586,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7356,7 +7311,7 @@
       ]
      },
      {
-      "at": 1798696267.409,
+      "at": 1798697758.588,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7368,7 +7323,7 @@
       ]
      },
      {
-      "at": 1798696267.493,
+      "at": 1798697758.671,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7380,7 +7335,7 @@
       ]
      },
      {
-      "at": 1798696267.529,
+      "at": 1798697758.688,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7392,7 +7347,7 @@
       ]
      },
      {
-      "at": 1798696267.713,
+      "at": 1798697758.76,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7404,7 +7359,7 @@
       ]
      },
      {
-      "at": 1798696267.884,
+      "at": 1798697758.801,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7416,7 +7371,7 @@
       ]
      },
      {
-      "at": 1798696268.024,
+      "at": 1798697758.899,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7428,7 +7383,7 @@
       ]
      },
      {
-      "at": 1798696268.072,
+      "at": 1798697758.9,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7440,7 +7395,7 @@
       ]
      },
      {
-      "at": 1798696268.11,
+      "at": 1798697758.9,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7452,7 +7407,7 @@
       ]
      },
      {
-      "at": 1798696268.115,
+      "at": 1798697758.901,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7464,7 +7419,7 @@
       ]
      },
      {
-      "at": 1798696268.123,
+      "at": 1798697758.902,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7476,7 +7431,7 @@
       ]
      },
      {
-      "at": 1798696268.13,
+      "at": 1798697758.902,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7488,7 +7443,7 @@
       ]
      },
      {
-      "at": 1798696268.133,
+      "at": 1798697758.918,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7500,7 +7455,7 @@
       ]
      },
      {
-      "at": 1798696268.155,
+      "at": 1798697758.918,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7512,7 +7467,7 @@
       ]
      },
      {
-      "at": 1798696268.156,
+      "at": 1798697758.923,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7524,7 +7479,7 @@
       ]
      },
      {
-      "at": 1798696268.157,
+      "at": 1798697758.927,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7536,7 +7491,7 @@
       ]
      },
      {
-      "at": 1798696268.158,
+      "at": 1798697758.928,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7548,7 +7503,7 @@
       ]
      },
      {
-      "at": 1798696268.161,
+      "at": 1798697758.93,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7560,7 +7515,7 @@
       ]
      },
      {
-      "at": 1798696268.163,
+      "at": 1798697758.938,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7572,7 +7527,7 @@
       ]
      },
      {
-      "at": 1798696268.193,
+      "at": 1798697758.943,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7584,7 +7539,7 @@
       ]
      },
      {
-      "at": 1798696268.194,
+      "at": 1798697758.944,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7596,7 +7551,7 @@
       ]
      },
      {
-      "at": 1798696268.194,
+      "at": 1798697758.961,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7608,7 +7563,7 @@
       ]
      },
      {
-      "at": 1798696268.272,
+      "at": 1798697758.978,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7620,7 +7575,7 @@
       ]
      },
      {
-      "at": 1798696268.273,
+      "at": 1798697759.017,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7632,7 +7587,7 @@
       ]
      },
      {
-      "at": 1798696268.302,
+      "at": 1798697759.131,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7644,7 +7599,7 @@
       ]
      },
      {
-      "at": 1798696268.364,
+      "at": 1798697759.148,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7656,7 +7611,7 @@
       ]
      },
      {
-      "at": 1798696268.43,
+      "at": 1798697759.148,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7668,7 +7623,7 @@
       ]
      },
      {
-      "at": 1798696268.623,
+      "at": 1798697759.155,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7680,7 +7635,7 @@
       ]
      },
      {
-      "at": 1798696268.632,
+      "at": 1798697759.155,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7692,7 +7647,7 @@
       ]
      },
      {
-      "at": 1798696268.633,
+      "at": 1798697759.157,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7704,7 +7659,7 @@
       ]
      },
      {
-      "at": 1798696268.634,
+      "at": 1798697759.158,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7716,7 +7671,7 @@
       ]
      },
      {
-      "at": 1798696268.634,
+      "at": 1798697759.18,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7728,7 +7683,7 @@
       ]
      },
      {
-      "at": 1798696268.634,
+      "at": 1798697759.19,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7740,7 +7695,7 @@
       ]
      },
      {
-      "at": 1798696268.634,
+      "at": 1798697759.318,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7752,7 +7707,7 @@
       ]
      },
      {
-      "at": 1798696268.662,
+      "at": 1798697759.326,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7764,7 +7719,7 @@
       ]
      },
      {
-      "at": 1798696268.663,
+      "at": 1798697759.363,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7776,7 +7731,7 @@
       ]
      },
      {
-      "at": 1798696268.782,
+      "at": 1798697759.369,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7788,7 +7743,7 @@
       ]
      },
      {
-      "at": 1798696268.794,
+      "at": 1798697759.37,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7800,7 +7755,7 @@
       ]
      },
      {
-      "at": 1798696268.875,
+      "at": 1798697759.373,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7812,7 +7767,7 @@
       ]
      },
      {
-      "at": 1798696268.879,
+      "at": 1798697759.381,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7824,7 +7779,7 @@
       ]
      },
      {
-      "at": 1798696268.88,
+      "at": 1798697759.382,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7836,7 +7791,7 @@
       ]
      },
      {
-      "at": 1798696268.881,
+      "at": 1798697759.385,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7848,7 +7803,7 @@
       ]
      },
      {
-      "at": 1798696268.881,
+      "at": 1798697759.386,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7860,7 +7815,7 @@
       ]
      },
      {
-      "at": 1798696268.881,
+      "at": 1798697759.396,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7872,7 +7827,7 @@
       ]
      },
      {
-      "at": 1798696268.891,
+      "at": 1798697759.432,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7884,7 +7839,7 @@
       ]
      },
      {
-      "at": 1798696268.911,
+      "at": 1798697759.44,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7896,7 +7851,7 @@
       ]
      },
      {
-      "at": 1798696268.951,
+      "at": 1798697759.45,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7908,7 +7863,7 @@
       ]
      },
      {
-      "at": 1798696269.002,
+      "at": 1798697759.485,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7920,7 +7875,7 @@
       ]
      },
      {
-      "at": 1798696269.036,
+      "at": 1798697759.492,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7932,7 +7887,19 @@
       ]
      },
      {
-      "at": 1798696269.058,
+      "at": 1798697759.508,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798697759.513,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7944,19 +7911,7 @@
       ]
      },
      {
-      "at": 1798696269.093,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "POST",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696269.093,
+      "at": 1798697759.545,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7968,7 +7923,7 @@
       ]
      },
      {
-      "at": 1798696269.094,
+      "at": 1798697759.59,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7980,7 +7935,7 @@
       ]
      },
      {
-      "at": 1798696269.22,
+      "at": 1798697759.605,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -7992,7 +7947,7 @@
       ]
      },
      {
-      "at": 1798696269.283,
+      "at": 1798697759.626,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8004,7 +7959,7 @@
       ]
      },
      {
-      "at": 1798696269.295,
+      "at": 1798697760.305,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8016,7 +7971,7 @@
       ]
      },
      {
-      "at": 1798696269.341,
+      "at": 1798697760.318,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8028,7 +7983,7 @@
       ]
      },
      {
-      "at": 1798696269.461,
+      "at": 1798697760.318,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8040,7 +7995,7 @@
       ]
      },
      {
-      "at": 1798696270.13,
+      "at": 1798697760.318,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8052,7 +8007,7 @@
       ]
      },
      {
-      "at": 1798696270.161,
+      "at": 1798697760.318,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8064,7 +8019,7 @@
       ]
      },
      {
-      "at": 1798696270.162,
+      "at": 1798697760.319,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8076,7 +8031,7 @@
       ]
      },
      {
-      "at": 1798696270.165,
+      "at": 1798697760.32,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8088,7 +8043,7 @@
       ]
      },
      {
-      "at": 1798696270.165,
+      "at": 1798697760.347,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8100,7 +8055,7 @@
       ]
      },
      {
-      "at": 1798696270.167,
+      "at": 1798697760.348,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8112,7 +8067,7 @@
       ]
      },
      {
-      "at": 1798696270.179,
+      "at": 1798697760.44,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8124,7 +8079,7 @@
       ]
      },
      {
-      "at": 1798696270.198,
+      "at": 1798697760.448,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8136,7 +8091,7 @@
       ]
      },
      {
-      "at": 1798696270.201,
+      "at": 1798697760.49,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8148,7 +8103,7 @@
       ]
      },
      {
-      "at": 1798696270.31,
+      "at": 1798697760.496,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8160,7 +8115,7 @@
       ]
      },
      {
-      "at": 1798696270.319,
+      "at": 1798697760.5,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8172,7 +8127,7 @@
       ]
      },
      {
-      "at": 1798696270.349,
+      "at": 1798697760.5,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8184,7 +8139,7 @@
       ]
      },
      {
-      "at": 1798696270.353,
+      "at": 1798697760.506,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8196,7 +8151,7 @@
       ]
      },
      {
-      "at": 1798696270.358,
+      "at": 1798697760.509,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8208,7 +8163,7 @@
       ]
      },
      {
-      "at": 1798696270.358,
+      "at": 1798697760.509,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8220,7 +8175,7 @@
       ]
      },
      {
-      "at": 1798696270.36,
+      "at": 1798697760.513,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8232,7 +8187,7 @@
       ]
      },
      {
-      "at": 1798696270.364,
+      "at": 1798697760.529,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8244,7 +8199,7 @@
       ]
      },
      {
-      "at": 1798696270.364,
+      "at": 1798697760.568,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8256,7 +8211,7 @@
       ]
      },
      {
-      "at": 1798696270.375,
+      "at": 1798697760.581,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8268,7 +8223,7 @@
       ]
      },
      {
-      "at": 1798696270.39,
+      "at": 1798697760.616,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8280,7 +8235,7 @@
       ]
      },
      {
-      "at": 1798696270.443,
+      "at": 1798697760.637,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8292,7 +8247,7 @@
       ]
      },
      {
-      "at": 1798696270.454,
+      "at": 1798697760.638,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8304,43 +8259,7 @@
       ]
      },
      {
-      "at": 1798696270.475,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696270.475,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696270.477,
-      "host": "127.0.0.1",
-      "kind": "dev_loopback",
-      "port": 3000,
-      "method": "GET",
-      "reason": "test fixture on loopback",
-      "allowed": true,
-      "addresses": [
-       "127.0.0.1"
-      ]
-     },
-     {
-      "at": 1798696270.492,
+      "at": 1798697760.666,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8352,7 +8271,7 @@
       ]
      },
      {
-      "at": 1798696270.501,
+      "at": 1798697760.715,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8364,7 +8283,7 @@
       ]
      },
      {
-      "at": 1798696270.518,
+      "at": 1798697760.725,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8376,7 +8295,7 @@
       ]
      },
      {
-      "at": 1798696270.612,
+      "at": 1798697760.835,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8388,7 +8307,7 @@
       ]
      },
      {
-      "at": 1798696270.647,
+      "at": 1798697760.862,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8400,7 +8319,7 @@
       ]
      },
      {
-      "at": 1798696270.65,
+      "at": 1798697760.885,
       "host": "127.0.0.1",
       "kind": "dev_loopback",
       "port": 3000,
@@ -8412,12 +8331,12 @@
       ]
      }
     ],
-    "allowed": 624,
+    "allowed": 617,
     "refused": 2,
-    "requests": 626
+    "requests": 619
    },
    "browser": "158.0.8127.88",
-   "seconds": 31.92,
+   "seconds": 26.19,
    "timed_out": false,
    "trusted_ca": "added"
   },
@@ -8448,11 +8367,11 @@
    "severity_label": "High"
   },
   {
-   "url": "http://127.0.0.1:3000/#/search?q=wc8bb1c6a9%22%3E%3Cwc8bb1c6a9%3E",
+   "url": "http://127.0.0.1:3000/#/search?q=wce440528c%22%3E%3Cwce440528c%3E",
    "impact": "",
    "category": "Security",
    "check_id": "dom_xss",
-   "evidence": "after Enter: http://127.0.0.1:3000/#/search?q=wc8bb1c6a9%22%3E%3Cwc8bb1c6a9%3E",
+   "evidence": "after Enter: http://127.0.0.1:3000/#/search?q=wce440528c%22%3E%3Cwce440528c%3E",
    "severity": "high",
    "solution": "Insert user text with textContent or the framework's escaping, never as HTML; review any bypass of the framework's sanitiser.",
    "locations": [
@@ -8618,7 +8537,7 @@
    "severity_label": "Low"
   },
   {
-   "url": "http://127.0.0.1:3000/webcheck-missing-7bbb21cb",
+   "url": "http://127.0.0.1:3000/webcheck-missing-007bcc2b",
    "impact": "",
    "category": "Functional",
    "check_id": "error_handling",
@@ -8701,10 +8620,10 @@
  "cancelled": false,
  "final_url": "http://127.0.0.1:3000/",
  "timed_out": false,
- "duration_s": 3.15,
- "started_at": "2026-12-31T05:50:36.377457+00:00",
+ "duration_s": 3.01,
+ "started_at": "2026-12-31T06:15:32.402690+00:00",
  "target_url": "http://127.0.0.1:3000/",
- "finished_at": "2026-12-31T05:50:39.531236+00:00",
+ "finished_at": "2026-12-31T06:15:35.411419+00:00",
  "methodology": "Testing practices aligned with ISTQB principles and OWASP security guidance. WebCheck is not certified by ISTQB or OWASP.",
  "availability": {
   "error": null,
@@ -8718,7 +8637,7 @@
     "status": 200,
     "attempt": 1,
     "evidence": null,
-    "elapsed_ms": 9.1,
+    "elapsed_ms": 6.5,
     "error_kind": null
    }
   ],
@@ -8727,7 +8646,7 @@
   "status_code": 200,
   "wake_wait_s": 0.0,
   "hosting_signal": null,
-  "response_time_ms": 9.1
+  "response_time_ms": 6.5
  },
  "site_reachable": true
 }

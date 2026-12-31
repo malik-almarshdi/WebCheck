@@ -538,7 +538,7 @@ reviewer's; none was lowered.
 | SEC-06 | Low | The browser that renders hostile pages was not pinned | **Partly fixed:** Playwright pinned to 1.63.0 in `requirements-dev.txt`; the Chromium build is recorded in every browser result. **Open:** a hash-locked worker requirements file |
 | SEC-07 | Low | `WEBCHECK_EXTRA_CA_FILE` (lab CA) trusted for every host and allowed in production | **Fixed:** refused in production; a corporate CA in production is decision D-10 |
 | SEC-08 | Info | TLS settings for the development server accepted in production; key permissions unchecked | **Fixed:** refused in production; warning when the key is readable by others |
-| SEC-09 | Info | Every PDF download left a copy in `reports/`, outside RLS, retention and backups | **Fixed:** no copy is written; old copies are pruned at start |
+| SEC-09 | Info | Every PDF download left a copy in `reports/`, outside RLS, retention and backups | **Fixed:** no copy is written; every leftover copy is deleted at start |
 | SEC-10 | Info | Opening a credential, and evidence/report downloads, write no audit event | **Open** (the worker role has no audit insert right by design; needs a P2 design) |
 | SEC-11 | Info | The sandbox mounted all of `/etc/ssl` | **Fixed:** `/etc/ssl/certs` and `openssl.cnf` only |
 | SEC-12 | Info | `/healthz` and the OpenAPI document show version, queue and route list | **Open, accepted** (= SR-11) |

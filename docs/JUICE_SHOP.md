@@ -50,12 +50,13 @@ hand in `manual_classification.json`.
 |---|---|---|---|---|---|
 | js0 | unchanged (`d556bf9`), **independent** | **0 / 11** | all 11 | 3 (failed sign-in; two "restricted page reachable") | 0.40 |
 | js4 | after this phase (`b632f1f`), **after tuning** | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
-| js6 | final verification pass, **after tuning** | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
+| js6, js7 | final verification pass (js7 at `367ded9`), **after tuning** | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
 
-### Final verification: each detection checked against the ground truth and the live lab (js6)
+### Final verification: each detection checked against the ground truth and the live lab (js6, unchanged in js7)
 
 Each of the six detections was compared with its ground-truth entry and then re-checked by hand against the
-running lab, using only read requests and one new synthetic Juice Shop account [manual]:
+running lab, using read requests plus one write to the lab: registering one new synthetic Juice Shop account
+[manual]:
 
 | Id | WebCheck's evidence | Re-checked by hand | Verdict |
 |---|---|---|---|
@@ -66,7 +67,7 @@ running lab, using only read requests and one new synthetic Juice Shop account [
 | JS07 basket IDOR | own basket UserId 17, neighbour UserId 16, anonymous 401 | a new synthetic account (basket 7) reads basket 1 (UserId 1) and basket 2 (UserId 2); anonymous gets 401 | True positive, severity matches |
 | JS08 open redirect | `to=https://webcheck-redirect-probe.invalid/?u=<allowed URL>` → 302 to that host | the same request gives 302 to the `.invalid` host; without the allowed URL in the query, 406 | True positive (substring allow-list), severity matches |
 
-The five misses were re-confirmed as missed in js6. No finding was matched to a defect by changing a rule in this
+The five misses were re-confirmed as missed in js6 and js7. No finding was matched to a defect by changing a rule in this
 pass.
 
 The first published scores were 1/11 and 7/11. The independent review (QA-01) found that the JS03 rule (any

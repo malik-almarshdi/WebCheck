@@ -1,8 +1,8 @@
 # WebCheck – Self-Testing & Quality Assurance Report
 
-Branch `feature/qa-hardening`, built on `feature/self-testing` (`74d63e9`, PR #9). Final round **js6**, run in
-the final verification pass (§16) with the "never Passed when nothing was tested" rule in place; the exact
-commits and test counts are in §16. Dated 2026-12-31. All testing ran on one isolated machine, on loopback addresses, with synthetic
+Branch `feature/qa-hardening`, built on `feature/self-testing` (`74d63e9`, PR #9). Final round **js7**, run from commit
+`367ded9` in the final verification pass (§16), with the "never Passed when nothing was tested" rule in place;
+the exact commits and test counts are in §16. Dated 2026-12-31. All testing ran on one isolated machine, on loopback addresses, with synthetic
 data only. Nothing was deployed, no Saha system was contacted, and nothing was merged.
 
 Sources are marked throughout: **[WebCheck]** a finding from a WebCheck scan; **[manual]** reading code, results
@@ -74,7 +74,7 @@ and its use needs Saha's approval (decision D-9).
 |---|---|---|
 | 7 (previous phase, HTTP lab) | Environmental only: HTTPS (Medium) and password over HTTP (High) | 33/33 |
 | js1 (first HTTPS round) | "TLS certificate expires soon" ×4: the lab certificate was valid for 2 days, now 90 [WebCheck] | 33/33 |
-| js2–js6 | **None** (6 scans per round) [WebCheck] | 33/33 |
+| js2–js7 | **None** (6 scans per round) [WebCheck] | 33/33 |
 
 The clean result shows that WebCheck's pages, headers, cookies, forms, CSRF protection, role boundaries and API
 contract raise nothing in WebCheck's own checks: about 4 HTTP pages and 17–18 browser pages per role. It does
@@ -101,7 +101,7 @@ Harbor Rooms: 28 planted defects and 12 hard negatives, written by an agent that
 | 4 (earlier phase) | 13 / 28 | 0 / 12 | **Independent** |
 | 7 (end of the previous phase) | 22 / 28 | 0 / 12 | After tuning |
 | js5 | **27 / 28** automatic; D27 also by hand | 0 / 12 | After tuning |
-| js6 (final verification) | **27 / 28** automatic | 0 / 12 | After tuning |
+| js6, js7 (final verification) | **27 / 28** automatic | 0 / 12 | After tuning |
 
 - By class in js5: every class complete except CORS (0/1).
 - D27 was reported on `/api/bookings`, which its description names; the scorer matches only `/api/me`.
@@ -120,7 +120,7 @@ Harbor Rooms: 28 planted defects and 12 hard negatives, written by an agent that
 |---|---|---|---|---|
 | js0 (**independent**, scanner unchanged) | **0 / 11** | all | 3 | 0.40 |
 | js5 (after tuning) | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
-| js6 (final verification) | **6 / 11**, each re-checked by hand against the live lab (§16) | same five | 0 | 1.00 |
+| js6, js7 (final verification) | **6 / 11**, each re-checked by hand against the live lab (§16) | same five | 0 | 1.00 |
 
 - Detected in js5:
   - `/ftp` listing with backups (High);
@@ -226,6 +226,7 @@ Mutation checks: the reviewer's 13, plus 4 more. Each protected test fails when 
 
 Full suites at `9ad69aa`: Python 3.10, 3.11, 3.12 and 3.14 each 1117 passed, 14 skipped; Python 3.13 with
 the browser tests 1149 passed, 14 skipped; 0 failures. CI on PR #10: 18 of 18 checks passed. ruff clean.
+Final figures, after the final verification pass, are in §16.
 
 ## 12. Remaining limitations
 
@@ -285,18 +286,27 @@ vulnerability coverage.
 
 Requested before merge approval: every Passed result must stand for a test that actually ran.
 
-**Zero-execution checks.** Each check now records how many items it tested (`tested`: pages, requests,
-parameters, cookies, components, operations). A check with `tested = 0` and no finding is reported as skipped,
-with a summary starting "Not tested", and is left out of the pass/fail counts and the score inputs. A check with
-findings keeps its status whatever the count. Two probes that could pass after their only request failed (CORS
-and the missing-page check) now report "Not tested" instead [tests: `tests/test_not_tested.py`].
+**Zero-execution checks.** Each check now records how many items it tested (`tested`: pages, requests that got
+an answer, parameters judged, cookies, components, operations). A check with `tested = 0` and no finding is
+reported as skipped, with a summary "Not tested — <the check's own reason>", and is left out of the pass/fail
+counts. A check with findings keeps its status whatever the count. Probes count only requests that got an
+answer, so a probe phase in which nothing answered (a WAF reset, a refused egress) is "Not tested", not Passed.
+HSTS over plain HTTP and an unreadable certificate are no longer Passed either [tests: `tests/test_not_tested.py`,
+each rule mutation-checked].
 
-**All checks reviewed (js6, 13 scans, 47 distinct check ids, plus 33 script checks).** 412 check results: 280
-passed, 59 failed, 21 warnings, 52 skipped or not tested. In js5, 48 of the 328 passed results had tested
-nothing: they are now "Not tested". Every remaining Passed result either has a count above zero, or comes from
-a check type that always sends at least one request and fails or skips when it cannot (availability, response
-time, HTTPS, the four header checks, TLS, information disclosure, the API specification load, sign-in,
-CORS and the missing-page probe) [manual, reading `scanner/` and the js6 results]. Not tested in js6:
+The first version of this rule (`f774eb9`) still counted attempts for five HTTP probes and the API probes, and
+still passed HSTS over HTTP and an unread certificate. The independent review found this (FR-01, FR-02), and an
+earlier draft of this section wrongly said every remaining Passed had been checked. Both were fixed in
+`367ded9`.
+
+**All checks reviewed (js7, 13 scans, 47 distinct check ids, plus 33 script checks).** 412 check results: 273
+passed, 59 failed, 21 warnings, 59 skipped or not tested; no Passed result has a count of zero. In js5, 48 of
+the 328 passed results had tested nothing, and 7 more passed HSTS over HTTP: all 55 are now "Not tested" or
+"Not applicable". Passed results without a count come from check types that judge a response that did arrive,
+and are skipped when the site is unavailable: availability, response time, HTTPS in use, the CSP,
+X-Content-Type-Options, X-Frame-Options and (over HTTPS) HSTS header checks, information disclosure (headers and
+page), the API specification load, and sign-in (which fails when the sign-in fails) [manual, reading `scanner/`
+and the js7 results]. Not tested in js7:
 
 | Check | Sites | Why nothing was tested |
 |---|---|---|
@@ -305,15 +315,17 @@ CORS and the missing-page probe) [manual, reading `scanner/` and the js6 results
 | SQL injection (error, boolean), open redirect | Juice Shop, WebCheck owner scan | no query parameter on the HTTP-crawled pages (Juice Shop's are reached by the browser probes instead) |
 | Signed-in SQL injection, CSRF indicators | Juice Shop | no parameter or POST form seen by the browser |
 | Known-vulnerable components, licences | Juice Shop, shop twin | no component could be identified |
+| HSTS (shown "Not applicable over HTTP") | the plain-HTTP benchmark sites | HSTS has no meaning without HTTPS; "HTTPS in use" reports the missing HTTPS |
 
 **API report.** Every documented operation is now listed as tested (with its HTTP status) or not executed (with
 the reason: data-changing and not authorised, unsafe path, would leave the origin, over the operation limit,
-scan stopped), in the HTML report, the PDF and the API log. The `api_contract` summary reads, for example, "5 of 6
+scan stopped, or attempted with no response), in the HTML report, the PDF and the API log. Tested operations are
+listed first; when a specification has more than 200 operations the report says how many are not listed. The `api_contract` summary reads, for example, "5 of 6
 documented operation(s) called; 1 data-changing operation(s) not run (not authorised)" (`POST /items` on the
 shop API).
 
-**Juice Shop findings re-checked by hand against the live lab** (read requests only, one new synthetic
-account; details in `docs/JUICE_SHOP.md`): JS01 `/ftp` (lists three `.bak` files), JS02 `/metrics`, JS04 DOM
+**Juice Shop findings re-checked by hand against the live lab** (read requests, plus registering one new
+synthetic account in the lab; details in `docs/JUICE_SHOP.md`): JS01 `/ftp` (lists three `.bak` files), JS02 `/metrics`, JS04 DOM
 XSS (a harmless custom element is created from the search URL), JS06 SQL injection (`q=1'` gives
 `SQLITE_ERROR`, `q='))--` returns every product), JS07 basket IDOR (a new account reads users 1 and 2's
 baskets; anonymous 401), JS08 open redirect (substring allow-list). All six are true positives. **One severity
@@ -325,8 +337,24 @@ not changed. The five misses remain missed.
 random passwords, file mode 600); the shop sign-in and API token are random per run; the database must be named
 `webcheck_demo*`. A demo review note that claimed "production is HTTPS-only" (there is no production) was
 replaced by an honest note. The reports contain no password, token or Saha address, and no Saha system is
-contacted. The brand text is only the optional setting (decision D-9).
+contacted. The brand text is only the optional setting (decision D-9). `demo/presentation.py` now checks the
+database name itself as well (FR-07).
+
+**Score.** The health score is now version 3: a category whose checks all had nothing to test (an API site has
+no images) is "not measured: nothing to measure" instead of 100. History does not compare scores of different
+versions, so the change cannot show up as a score change the site did not cause (FR-04).
 
 **Documentation corrections.** Decisions D-2, D-4 and D-6 described defaults from an early phase (no browser
 automation, nothing purged, no artifact storage); they now describe the current code. The other decisions, the
 SEC-01..12 table and the QP-1..5 probe risks were re-read against the code and are accurate.
+
+**Tests and CI.** Full suites at `367ded9`, the last code commit: Python 3.10, 3.11, 3.12 and 3.14 each 1133
+passed, 14 skipped; Python 3.13 with the browser tests 1165 passed, 14 skipped; 0 failures; ruff clean. The
+commit after it changes documentation only. CI is reported for the exact head of PR #10 in the merge-readiness
+summary, not here, because this file is part of that head.
+
+**Independent review of PR #9 and PR #10 (final).** PR #9: ready to merge, no finding. PR #10: ready after
+fixes FR-01 to FR-04, with FR-05 to FR-08 recommended. All of FR-01 to FR-08 were fixed in `367ded9`; FR-09
+(Info: `api_spec` stays "passed" with a Low "no operations" finding, which predates these PRs; specifications
+over 500 paths are cut silently) is left open and recorded here. The reviewer could not run the database and
+browser tests or see the demo output; those were run here (above, and the demo re-run from `367ded9`).

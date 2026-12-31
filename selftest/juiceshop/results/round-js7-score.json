@@ -70,7 +70,7 @@
     "high"
    ],
    "findings": [
-    "high dom_xss: Search text rendered as markup (DOM-based or reflected XSS) @ http://127.0.0.1:3000/#/search?q=wc8bb1c6a9%22%3E%3Cwc8bb1c6a9%3E"
+    "high dom_xss: Search text rendered as markup (DOM-based or reflected XSS) @ http://127.0.0.1:3000/#/search?q=wce440528c%22%3E%3Cwce440528c%3E"
    ]
   },
   {
@@ -207,7 +207,7 @@
    "severity": "low",
    "check_id": "error_handling",
    "issue_type": "Missing pages answer success (soft 404)",
-   "url": "http://127.0.0.1:3000/webcheck-missing-7bbb21cb",
+   "url": "http://127.0.0.1:3000/webcheck-missing-007bcc2b",
    "label": "tp",
    "why": "Juice Shop answers 200 with its app page for any unknown path (a single-page app catch-all); true, Low. Not the JS03 stack-trace weakness (independent review QA-01)."
   },
