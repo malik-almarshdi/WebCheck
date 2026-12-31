@@ -1,5 +1,21 @@
 # Changelog
 
+## Production readiness (`feature/production-readiness`, 2026-12-31)
+
+- Security closure: SEC-03 (signed-in evidence for testers and above), SEC-04 (invitation-only membership,
+  no account enumeration), SEC-05 (known-device lockout allowance), SEC-06 (hash-locked worker requirements,
+  verified browser build manifest), SEC-10 (credential use, evidence and report access audited), SEC-12
+  (minimal public health; token-protected details and Prometheus metrics; API description behind sign-in).
+- Identity: TOTP two-step sign-in (required for platform administrators in production by default), password
+  change and recovery, administrator reset links, two-step reset and sign-out, OpenID Connect single sign-on,
+  configurable SMTP e-mail. Migration 0024.
+- Production: secrets from files (`WEBCHECK_*_FILE`), gunicorn, containers, compose, Kubernetes and systemd
+  units, reverse proxy, egress firewall rules, backup/restore and upgrade scripts, Prometheus alerts
+  (`deploy/`); production-configuration check (`selftest/production_check/`, 35/35).
+- Docs: installation, deployment, configuration reference, administrator and user manuals, troubleshooting,
+  backup and recovery, incident response, security policy, upgrade, monitoring.
+- Health score version 3 unchanged; history does not compare scores of different versions.
+
 ## QA phase (`feature/qa-hardening`, 2026-12-31)
 
 Self-testing turned into product fixes; full report in `docs/QA_REPORT.md`.

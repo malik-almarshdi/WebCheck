@@ -16,6 +16,14 @@
 
 ---
 
+## Documentation
+
+Installation `docs/INSTALL.md` · production deployment `docs/DEPLOYMENT.md` · configuration
+`docs/CONFIGURATION.md` · administrators `docs/ADMIN_GUIDE.md` · users `docs/USER_GUIDE.md` · troubleshooting
+`docs/TROUBLESHOOTING.md` · backup and recovery `docs/BACKUP_RECOVERY.md` · incidents
+`docs/INCIDENT_RESPONSE.md` · security policy `docs/SECURITY_POLICY.md` (design and reviews: `docs/SECURITY.md`) ·
+upgrades `docs/UPGRADE.md` · monitoring `docs/MONITORING.md` · operations `docs/OPERATIONS.md`.
+
 ## Overview
 
 WebCheck is a web application built with Python and Flask. Enter the URL of any publicly accessible website, click **Start Scan**, and WebCheck crawls the site's public pages. There's no registration, no login and no API key. Every result comes from real HTTP requests and real HTML analysis; there is no mock data.
@@ -584,6 +592,14 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_DATABASE_URL` | empty | PostgreSQL URL (`postgresql://user:password@host:5432/db`). Turns on the quality platform: accounts, websites, history, monitoring and alerts. It's never printed or logged. |
 | `WEBCHECK_REGISTRATION` | `open`; **`closed` in production** | `closed` hides the sign-up page; create accounts with `python -m webcheck create-user`. |
 | `WEBCHECK_REQUIRE_LOGIN` | on in production with a database; otherwise off | `1` requires signing in for the scanner and its API too: no anonymous scanning. Needs `WEBCHECK_DATABASE_URL`. `0` allows anonymous scanning. |
+| `WEBCHECK_<NAME>_FILE` | — | Any `WEBCHECK_*` variable can be read from a file instead (Docker/Kubernetes secrets, systemd credentials); setting both is refused. |
+| `WEBCHECK_MONITORING_TOKEN` | empty | Bearer token (32+ characters) for `/healthz/details` and `/metrics`; public `/healthz` shows only ok/status. |
+| `WEBCHECK_PUBLIC_URL` | empty | The `https://` address of this installation, used in e-mailed and one-time links. Needed for e-mail and single sign-on. |
+| `WEBCHECK_REQUIRE_MFA` | `off`; **`admins` in production** | `admins` or `all`: those accounts must use two-step sign-in (TOTP). |
+| `WEBCHECK_MAIL_BACKEND` | `none` | `smtp` (with `WEBCHECK_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_TLS`, `WEBCHECK_MAIL_FROM`) for invitations and password resets; `file` (development, `WEBCHECK_MAIL_DIR`). Without e-mail, links are shown once to the person who created them. |
+| `WEBCHECK_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` | empty | OpenID Connect single sign-on; optional `WEBCHECK_OIDC_ALLOWED_DOMAINS`, `WEBCHECK_OIDC_AUTO_CREATE`, `WEBCHECK_OIDC_LABEL`, and `WEBCHECK_PASSWORD_LOGIN=0` to turn password sign-in off. |
+
+The complete reference, with production requirements, is `docs/CONFIGURATION.md`.
 
 ### Logging
 
