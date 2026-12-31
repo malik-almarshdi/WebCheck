@@ -34,6 +34,8 @@ if [ -n "${PGPASSWORD_FILE:-}" ]; then PGPASSWORD=$(cat "$PGPASSWORD_FILE"); exp
 
 log() { printf '%s backup: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 fail() { log "FAILED: $*"; exit 1; }
+# review IR-09: KEEP=0, empty or not a number would make retention delete every set, the new one included
+case $KEEP in ''|*[!0-9]*|0*) fail "KEEP must be a positive whole number (got '$KEEP')" ;; esac
 
 tool() {    # tool NAME: the server-major-version client
     if [ -n "${PG_BIN:-}" ]; then echo "$PG_BIN/$1"; return; fi

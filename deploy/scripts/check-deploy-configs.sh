@@ -39,15 +39,15 @@ fetch prometheus.tgz https://github.com/prometheus/prometheus/releases/download/
     e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a
 fetch shellcheck.whl https://files.pythonhosted.org/packages/py2.py3/s/shellcheck_py/shellcheck_py-0.10.0.1-py2.py3-none-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
     c1c266f7f54cd286057c592ead3095f93d123acdcabf048879a7d8900c3aac7b
-[ -x "$TOOLS/kubeconform" ] || tar -xzf "$TOOLS/kubeconform.tgz" -C "$TOOLS" kubeconform
-[ -x "$TOOLS/kustomize" ] || tar -xzf "$TOOLS/kustomize.tgz" -C "$TOOLS" kustomize
-[ -x "$TOOLS/promtool" ] || tar -xzf "$TOOLS/prometheus.tgz" -C "$TOOLS" --strip-components=1 prometheus-3.5.0.linux-amd64/promtool
+# Every run extracts the tools again from the archives just checked, so a binary left in TOOLS_DIR (changed, or
+# from an older pinned version) is never used unchecked (review IR-04). hadolint is the checked file itself.
+tar -xzf "$TOOLS/kubeconform.tgz" -C "$TOOLS" kubeconform
+tar -xzf "$TOOLS/kustomize.tgz" -C "$TOOLS" kustomize
+tar -xzf "$TOOLS/prometheus.tgz" -C "$TOOLS" --strip-components=1 prometheus-3.5.0.linux-amd64/promtool
 chmod +x "$TOOLS/hadolint"
-if [ ! -x "$TOOLS/shellcheck" ]; then
-    python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(z.read('shellcheck_py-0.10.0.1.data/scripts/shellcheck'))" \
-        "$TOOLS/shellcheck.whl" "$TOOLS/shellcheck"
-    chmod +x "$TOOLS/shellcheck"
-fi
+python3 -I -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(z.read('shellcheck_py-0.10.0.1.data/scripts/shellcheck'))" \
+    "$TOOLS/shellcheck.whl" "$TOOLS/shellcheck"
+chmod +x "$TOOLS/shellcheck"
 
 step "promtool: rules, configuration, alert unit tests"
 "$TOOLS/promtool" check rules deploy/monitoring/webcheck-alerts.yml || bad "alert rules"

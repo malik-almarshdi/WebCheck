@@ -314,6 +314,7 @@ def clear_cache() -> None:
 
 
 # -- command line ------------------------------------------------------------------------------------------------
+MIN_BROWSER_ENTRIES = 50          # a plausibility floor for check-expected (Chromium builds have hundreds)
 USAGE = ("Usage: python -m webcheck browser-manifest write PATH [--browsers-path DIR]\n"
          "       python -m webcheck browser-manifest verify PATH [--browsers-path DIR]\n"
          "       python -m webcheck browser-manifest compare FIRST SECOND\n"
@@ -331,9 +332,20 @@ def compare_manifests(first: dict, second: dict) -> list[str]:
         problems.append(f"machine: {first.get('machine')!r} and {second.get('machine')!r}")
     try:
         problems += compare(first, second)
+        for name in sorted(set(first.get("browsers") or {}) & set(second.get("browsers") or {})):
+            a, b = first["browsers"][name].get("dir"), second["browsers"][name].get("dir")
+            if a != b:
+                problems.append(f"{name}: directory {a!r} and {b!r}")
     except (KeyError, TypeError, AttributeError) as exc:
         problems.append(f"the second manifest is incomplete ({exc!r})")
+    if not problems and _content_digest(first) != _content_digest(second):   # any other field (review IR-05)
+        problems.append("the manifests differ in a field not compared above")
     return problems
+
+
+def _content_digest(manifest: dict) -> str:
+    return hashlib.sha256(json.dumps({k: v for k, v in manifest.items() if k not in ("created_at", "browsers_path")},
+                                     sort_keys=True).encode()).hexdigest()
 
 
 def locked_playwright_version(lock_path: str) -> str | None:
@@ -363,13 +375,26 @@ def check_expected(manifest: dict, lock_path: str, info: dict | None = None) -> 
     if info["version"] != recorded:
         problems.append(f"the installed Playwright is {info['version']}, the manifest records {recorded} "
                         "(run this where requirements-worker-lock.txt is installed)")
+    # review IR-05: the driver is the hash-locked wheel's own, so it can be compared with the installed one
+    driver = (manifest.get("playwright") or {}).get("driver") or {}
+    if not driver:
+        problems.append("the manifest records no Playwright driver files")
+    elif info.get("driver_dir"):
+        problems += _compare_tree("playwright/driver", driver, hash_tree(info["driver_dir"]))
+    else:
+        problems.append("the installed Playwright driver could not be found to compare with")
     browsers = manifest.get("browsers") or {}
     for name, want in sorted(info["browsers"].items()):
         have = browsers.get(name)
-        if have is None:
-            if name == "chromium":
-                problems.append("the manifest records no Chromium build")
+        if have is None:                                 # every build the locked Playwright uses (review IR-05)
+            problems.append(f"the manifest records no {name} build, which Playwright {info['version']} uses")
             continue
+        expected_dir = f"{BROWSERS[name][0]}-{want['revision']}" if name in BROWSERS else None
+        if expected_dir and have.get("dir") != expected_dir:
+            problems.append(f"{name}: the manifest records the directory {have.get('dir')!r}, not {expected_dir!r}")
+        if len(have.get("files") or {}) < MIN_BROWSER_ENTRIES:   # plausibility only: two builds are compared too
+            problems.append(f"{name}: only {len(have.get('files') or {})} entries recorded; a Chromium build "
+                            f"has hundreds")
         for key in ("revision", "browser_version"):
             if str(have.get(key)) != str(want[key]):
                 problems.append(f"{name}: the manifest records {key} {have.get(key)!r}; Playwright "
@@ -397,8 +422,7 @@ def summary(manifest: dict) -> list[str]:
         size = sum(v.get("size", 0) for v in files.values())
         lines.append(f"{name} {b.get('browser_version')} (revision {b.get('revision')}): {b.get('executable')} "
                      f"sha256 {b.get('executable_sha256')}; {len(files)} entries, {size / 1e6:.1f} MB")
-    digest = hashlib.sha256(json.dumps({k: v for k, v in manifest.items() if k not in ("created_at", "browsers_path")},
-                                       sort_keys=True).encode()).hexdigest()
+    digest = _content_digest(manifest)
     lines.append(f"content SHA-256 (without created_at and browsers_path): {digest}")
     return lines
 

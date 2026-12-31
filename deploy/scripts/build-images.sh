@@ -47,17 +47,30 @@ vcs_args() {
         --build-arg "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
+clean_tree() {   # review IR-03: tracked AND untracked files; the image must be exactly the labelled revision
+    local dirty
+    dirty=$(git status --porcelain --untracked-files=all)
+    if [ -n "$dirty" ]; then
+        printf '%s\n' "$dirty" | head -20 >&2
+        die "the working tree is not clean (changes or untracked files above): commit them, or keep outputs such as recordings outside the tree"
+    fi
+}
+
+host_pin() {   # review IR-02: compare on the host, with the checked-out code, not inside an image being checked
+    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from webcheck.browser.pin import cli; sys.exit(cli(sys.argv[2:]))' \
+        "$PWD" "$@"
+}
+
 preflight() {
     command -v git >/dev/null || die "git is required"
     command -v sha256sum >/dev/null || die "sha256sum is required"
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null || die "python3 3.9 or later is required on the host"
     if [ "$DRY" = 0 ]; then
         command -v docker >/dev/null || die "docker is required"
         docker buildx version >/dev/null 2>&1 || die "docker buildx is required (Docker 24+)"
         docker version --format 'Docker client {{.Client.Version}}, server {{.Server.Version}}'
     fi
-    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-        die "the working tree has uncommitted changes: build from a committed revision"
-    fi
+    clean_tree
     local pw
     pw=$(sed -n 's/^playwright==\([0-9][^ \\]*\).*/\1/p' requirements-worker-lock.txt)
     [ -n "$pw" ] || die "requirements-worker-lock.txt pins no playwright version"
@@ -102,42 +115,46 @@ no_placeholders() {
 record() {
     local out=${1:?usage: record OUTDIR}
     no_placeholders
+    clean_tree
     run mkdir -p "$out"
     # shellcheck disable=SC2046
     run docker build --no-cache --pull -f deploy/Dockerfile.worker --build-arg RECORD_BROWSER_MANIFEST=1 \
         $(vcs_args) -t "$RECORD_IMAGE" .
-    run sh -c "docker run --rm --entrypoint cat '$RECORD_IMAGE' /etc/webcheck/browser-manifest.json > '$out/manifest.json'"
-    # the recorded build is the one the hash-locked Playwright in the image expects
-    run sh -c "set -o pipefail 2>/dev/null || true; docker run --rm --read-only --network none \
-        -v '$PWD/requirements-worker-lock.txt:/lock.txt:ro' --entrypoint python '$RECORD_IMAGE' \
-        -m webcheck browser-manifest check-expected /etc/webcheck/browser-manifest.json --lock /lock.txt \
-        | tee '$out/summary.txt'"
+    # (values are passed as arguments, never pasted into the command text: review IR-06)
+    run bash -c 'docker run --rm --entrypoint cat "$1" /etc/webcheck/browser-manifest.json > "$2/manifest.json"' \
+        bash "$RECORD_IMAGE" "$out"
+    # the recorded build is the one the hash-locked Playwright in the image expects (it needs that Playwright, so it
+    # runs in the image; the independent check is the host-side compare of two builds)
+    run bash -c 'set -o pipefail; docker run --rm --read-only --network none -v "$2/requirements-worker-lock.txt:/lock.txt:ro" \
+        --entrypoint python "$1" -m webcheck browser-manifest check-expected /etc/webcheck/browser-manifest.json \
+        --lock /lock.txt | tee "$3/summary.txt"' bash "$RECORD_IMAGE" "$PWD" "$out"
     grep -q "^OK: the manifest records the Playwright pinned" "$out/summary.txt" 2>/dev/null || [ "$DRY" = 1 ] \
         || die "the recorded build is not the one the locked Playwright expects (see $out/summary.txt)"
-    run sh -c "{ hostname; docker version --format '{{.Server.Version}}'; date -u +%Y-%m-%dT%H:%M:%SZ; git rev-parse HEAD; } > '$out/host.txt'"
+    run bash -c '{ hostname; docker version --format "{{.Server.Version}}"; date -u +%Y-%m-%dT%H:%M:%SZ; git rev-parse HEAD; } > "$1/host.txt"' \
+        bash "$out"
     ok "recorded $out/manifest.json: copy it to the second host (or keep it here) and compare"
 }
 
 compare_step() {
     local a=${1:?usage: compare FIRST SECOND} b=${2:?usage: compare FIRST SECOND}
     [ "$DRY" = 1 ] || { [ -f "$a" ] && [ -f "$b" ]; } || die "both recordings must exist: $a, $b"
-    local img=$RECORD_IMAGE
-    [ "$DRY" = 1 ] || docker image inspect "$img" >/dev/null 2>&1 || img=$WORKER_IMAGE
-    run docker run --rm --read-only --network none -v "$(cd "$(dirname "$a")" && pwd)/$(basename "$a"):/a.json:ro" \
-        -v "$(cd "$(dirname "$b")" && pwd)/$(basename "$b"):/b.json:ro" --entrypoint python "$img" \
-        -m webcheck browser-manifest compare /a.json /b.json
-    ok "the two recordings are identical"
+    run host_pin compare "$a" "$b"
+    run sha256sum "$a" "$b"
+    ok "the two recordings are identical (compared on this host, with the checked-out code)"
 }
 
 adopt() {
     local m=${1:?usage: adopt MANIFEST}
     run install -m 0644 "$m" "$MANIFEST"
-    ok "$MANIFEST written: commit it together with the build record (docs/IMAGE_BUILD.md, step 6)"
+    ok "$MANIFEST written: commit it locally (do not push yet) before building (docs/IMAGE_BUILD.md, step 5)"
 }
 
 build() {
     no_placeholders
     [ -f "$MANIFEST" ] || die "$MANIFEST is missing: record, compare and adopt it first"
+    git ls-files --error-unmatch "$MANIFEST" >/dev/null 2>&1 || [ "$DRY" = 1 ] \
+        || die "$MANIFEST is not committed: commit it (step 5) so the images carry the revision that contains it"
+    clean_tree
     # shellcheck disable=SC2046
     run docker build --no-cache --pull -f deploy/Dockerfile $(vcs_args) -t "$WEB_IMAGE" .
     # shellcheck disable=SC2046
@@ -160,6 +177,7 @@ expect_fail() {   # expect_fail DESCRIPTION REASON COMMAND...: the command must 
 inspect() { docker image inspect "$1" --format "$2"; }
 
 verify() {
+    clean_tree
     local rev; rev=$(git rev-parse HEAD)
     if [ "$DRY" = 0 ]; then
         [ "$(inspect "$WEB_IMAGE" '{{.Config.User}}')" = "10001:10001" ] || die "$WEB_IMAGE does not run as 10001"
@@ -182,7 +200,8 @@ verify() {
     done
     # worker: the committed manifest is the one inside, it verifies, it is the locked build, and it is not a
     # recording image
-    run sh -c "docker run --rm --entrypoint cat '$WORKER_IMAGE' /etc/webcheck/browser-manifest.json | cmp - '$MANIFEST'"
+    run bash -c 'set -o pipefail; docker run --rm --entrypoint cat "$1" /etc/webcheck/browser-manifest.json | cmp - "$2"' \
+        bash "$WORKER_IMAGE" "$MANIFEST"
     run docker run --rm --read-only --network none --entrypoint python "$WORKER_IMAGE" \
         -m webcheck browser-manifest verify /etc/webcheck/browser-manifest.json
     run docker run --rm --read-only --network none -v "$PWD/requirements-worker-lock.txt:/lock.txt:ro" \
@@ -205,12 +224,17 @@ PY
         -v "$tmp/tampered.json:/tampered.json:ro" --entrypoint python "$WORKER_IMAGE" \
         -m webcheck browser-manifest verify /tampered.json
     # ... and at build time the image cannot be built (a copy of the committed tree with the tampered manifest)
-    run sh -c "git archive HEAD | tar -x -C '$tmp' && mkdir -p '$tmp/deploy/browser' && cp '$tmp/tampered.json' '$tmp/$MANIFEST'"
+    run bash -c 'set -o pipefail; git archive HEAD | tar -x -C "$1" && mkdir -p "$1/deploy/browser" && cp "$1/tampered.json" "$1/$2"' \
+        bash "$tmp" "$MANIFEST"
     expect_fail "building the worker against a tampered manifest" "does NOT match" \
         docker build -q -f "$tmp/deploy/Dockerfile.worker" -t webcheck-worker:must-not-exist "$tmp"
     # the proxy configuration with the pinned nginx image
     local nginx_ref
     nginx_ref=$(grep -ho "nginx:1.28-alpine@sha256:[0-9a-f]\{64\}" deploy/docker-compose.prod.yml | head -1)
+    if [ -z "$nginx_ref" ]; then           # review IR-07: never fall back to an unpinned tag
+        if [ "$DRY" = 1 ]; then nginx_ref="nginx:1.28-alpine@sha256:<pinned digest>"
+        else die "deploy/docker-compose.prod.yml pins no nginx:1.28-alpine digest"; fi
+    fi
     run mkdir -p "$tmp/tls"
     run openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=webcheck.example.com \
         -keyout "$tmp/tls/privkey.pem" -out "$tmp/tls/fullchain.pem"
@@ -218,7 +242,7 @@ PY
     run docker run --rm --network none --add-host web:127.0.0.1 \
         -v "$PWD/deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
         -v "$PWD/deploy/nginx/webcheck_proxy.conf:/etc/nginx/webcheck_proxy.conf:ro" \
-        -v "$tmp/tls:/etc/nginx/tls:ro" "${nginx_ref:-nginx:1.28-alpine}" nginx -t
+        -v "$tmp/tls:/etc/nginx/tls:ro" "$nginx_ref" nginx -t
     if command -v trivy >/dev/null && [ "$DRY" = 0 ]; then
         for img in "$WEB_IMAGE" "$WORKER_IMAGE"; do
             trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed "$img" || \

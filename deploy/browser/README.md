@@ -12,25 +12,13 @@ below describe how the Dockerfile uses the manifest.
 * **present**: the build copies it into the image and runs `python -m webcheck browser-manifest verify`; any
   difference in Playwright, its driver or any Chromium file fails the build.
 
-To pin the build: build once, review it, then copy the image's manifest here and commit it:
-
-```sh
-docker run --rm --entrypoint cat webcheck-worker:2.0.0a3 /etc/webcheck/browser-manifest.json \
-  > deploy/browser/browser-manifest.json
-```
+To pin the build, follow `docs/IMAGE_BUILD.md` with `deploy/scripts/build-images.sh` (`record` on two hosts,
+`compare` on the host, `adopt`, commit, `build`, `verify`, review). Do not copy a manifest out of a single image by
+hand: one build vouching for itself is what independent review FR-07 rejected.
 
 Every later build (and every worker, through `WEBCHECK_BROWSER_MANIFEST`) then uses exactly that build. Update it
-only together with a reviewed Playwright upgrade in `requirements-worker-lock.txt`.
-
-## Pinning the browser build (SEC-06, independent review FR-07)
-
-The worker image refuses to build without `deploy/browser/browser-manifest.json`. To create it once:
-
-1. `docker build -f deploy/Dockerfile.worker --build-arg RECORD_BROWSER_MANIFEST=1 -t webcheck-worker:record .`
-2. `docker run --rm --entrypoint cat webcheck-worker:record /etc/webcheck/browser-manifest.json > deploy/browser/browser-manifest.json`
-3. Review it (Playwright version, Chromium revision and build, executable SHA-256s; compare with a second build
-   on another machine or with Playwright's published revision), commit it, and rebuild without the argument.
-   The recording image carries `/etc/webcheck/UNPINNED-BROWSER` and must not be deployed.
+only together with a reviewed Playwright upgrade in `requirements-worker-lock.txt` (`docs/IMAGE_BUILD.md`, "Later
+builds"). A recording image carries `/etc/webcheck/UNPINNED-BROWSER` and must not be deployed.
 
 Until a reviewed manifest is committed, SEC-06 is only partly fixed: Python dependencies are hash-locked and
 the installed browser is checked against the manifest at run time, but the first download itself is not

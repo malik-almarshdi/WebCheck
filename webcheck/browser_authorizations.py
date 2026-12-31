@@ -92,6 +92,14 @@ def is_public_suffix(host: str) -> bool:
     return bool(h) and _suffix(h) == h
 
 
+def covers_other_owners(name: str) -> bool:
+    """A wildcard ``*.name`` would reach domains of other owners: ``name`` is a public suffix, or one lies below
+    it (``*.kawasaki.jp``, ``*.fastly.net``; review IR-01)."""
+    h = name.lower().rstrip(".")
+    return is_public_suffix(h) or public_suffix.has_suffix_below(h) or any(
+        e.endswith("." + h) for e in EXTRA_SUFFIXES)
+
+
 def registrable_domain(host: str) -> str:
     labels = [x for x in host.lower().rstrip(".").split(".") if x]
     n = len(_suffix(host).split("."))
@@ -116,7 +124,7 @@ def validate_scope(scope, website_host: str) -> list[str]:
             if _IPV4_RE.match(website_host):
                 raise TargetError("Wildcards are not allowed for a website addressed by IP.")
             base = registrable_domain(website_host)
-            if is_public_suffix(name) or not (name == base or name.endswith("." + base)):
+            if covers_other_owners(name) or not (name == base or name.endswith("." + base)):
                 raise TargetError(f"A wildcard must stay inside the website's own domain ({base}): "
                                   f"{raw!r} is not allowed.")
         if h not in out:
@@ -211,6 +219,11 @@ def _decide_run(site, rows, site_url: str, now: datetime) -> RunCheck:
     host = urlsplit(current).hostname or ""
     if host not in (r.scope or []):
         return RunCheck(False, "The authorised scope does not include the website's own host.")
+    # review IR-08: a scope recorded under older wildcard rules is checked again with the current ones
+    try:
+        validate_scope(list(r.scope or []), host)
+    except TargetError as exc:
+        return RunCheck(False, f"The authorised scope is no longer allowed ({exc}) Revoke it and ask for a new one.")
     return RunCheck(True, "authorised", str(r.id), tuple(r.scope), r.third_party, bool(r.intrusive_allowed),
                     r.expires_at.isoformat())
 
@@ -302,6 +315,8 @@ class BrowserAuthorizationService(TargetService):
             if approve and (site is None or origin_of_url(site.url) != row.origin):
                 raise TargetError("The website's address changed after this request; reject it and ask for a new "
                                   "one for the current address.")
+            if approve:                                  # review IR-08: the current wildcard rules, not the old ones
+                validate_scope(list(row.scope or []), urlsplit(row.origin).hostname or "")
             now = _now()
             row.status, row.decided_by, row.decided_at = ("approved" if approve else "rejected"), admin.id, now
             if approve:

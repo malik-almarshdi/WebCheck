@@ -25,7 +25,10 @@ deploy/scripts/build-images.sh --dry-run verify
   * PyPI (`files.pythonhosted.org`): wheels only, each checked against `requirements-*-lock.txt`;
   * Playwright's browser download hosts (`cdn.playwright.dev`, `playwright.download.prss.microsoft.com`: the two
     hosts named in Playwright 1.63.0's driver).
-* A clean checkout of the revision to build. Every step refuses to run on a tree with uncommitted changes.
+* A clean checkout of the revision to build. `preflight`, `record`, `build` and `verify` refuse to run on a tree
+  with uncommitted changes **or untracked files** (an untracked file under the build context would end up in an
+  image labelled with the commit). Keep recordings outside the tree (`/tmp/record-A`, as below).
+* Python 3.9 or later on each host (for the host-side `compare`; it uses only the standard library).
 * Optional, but recommended: `trivy` (free, open source) for an image vulnerability scan (step 7).
 * A **reviewer**: a second person who did not run the builds (step 9).
 
@@ -97,13 +100,17 @@ Copy `/tmp/record-B/manifest.json` to host A (or the other way round). Then, on 
 deploy/scripts/build-images.sh compare /tmp/record-A/manifest.json /tmp/record-B/manifest.json
 ```
 
-The comparison checks, file by file:
+The comparison runs **on the host, with the checked-out code** (`webcheck/browser/pin.py`), not inside one of
+the images being compared: a tampered build host controls its own image, so its image's opinion is worth nothing
+here. Run it on the host that did **not** produce the recording you trust less, or on both. It checks, file by
+file:
 * the Playwright version and driver;
 * every Chromium and headless-shell file: hash, size, executable bit, links;
-* the revisions;
-* the machine type.
+* the revisions and the build directories;
+* the machine type;
+* and, as a final catch, that nothing else in the two manifests differs.
 
-It ignores only when and where each recording was made. Any difference fails the step. Then stop and find out why
+It ignores only when and where each recording was made. It also prints both files' SHA-256. Any difference fails the step. Then stop and find out why
 before going further. Each summary also prints a **content SHA-256**: the two must be equal.
 
 **What this proves, and what it does not.** Two builds on different hosts, from clean caches, downloaded the same
@@ -124,8 +131,14 @@ That residual risk is accepted in `docs/SECURITY.md`.
 deploy/scripts/build-images.sh adopt /tmp/record-A/manifest.json
 ```
 
-This writes `deploy/browser/browser-manifest.json` (mode 0644). **Do not commit it yet**: the reviewer checks it
-first (step 9).
+This writes `deploy/browser/browser-manifest.json` (mode 0644). **Commit it locally, but do not push yet**:
+
+```sh
+git add deploy/browser/browser-manifest.json && git commit -m "Reviewed browser manifest (to be reviewed, step 9)"
+```
+
+`build` refuses an uncommitted manifest, so that the images carry the revision label of a commit that contains it.
+The reviewer checks it before anything is pushed (step 9).
 
 ## Step 6: the production build
 
@@ -191,7 +204,7 @@ A second person, who did not run the builds, checks:
   and version are what Playwright 1.63.0 expects, and the entry count and size are plausible (for comparison, a
   development install of the same Playwright, laid out slightly differently from an image build, has 322 and 290
   entries, 410 MB and 296 MB);
-* the `verify` output, including both negative checks;
+* the `verify` output, including both negative checks (and that the revision label is the manifest commit);
 * the trivy output, if run.
 
 ## Step 10: commit the evidence
@@ -207,8 +220,9 @@ Add to `deploy/browser/BUILD-RECORD.md`:
 * the staging results (step 8);
 * the reviewer's name.
 
-Then commit `deploy/browser/browser-manifest.json` and `deploy/browser/BUILD-RECORD.md` together, in a PR that the
-reviewer approves.
+Then commit `deploy/browser/BUILD-RECORD.md` on top of the manifest commit from step 5, and push both in a PR that
+the reviewer approves. (`.dockerignore` keeps `BUILD-RECORD.md` out of the build context, so the record commit changes
+nothing that is in the images, which stay exactly the labelled manifest commit.)
 
 ## When SEC-06 / FR-07 may be marked fixed
 

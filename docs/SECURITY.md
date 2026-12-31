@@ -642,10 +642,27 @@ Re-review at `af9501e` (verdict: approve; no Critical, High or Medium):
 | Id | Severity | Finding | Status |
 |---|---|---|---|
 | RV-01 | Low (reproduced) | A 307/308 answer to the sign-in POST made the browser re-send the password to another origin | **Fixed:** body-preserving redirects followed only within the target origin, otherwise refused; e2e for 307 and 308 |
-| RV-02 | Low | The public-suffix list is partial (`*.co.il`, `*.com.pk`, `*.s3.amazonaws.com` accepted) | **Fixed:** wildcards are checked against the full Public Suffix List (ICANN and private sections), vendored unchanged from upstream commit `fb7b2f6c` and pinned by SHA-256 (`webcheck/public_suffix.py`; a changed or missing file is refused); `amazonaws.com`, `wordpress.com` and `com.ae` are treated as suffixes as well (stricter). Tests replay the 75 official upstream test vectors and the three examples above (`tests/test_public_suffix.py`). The list must be refreshed from upstream from time to time; a new suffix missing from an old copy is the remaining (Low) risk, and the approver still reviews every wildcard |
+| RV-02 | Low | The public-suffix list is partial (`*.co.il`, `*.com.pk`, `*.s3.amazonaws.com` accepted) | **Fixed:** wildcards are checked against the full Public Suffix List (ICANN and private sections), and refused also when a public suffix lies below them (IR-01), vendored unchanged from upstream commit `fb7b2f6c` and pinned by SHA-256 (`webcheck/public_suffix.py`; a changed or missing file is refused); `amazonaws.com`, `wordpress.com` and `com.ae` are treated as suffixes as well (stricter). Tests replay all 78 official upstream test vectors and the three examples above (`tests/test_public_suffix.py`). The list must be refreshed from upstream from time to time; a new suffix missing from an old copy is the remaining (Low) risk, and the approver still reviews every wildcard |
 | RV-03 | Info | Four protections without a failing test; overstated doc claims | **Fixed:** tests for the rate-limit withholding, the fail-closed authorisation check and the missing-website audit; the docs name the two redundant checks |
 | RV-05 | Low (reproduced, re-review at `4fb9c36`: approve) | More than 5 same-origin 307/308 hops reopened the RV-01 leak | **Fixed:** a body-preserving redirect still pending after 5 hops is refused; e2e case with 7 hops then another origin |
 | RV-04 | Info | The probe decision is taken when the scan starts; the HTTP-probe condition applies only with `authorized` | **Documented:** a revocation during the HTTP phase (up to 300 s) stops the next scan's probes; with `off`, the HTTP probes of registered websites follow their test profiles as before this change |
+
+
+Review of the deployment tooling, the image procedure and RV-02 at `678d754` (verdict: approve with changes; no
+Critical or High). Each fix has a test that fails without it, unless noted:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| IR-01 | Medium (reproduced) | A wildcard could still cover public suffixes nested below a domain (`*.kawasaki.jp`, `*.fastly.net`, `*.windows.net`, `*.sch.uk`; 1 169 such names in the list) | **Fixed:** a wildcard is refused when any rule of the list lies below its name (`public_suffix.has_suffix_below`); tests for `*.fastly.net`, `*.windows.net`, `*.platform.sh`, `*.kawasaki.jp` |
+| IR-02 | Medium | The independence check (`compare`) ran inside an image built by the host being checked | **Fixed:** `compare` runs on the host with the checked-out code (`host_pin`), and prints both files' SHA-256; a test runs it for real. `check-expected` still runs in the image (it needs the installed Playwright); the independent evidence is the host-side comparison of two builds |
+| IR-03 | Low | Only `preflight` checked for a clean tree, and untracked files were ignored; the production images were labelled with a commit not containing their manifest | **Fixed:** `record`, `build` and `verify` refuse changes and untracked files; `build` requires the manifest committed (step 5 commits it locally before building); `BUILD-RECORD.md` kept out of the build context |
+| IR-04 | Low (reproduced) | A binary left in the tools directory was used without a check | **Fixed:** every run re-extracts the tools from the hash-checked archives (a planted stub is overwritten; verified by hand) |
+| IR-05 | Low (reproduced) | `check-expected` accepted a manifest without the headless shell, with an empty driver, or with a one-file Chromium; `compare` ignored the build directory and extra fields | **Fixed:** every build the locked Playwright uses is required, the driver is compared with the installed wheel's, the directory must be the expected one, a plausibility floor of 50 entries; `compare` checks directories and, last, that nothing else differs |
+| IR-06 | Low | Paths pasted into `sh -c` strings in `build-images.sh`; a pipeline's status hidden by `tee` | **Fixed:** values passed as arguments to `bash -c` with `pipefail` |
+| IR-07 | Low | `verify` could fall back to an unpinned `nginx:1.28-alpine` | **Fixed:** it stops if the compose file pins no digest |
+| IR-08 | Low | Requests and approvals made under the older wildcard rules were not checked again | **Fixed:** the scope is re-validated when an administrator approves and when every run starts |
+| IR-09 | Low (pre-existing) | `KEEP=0` or a non-number in `backup.sh` would delete every backup set | **Fixed:** `KEEP` must be a positive whole number (checked by hand: 0, 00, 08, abc, -1 refused) |
+| IR-10 | Info | Vector count stated as 75 (it is 78); the list's pin guards against accidental, not malicious, change; a missing or changed list fails closed with a server error | **Fixed** (count) / **documented** |
 
 ## Self-testing results
 

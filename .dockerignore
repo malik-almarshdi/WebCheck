@@ -22,6 +22,7 @@
 !deploy/__init__.py
 !deploy/healthcheck/
 !deploy/browser/
+deploy/browser/BUILD-RECORD.md
 **/__pycache__
 **/*.pyc
 **/.env

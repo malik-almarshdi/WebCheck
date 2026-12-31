@@ -7,6 +7,7 @@ production egress rules with exactly that scope; intrusive probes only when sepa
 from __future__ import annotations
 
 import types
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -492,3 +493,20 @@ def test_a_refusal_for_a_missing_website_is_audited(db):
         row = s.execute(select(AuditEvent.outcome, AuditEvent.target_id, AuditEvent.details)
                         .where(AuditEvent.action == "browser.run")).one()
     assert row[0] == "failure" and row[1] == gone and row[2]["scan_id"] == "scan-x"
+
+
+def test_approval_rechecks_the_scope_with_current_rules(app, db, site, monkeypatch):
+    """Review IR-08: a pending request whose scope the current rules refuse (recorded under older ones, here
+    written directly) cannot be approved."""
+    from webcheck.models import BrowserAuthorization
+    pid, wid, c, sec, good = _setup(app, db, site, monkeypatch)
+    r = c["owner"].post(f"/api/projects/{pid}/browser-authorizations", json=good)
+    aid = r.get_json()["authorization"]["id"]
+    host = good["scope"][0]
+    with db.session() as s:
+        row = s.get(BrowserAuthorization, uuid.UUID(aid))
+        row.scope = [host, "*.co.il"]
+    r = sec.post(f"/api/admin/browser-authorizations/{aid}/approve")
+    assert r.status_code == 409 and "Wildcards are not allowed" in r.get_json()["error"], r.get_json()
+    with db.session() as s:
+        assert s.get(BrowserAuthorization, uuid.UUID(aid)).status == "pending"

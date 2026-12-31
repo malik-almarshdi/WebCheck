@@ -68,6 +68,23 @@ def _rules() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     return frozenset(normal), frozenset(wild), frozenset(exc_)
 
 
+@lru_cache(maxsize=1)
+def _parents() -> frozenset[str]:
+    """Every name with a public suffix strictly below it (``kawasaki.jp`` for ``*.kawasaki.jp``, ``fastly.net``
+    for ``global.ssl.fastly.net``): a wildcard over such a name would also cover other owners' domains."""
+    normal, wild, exceptions = _rules()
+    out: set[str] = set(wild)
+    for rule in normal | wild | exceptions:
+        labels = rule.split(".")
+        out.update(".".join(labels[i:]) for i in range(1, len(labels)))
+    return frozenset(out)
+
+
+def has_suffix_below(host: str) -> bool:
+    """True if some public suffix lies strictly below ``host`` (review IR-01)."""
+    return host.lower().rstrip(".") in _parents()
+
+
 def public_suffix(host: str) -> str:
     """The public suffix of a host name (``www.example.co.uk`` -> ``co.uk``)."""
     labels = [x for x in host.lower().rstrip(".").split(".") if x]

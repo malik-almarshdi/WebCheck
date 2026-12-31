@@ -64,6 +64,7 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(pin, "_playwright_dir", lambda: str(pkg))
     monkeypatch.setattr(pin, "_playwright_version", lambda: "1.63.0")
     monkeypatch.delenv(pin.ENV, raising=False)
+    monkeypatch.setattr(pin, "MIN_BROWSER_ENTRIES", 1)          # the fake builds have a few files only
     pin.clear_cache()
     yield {"bp": str(bp), "full": full, "shell": shell, "pkg": pkg, "manifest": str(tmp_path / "browser.json")}
     pin.clear_cache()
@@ -322,3 +323,53 @@ def test_check_expected_refuses_another_playwright_or_revision(install, tmp_path
 def test_check_expected_against_the_repository_lock(install, capsys):
     _cli("write", install["manifest"], "--browsers-path", install["bp"])
     assert _cli("check-expected", install["manifest"], "--lock", "requirements-worker-lock.txt") == 0
+
+
+def test_check_expected_refuses_incomplete_manifests(install, tmp_path, capsys, monkeypatch):
+    """Review IR-05: every build the locked Playwright uses, the installed driver, the expected directory, and a
+    plausible number of files."""
+    _cli("write", install["manifest"], "--browsers-path", install["bp"])
+    good = json.loads(Path(install["manifest"]).read_text())
+    lock = _lock(tmp_path)
+
+    def check(m):
+        Path(install["manifest"]).write_text(json.dumps(m))
+        capsys.readouterr()
+        rc = _cli("check-expected", install["manifest"], "--lock", lock)
+        return rc, capsys.readouterr().err
+
+    m = json.loads(json.dumps(good))
+    del m["browsers"]["chromium-headless-shell"]
+    rc, err = check(m)
+    assert rc == 1 and "no chromium-headless-shell build" in err
+    m = json.loads(json.dumps(good))
+    m["playwright"]["driver"] = {}
+    rc, err = check(m)
+    assert rc == 1 and "no Playwright driver files" in err
+    m = json.loads(json.dumps(good))
+    m["playwright"]["driver"]["package/cli.js"]["sha256"] = "0" * 64     # not the installed wheel's driver
+    rc, err = check(m)
+    assert rc == 1 and "playwright/driver/package/cli.js" in err
+    m = json.loads(json.dumps(good))
+    m["browsers"]["chromium"]["dir"] = "chromium-9999"
+    rc, err = check(m)
+    assert rc == 1 and "directory" in err
+    monkeypatch.setattr(pin, "MIN_BROWSER_ENTRIES", 50)
+    rc, err = check(good)
+    assert rc == 1 and "entries recorded" in err
+    monkeypatch.setattr(pin, "MIN_BROWSER_ENTRIES", 1)
+    assert check(good)[0] == 0
+
+
+def test_compare_notices_any_other_difference(install, tmp_path):
+    _cli("write", install["manifest"], "--browsers-path", install["bp"])
+    a = json.loads(Path(install["manifest"]).read_text())
+    b = json.loads(json.dumps(a))
+    b["browsers"]["chromium"]["dir"] = "chromium-1200"
+    assert any("directory" in p for p in pin.compare_manifests(a, b))
+    c = json.loads(json.dumps(a))
+    c["extra"] = "planted"
+    assert pin.compare_manifests(a, c) == ["the manifests differ in a field not compared above"]
+    d = json.loads(json.dumps(a))
+    d["created_at"], d["browsers_path"] = "2030-01-01T00:00:00Z", "/elsewhere"
+    assert pin.compare_manifests(a, d) == []

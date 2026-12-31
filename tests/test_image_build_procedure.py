@@ -90,19 +90,74 @@ def test_preflight_refuses_uncommitted_changes(tree):
     t, _ = tree
     (t / "deploy/Dockerfile").write_text((t / "deploy/Dockerfile").read_text() + "\n# local edit\n")
     r = run(tree, "--dry-run", "preflight")
-    assert r.returncode != 0 and "uncommitted changes" in r.stderr
+    assert r.returncode != 0 and "not clean" in r.stderr
 
 
-def test_every_negative_check_names_its_reason():
+def _pinned(tree):
+    t, env = tree
+    assert run(tree, "pin-bases", "--write").returncode == 0
+    subprocess.run(["git", "commit", "-qam", "pinned"], cwd=t, check=True, env=env)
+
+
+@pytest.mark.parametrize("step", [["preflight"], ["record", "/tmp/never"], ["verify"]])
+def test_untracked_files_are_refused(tree, step):
+    """Review IR-03: untracked files under the build context would end up in an image labelled as HEAD."""
+    t, _ = tree
+    _pinned(tree)
+    (t / "deploy" / "planted.py").write_text("print('not committed')\n")
+    r = run(tree, "--dry-run", *step)
+    assert r.returncode != 0 and "not clean" in r.stderr and "planted.py" in r.stderr, step
+
+
+def test_build_needs_the_manifest_committed_and_a_clean_tree(tree):
+    t, env = tree
+    _pinned(tree)
+    (t / "deploy/browser").mkdir(parents=True)
+    (t / "deploy/browser/browser-manifest.json").write_text("{}\n")
+    r = run(tree, "build")                          # not a dry run: the commit check applies
+    assert r.returncode != 0 and "is not committed" in r.stderr
+    subprocess.run(["git", "add", "-A"], cwd=t, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", "manifest"], cwd=t, check=True, env=env)
+    r = run(tree, "--dry-run", "build")
+    assert r.returncode == 0 and r.stdout.count("--no-cache --pull") == 2, r.stderr
+
+
+def test_compare_runs_on_the_host_with_the_checked_out_code(tree):
+    """Review IR-02: never inside an image that is being checked."""
+    r = run(tree, "--dry-run", "compare", "/a/first.json", "/b/second.json")
+    assert r.returncode == 0, r.stderr
+    assert "host_pin compare /a/first.json /b/second.json" in r.stdout and "docker" not in r.stdout
+
+
+def test_host_compare_really_compares(tmp_path):
+    """The host-side command, run for real against two manifests with the repository's code."""
+    m = {"manifest_version": 1, "machine": "x86_64", "created_at": "x", "browsers_path": "/p",
+         "playwright": {"version": "1.63.0", "driver": {"node": {"sha256": "a" * 64}}},
+         "browsers": {"chromium": {"revision": "1243", "browser_version": "1", "dir": "chromium-1243",
+                                   "executable": "c", "executable_sha256": "b" * 64,
+                                   "files": {"c": {"sha256": "b" * 64}}}}}
+    import json
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(m))
+    m["browsers"]["chromium"]["files"]["c"]["sha256"] = "c" * 64
+    b.write_text(json.dumps(m))
+    cmd = ["bash", "-c", 'source <(sed -n "/^host_pin()/,/^}/p" "$1"); cd "$2"; host_pin compare "$3" "$4"',
+           "bash", str(SCRIPT), str(ROOT)]
+    assert subprocess.run(cmd + [str(a), str(a)], capture_output=True, text=True, timeout=60).returncode == 0
+    r = subprocess.run(cmd + [str(a), str(b)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "DIFFER" in r.stderr
+
+
+def test_every_negative_check_names_its_reason(tree):
     """A command that must fail proves something only if it fails for the expected reason."""
     text = SCRIPT.read_text()
     calls = [ln for ln in text.splitlines() if ln.strip().startswith("expect_fail ")]
     assert len(calls) == 3
     assert all(ln.count('"') >= 4 for ln in calls), calls          # description AND reason
-    r = subprocess.run(["bash", str(SCRIPT), "--dry-run", "verify"], cwd=ROOT, capture_output=True, text=True,
-                       timeout=60)
+    _pinned(tree)
+    r = run(tree, "--dry-run", "verify")
     assert r.returncode == 0, r.stderr
     for reason in ("No module named pip", "does NOT match"):
         assert f'must fail with "{reason}"' in r.stdout
     assert "Dockerfile.worker -t webcheck-worker:must-not-exist" in r.stdout          # tampered manifest build
-    assert "nginx -t" in r.stdout
+    assert "nginx -t" in r.stdout and "nginx:1.28-alpine@sha256:" + "2" * 64 in r.stdout     # the pinned image

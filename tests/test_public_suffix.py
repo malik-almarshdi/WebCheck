@@ -74,6 +74,9 @@ def test_missing_list_is_refused(monkeypatch, tmp_path):
     ("x.service.amazonaws.com", "*.amazonaws.com"),  # stricter than the list (EXTRA_SUFFIXES)
     ("blog.wordpress.com", "*.wordpress.com"),
     ("shop.example.com.ae", "*.com.ae"),
+    ("shop.fastly.net", "*.fastly.net"),            # IR-01: suffixes below (global.ssl.fastly.net, ...)
+    ("portal.windows.net", "*.windows.net"),
+    ("www.platform.sh", "*.platform.sh"),
 ])
 def test_wildcard_may_not_cover_a_public_suffix(site, wildcard):
     with pytest.raises(TargetError, match="must stay inside"):
@@ -105,3 +108,23 @@ def test_wildcard_for_another_domain_is_refused():
 ])
 def test_registrable_domain(host, base):
     assert registrable_domain(host) == base
+
+
+def test_run_refuses_a_scope_recorded_under_older_rules():
+    """Review IR-08: an approval made when *.co.il was still accepted no longer lets a run start."""
+    import types
+    from datetime import datetime, timedelta, timezone
+
+    from webcheck.browser_authorizations import _decide_run
+    now = datetime(2027, 1, 15, tzinfo=timezone.utc)
+    site = types.SimpleNamespace(id="w1", project_id="p1", url="https://shop.example.co.il/")
+
+    def row(scope):
+        return types.SimpleNamespace(id="a1", status="approved", origin="https://shop.example.co.il",
+                                     scope=list(scope), third_party="block", project_id="p1",
+                                     decided_at=now - timedelta(days=1), intrusive_allowed=False,
+                                     expires_at=now + timedelta(days=5), requested_at=now)
+    stale = _decide_run(site, [row(["shop.example.co.il", "*.co.il"])], "https://shop.example.co.il/", now)
+    assert not stale.allowed and "no longer allowed" in stale.reason
+    assert _decide_run(site, [row(["shop.example.co.il", "*.example.co.il"])], "https://shop.example.co.il/",
+                       now).allowed
