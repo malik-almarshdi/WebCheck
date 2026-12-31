@@ -275,6 +275,15 @@ def main(argv=None) -> int:
         bench[f"{kind}_api_{label}"] = site(f"Benchmark {kind} API ({label})", base + "/api/openapi.json", {
             "security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json"})
 
+    if os.environ.get("WEBCHECK_JUICESHOP_URL"):         # OWASP Juice Shop, the independent benchmark
+        js = os.environ["WEBCHECK_JUICESHOP_URL"].rstrip("/")
+        jcid = cred("Juice Shop demo customer login", "form_login", {
+            "username": os.environ.get("JUICESHOP_USER", "demo"), "password": os.environ.get("JUICESHOP_PASSWORD", "demo"),
+            "login_url": js + "/#/login"})
+        bench["juiceshop"] = site("OWASP Juice Shop (local)", js + "/", {
+            "browser": True, "security_probes": True, "credential_id": jcid, "login_url": js + "/#/login",
+            "restricted_paths": ["/#/administration", "/#/accounting"]})
+
     results = {}
 
     def run_scans(group, label):

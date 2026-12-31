@@ -60,5 +60,9 @@ $PY selftest/score.py "$R/shop_vulnerable.json,$R/shop_api_vulnerable.json" "$R/
 if [ -f "$R/blind_app.json" ]; then
   $PY selftest/score_blind.py "$R/blind_app.json,$R/blind_api_app.json" --out "$OUT/round$ROUND/blind-score.json" >/dev/null
 fi
+if [ -f "$R/juiceshop.json" ]; then              # OWASP Juice Shop (WEBCHECK_JUICESHOP_URL), scored against its ground truth
+  $PY selftest/juiceshop/score_juice.py "$R/juiceshop.json" selftest/juiceshop/manual_classification.json \
+      > "$OUT/round$ROUND/juiceshop-score.json"
+fi
 echo "Results in $OUT/round$ROUND (benchmark score: benchmark-score.json)."
 if [ -n "${KEEP_RUNNING:-}" ]; then echo "Still running; Ctrl+C stops."; wait; fi
