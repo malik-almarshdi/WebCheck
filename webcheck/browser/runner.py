@@ -290,7 +290,9 @@ class BrowserRunner:
             import playwright  # noqa: F401
         except ImportError:
             return "Playwright is not installed"
-        return None
+        from webcheck.browser.pin import check_environment
+        # SEC-06: with WEBCHECK_BROWSER_MANIFEST set, only the recorded build runs (hashed once per process)
+        return check_environment(self.browsers_path)
 
     def read_only_paths(self) -> list[str]:
         """What the sandbox's minimal root shows (read-only) besides /usr, the merged-usr links, a few /etc files

@@ -30,6 +30,10 @@ Commands:
     unlock-signin EMAIL    clear an address's sign-in lockout (failures and attempts in flight) at once.
                          Needs WEBCHECK_SECRET_KEY (the web app's: the stored keys are HMACs with it).
                          Prints the count before and after. Audited.
+    browser-manifest write|verify PATH [--browsers-path DIR]  (SEC-06) record, or check, the Playwright version
+                         and the SHA-256 of every file of the Chromium builds it launches. verify exits 1 on any
+                         difference. Workers with WEBCHECK_BROWSER_MANIFEST=PATH refuse browser runs that do not
+                         match. Needs no database.
 
 The database URL comes from WEBCHECK_DATABASE_URL and is never printed.
 """
@@ -48,6 +52,9 @@ def main(argv: list[str]) -> int:
         return 2
     if argv and argv[0] == "vault-keygen":
         return _vault_keygen(argv[1:])
+    if argv and argv[0] == "browser-manifest":
+        from webcheck.browser.pin import cli as browser_manifest
+        return browser_manifest(argv[1:])
     url = os.environ.get("WEBCHECK_DATABASE_URL")
     if not url:
         print("Set WEBCHECK_DATABASE_URL first.", file=sys.stderr)

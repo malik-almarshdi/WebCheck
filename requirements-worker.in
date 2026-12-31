@@ -1,0 +1,6 @@
+# Scan worker with the isolated browser (SEC-06): the runtime set plus Playwright, pinned exactly.
+# Locked (with hashes) in requirements-worker-lock.txt; the runtime pins are constrained to
+# requirements-lock.txt so the web app and the workers run the same versions.
+-r requirements-runtime.txt
+-c requirements-lock.txt
+playwright==1.63.0

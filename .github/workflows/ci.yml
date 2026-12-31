@@ -118,6 +118,11 @@ jobs:
         run: |
           python -m venv /tmp/prod && /tmp/prod/bin/pip install -q --require-hashes -r requirements-lock.txt
           ! /tmp/prod/bin/python -c "import pytest" 2>/dev/null
+      - name: Worker lock (scan workers with the browser, SEC-06) installs on its own with --require-hashes
+        run: |
+          python -m venv /tmp/worker && /tmp/worker/bin/pip install -q --require-hashes -r requirements-worker-lock.txt
+          /tmp/worker/bin/python -c "import importlib.metadata as m; assert m.version('playwright') == '1.63.0'"
+          ! /tmp/worker/bin/python -c "import pytest" 2>/dev/null
       - run: python -m pytest -q -p no:cacheprovider
 
   e2e:
@@ -148,8 +153,13 @@ jobs:
       # (AppArmor). The runner VM is disposable; this only lets the tests build the same sandbox as production.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: unshare --user --map-root-user --net true
+      # SEC-06: record the installed build, check it, and run the browser tests with the runner verifying it
+      - run: |
+          python -m webcheck browser-manifest write /tmp/browser-manifest.json
+          python -m webcheck browser-manifest verify /tmp/browser-manifest.json
       - run: python -m pytest -q -p no:cacheprovider -m e2e tests/e2e
         env:
+          WEBCHECK_BROWSER_MANIFEST: /tmp/browser-manifest.json
           WEBCHECK_E2E_REQUIRED: "1"     # a missing browser fails the job instead of skipping
           WEBCHECK_DB_REQUIRED: "1"
           WEBCHECK_TEST_DATABASE_URL: postgresql://webcheck:webcheck-ci@127.0.0.1:5432/webcheck_test
@@ -184,6 +194,7 @@ jobs:
           pip-audit -r requirements-lock.txt --require-hashes --progress-spinner off
           --ignore-vuln GHSA-rr9w-vmjp-9cg9 -f cyclonedx-json -o sbom.cdx.json
       - run: pip-audit -r requirements-test-lock.txt --require-hashes --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9
+      - run: pip-audit -r requirements-worker-lock.txt --require-hashes --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: sbom-cyclonedx
