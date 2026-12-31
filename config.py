@@ -124,9 +124,48 @@ def _proxy_hops(environ) -> int:
     return hops
 
 
+FILE_SUFFIX = "_FILE"
+MAX_SECRET_FILE_BYTES = 64 * 1024
+
+
+def apply_secret_files(environ) -> list[str]:
+    """Production secret management: ``WEBCHECK_X_FILE=/run/secrets/x`` sets ``WEBCHECK_X`` from that file
+    (Docker/Kubernetes secrets, systemd credentials), so secrets need not be in the environment or in a
+    compose file. Setting both is refused (ambiguous); the file must be readable, at most 64 KiB, and one
+    trailing newline is removed. Applied to ``environ`` in place, so modules that read the environment
+    directly see the value too. Returns the names that were filled in (never their values)."""
+    filled = []
+    for key in sorted(k for k in list(environ) if k.startswith("WEBCHECK_") and k.endswith(FILE_SUFFIX)):
+        base = key[: -len(FILE_SUFFIX)]
+        path = (environ.get(key) or "").strip()
+        if not path:
+            continue
+        if environ.get(base):
+            raise ConfigError(f"Both {base} and {key} are set; set only one.")
+        try:
+            with open(path, "rb") as f:
+                data = f.read(MAX_SECRET_FILE_BYTES + 1)
+        except OSError as exc:
+            raise ConfigError(f"{key}: cannot read {path} ({exc.strerror or exc}).") from None
+        if len(data) > MAX_SECRET_FILE_BYTES:
+            raise ConfigError(f"{key}: {path} is larger than {MAX_SECRET_FILE_BYTES} bytes.")
+        try:
+            value = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ConfigError(f"{key}: {path} is not UTF-8 text.") from None
+        value = value[:-1] if value.endswith("\n") else value
+        value = value[:-1] if value.endswith("\r") else value
+        if not value:
+            raise ConfigError(f"{key}: {path} is empty.")
+        environ[base] = value
+        filled.append(base)
+    return filled
+
+
 def load_settings(environ=None) -> Settings:
     """Build and validate Settings from ``environ`` (default: os.environ)."""
     environ = os.environ if environ is None else environ
+    apply_secret_files(environ)
     warnings: list[str] = []
 
     env = (environ.get("WEBCHECK_ENV") or "development").strip().lower()

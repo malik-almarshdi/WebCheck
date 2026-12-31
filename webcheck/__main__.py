@@ -40,6 +40,12 @@ import sys
 
 
 def main(argv: list[str]) -> int:
+    from config import ConfigError, apply_secret_files
+    try:
+        apply_secret_files(os.environ)             # WEBCHECK_*_FILE secrets for every command
+    except ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if argv and argv[0] == "vault-keygen":
         return _vault_keygen(argv[1:])
     url = os.environ.get("WEBCHECK_DATABASE_URL")
