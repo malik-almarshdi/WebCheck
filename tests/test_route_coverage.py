@@ -65,8 +65,9 @@ def _wait_idle(app):
 
 TARGET = {"hostname": "staging.team.example", "networks": ["10.1.2.0/26"], "ports": [443],
           "reason": "Staging regression tests", "days": 7}
-CRED = {"name": "Team login", "kind": "form_login", "fields": {"username": "qa@team.example", "password": "pw-123456"}}
-NEW_SECRET = {"fields": {"username": "qa@team.example", "password": "pw-654321"}}
+CRED = {"name": "Team login", "kind": "form_login", "fields": {"origin": "https://team.example",
+                                                               "username": "qa@team.example", "password": "pw-123456"}}
+NEW_SECRET = {"fields": {"origin": "https://team.example", "username": "qa@team.example", "password": "pw-654321"}}
 
 
 def test_every_state_changing_route_is_audited(world):

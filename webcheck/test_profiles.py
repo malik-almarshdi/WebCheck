@@ -21,7 +21,7 @@ from webcheck.models import Credential, Website
 from webcheck.policy import require
 
 FIELDS = ("browser", "credential_id", "login_url", "restricted_paths", "api_spec_url", "allow_unsafe_api",
-          "security_probes", "api_examples")
+          "security_probes", "api_examples", "rate_limit_probe")
 
 
 class ProfileError(ValueError):
@@ -48,7 +48,9 @@ def normalise(data: dict, site: Website) -> dict:
     if unknown:
         raise ProfileError(f"Unknown field(s): {', '.join(sorted(unknown))}.")
     out: dict = {}
-    for key in ("browser", "allow_unsafe_api", "security_probes"):
+    # rate_limit_probe: up to 15 failed sign-ins with a made-up user name on the HTML sign-in form (no account is
+    # locked), to see whether sign-in is rate-limited. Off unless asked for: it can raise the site's own alarms.
+    for key in ("browser", "allow_unsafe_api", "security_probes", "rate_limit_probe"):
         if key in data:
             if not isinstance(data[key], bool):
                 raise ProfileError(f"'{key}' must be true or false.")

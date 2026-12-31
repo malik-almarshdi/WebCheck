@@ -42,6 +42,16 @@ CATALOGUE = {
     "xss_signed_in": ("Reflected input on signed-in pages", "Security", PARTIAL, "A03 Injection", "V5.3"),
     "exposed_files": ("Exposed sensitive files", "Security", AUTOMATED, "A05 Security Misconfiguration", "V14.3"),
     "open_redirect": ("Open redirect", "Security", PARTIAL, "A01 Broken Access Control", "V5.1.5"),
+    # QA phase: single-page apps, blind SQL injection, object-level authorisation, sign-in rate limiting
+    "dom_xss": ("Script injection seen in the browser (search fields, dialogs)", "Security", PARTIAL,
+                "A03 Injection", "V5.3.3"),
+    "sqli_boolean": ("Boolean-based SQL injection (true/false conditions)", "Security", PARTIAL,
+                     "A03 Injection", "V5.3.4"),
+    "idor": ("Object-level authorisation (neighbouring ids)", "Security", PARTIAL,
+             "A01 Broken Access Control", "V4.2.1"),
+    "login_rate_limit": ("Sign-in rate limiting (opt-in probe)", "Security", PARTIAL,
+                         "A07 Identification and Authentication Failures", "V2.2.1"),
+    "app_requests": ("Probes on the app's own API requests", "Security", PARTIAL, "A03 Injection", "V5.3"),
     "page_speed": ("Slow pages", "Performance", AUTOMATED, "", ""),
     "sqli_signed_in": ("Database errors on signed-in pages", "Security", PARTIAL, "A03 Injection", "V5.3"),
     # browser (Phase 5)

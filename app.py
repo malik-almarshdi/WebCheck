@@ -74,6 +74,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         WEBCHECK_SETTINGS=settings,
     )
     app.json.sort_keys = False
+    _prune_reports(REPORTS_DIR)        # copies kept by older versions (SEC-09: none are written any more)
 
     if settings.trust_proxy_hops:
         # Behind N trusted reverse proxies: take the client address they append,
@@ -518,18 +519,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         buf = io.BytesIO()
         generate_pdf(result, buf, **report_extras(scan))
         data = buf.getvalue()
-
-        # Keep a copy in reports/ (written atomically so concurrent downloads never clash).
-        reports_dir = app.config["REPORTS_DIR"]
-        try:
-            os.makedirs(reports_dir, exist_ok=True)
-            _prune_reports(reports_dir)
-            tmp = os.path.join(reports_dir, f".{scan_id}.{uuid.uuid4().hex}.tmp")
-            with open(tmp, "wb") as fh:
-                fh.write(data)
-            os.replace(tmp, os.path.join(reports_dir, f"{scan_id}.pdf"))
-        except OSError:
-            app.logger.warning("Could not save a copy of the PDF report in %s", reports_dir)
+        # No copy is kept on disk any more (security review SEC-09): a file in reports/ sat outside row-level
+        # security, project retention and backups, and outlived a deleted scan. Old copies are pruned at start.
 
         return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=True,
                          download_name=filename, max_age=0)

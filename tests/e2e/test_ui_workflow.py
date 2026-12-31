@@ -105,6 +105,7 @@ def test_complete_workflow_through_the_pages(browser, platform, demo, db):
         # 3. a test login in the vault (form sign-in for the demo shop)
         pg.fill("#cname", "Demo shopper")
         pg.select_option("#ckind", "form_login")
+        pg.fill("#c-form_login-origin", demo)
         pg.fill("#c-form_login-username", "demo@example.test")
         pg.fill("#c-form_login-password", "demo-not-used-here")
         pg.click("#newCredentialForm button[type=submit]")

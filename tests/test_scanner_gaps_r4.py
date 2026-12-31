@@ -96,7 +96,9 @@ def test_exposed_files_are_found_and_soft_404_sites_are_not_judged():
         s.shutdown()
     s, base = serve(lambda r: (200, HTML, "APP_SECRET=everything answers 200"))
     try:
-        assert check_exposed_files(SafeHttpClient(), base + "/").status == "skipped"
+        # QA phase: a catch-all site is judged, but answers equal to its missing-page answer are ignored
+        res = check_exposed_files(SafeHttpClient(), base + "/")
+        assert res.findings == [] and res.status == "passed" and "ignored" in res.summary
     finally:
         s.shutdown()
 

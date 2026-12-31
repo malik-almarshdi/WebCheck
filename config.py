@@ -225,6 +225,10 @@ def load_settings(environ=None) -> Settings:
                           "allowed in production.")
 
     extra_ca = (environ.get("WEBCHECK_EXTRA_CA_FILE") or "").strip() or None
+    if extra_ca and production:
+        # security review SEC-07: one CA trusted for every host and every credentialed scan; a lab CA whose key
+        # sits on a laptop would let anyone holding it intercept production scans. A test-lab setting only.
+        raise ConfigError("WEBCHECK_EXTRA_CA_FILE is a test-lab setting and is refused in production.")
     if extra_ca:
         import ssl
         try:
@@ -235,11 +239,17 @@ def load_settings(environ=None) -> Settings:
                         "Certificate checking stays on; only this one CA is added.")
     tls_cert = (environ.get("WEBCHECK_TLS_CERT") or "").strip() or None
     tls_key = (environ.get("WEBCHECK_TLS_KEY") or "").strip() or None
+    if (tls_cert or tls_key) and production:
+        # SEC-08: these start the development server with TLS; production runs behind a real WSGI server and proxy
+        raise ConfigError("WEBCHECK_TLS_CERT/WEBCHECK_TLS_KEY serve the development server and are refused in "
+                          "production; terminate TLS at the production web server or proxy.")
     if bool(tls_cert) != bool(tls_key):
         raise ConfigError("Set both WEBCHECK_TLS_CERT and WEBCHECK_TLS_KEY, or neither.")
     for name, path in (("WEBCHECK_TLS_CERT", tls_cert), ("WEBCHECK_TLS_KEY", tls_key)):
         if path and not os.path.isfile(path):
             raise ConfigError(f"{name} is not a readable file.")
+    if tls_key and os.path.isfile(tls_key) and os.stat(tls_key).st_mode & 0o077:
+        warnings.append("WEBCHECK_TLS_KEY is readable by other users; restrict it to its owner (chmod 600).")
     if tls_cert and not secure_cookies:
         warnings.append("WEBCHECK_TLS_CERT is set but WEBCHECK_SECURE_COOKIES is off: session cookies would not be "
                         "marked Secure. Set WEBCHECK_SECURE_COOKIES=1 when serving HTTPS.")

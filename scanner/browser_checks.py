@@ -216,6 +216,17 @@ def authentication(data: dict, target: str, kind: str | None) -> list[CheckResul
     return checks
 
 
+SOFT_DENIAL = re.compile(r"(\b40[13]\b.{0,80}(not allowed|forbidden|denied|unauthori[sz]ed|permission|sign in)|"
+                         r"access denied|not (allowed|authori[sz]ed|permitted) to (access|view|see) this)", re.I | re.S)
+
+
+def _route(url: str) -> str:
+    """Path plus a hash route ("/#/administration"): a single-page app's guard redirects by changing the route."""
+    p = urlsplit(url)
+    frag = p.fragment[1:] if p.fragment.startswith("!") else p.fragment
+    return p.path.rstrip("/") + ("#" + urlsplit(frag).path.rstrip("/") if frag.startswith("/") else "")
+
+
 def access_control(data: dict, target: str, login_url: str | None) -> list[CheckResult]:
     rows = [r for r in (data.get("restricted") or []) if isinstance(r, dict)]
     if not rows:
@@ -229,8 +240,11 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
             continue
         # denied = an error status, or sent somewhere else (typically the sign-in page). A password field on the
         # page itself is not a denial: a settings page can contain one (review SR-04)
-        redirected_away = urlsplit(final).path.rstrip("/") != urlsplit(target.rstrip("/") + path).path.rstrip("/")
-        denied = status in (401, 403, 404) or redirected_away
+        redirected_away = _route(final) != _route(target.rstrip("/") + path)
+        # a single-page app answers 200 for every route and shows its own refusal ("403 You are not allowed to
+        # access this page!", Juice Shop): counted as denied only with an explicit refusal, never on silence
+        refused_in_page = status == 200 and bool(SOFT_DENIAL.search(_s(r.get("text"), 2000)))
+        denied = status in (401, 403, 404) or redirected_away or refused_in_page
         if not denied and 400 <= status:
             inconclusive.append(path)
         elif not denied:
@@ -278,6 +292,14 @@ def input_probes(data: dict) -> list[CheckResult]:
                    evidence=f"parameter {_s(r.get('param'), 60)}", locations=[{"page": _s(r.get("url"), 500),
                                                                              "where": f"query parameter {_s(r.get('param'), 60)}"}])
            for r in rows if r.get("kind") == "reflection" and r.get("hit")]
+    xss += [Finding("xss_signed_in", "Input breaks out of an HTML attribute (signed-in page)", "Security", HIGH,
+                    _s(r.get("url"), 500), f"A quote in the parameter '{_s(r.get('param'), 60)}' closed an HTML "
+                    "attribute and the marker became an attribute of its own: an event-handler attribute could run "
+                    "script. Confirm manually.", "Encode quotes in attribute values (and every output for its context).",
+                    evidence=f"parameter {_s(r.get('param'), 60)}: new attribute data-<marker> in the page",
+                    locations=[{"page": _s(r.get("url"), 500), "where": f"query parameter {_s(r.get('param'), 60)}"}])
+            for r in rows if r.get("kind") == "attribute" and r.get("hit")
+            and not any(x.url == _s(r.get("url"), 500) for x in xss)]
     sql = [Finding("sqli_signed_in", "Database error after a quote (signed-in page)", "Security", HIGH,
                    _s(r.get("url"), 500), f"Adding a quote to '{_s(r.get('param'), 60)}' produced a database error on "
                    "a signed-in page, a common sign of SQL injection. Confirm manually.",
@@ -289,3 +311,75 @@ def input_probes(data: dict) -> list[CheckResult]:
                         f"{n_x} parameter(s) probed in the browser", xss),
             CheckResult("sqli_signed_in", "Database errors on signed-in pages", "Security", status_from_findings(sql),
                         f"{n_s} parameter(s) probed in the browser", sql)]
+
+
+def script_signals(data: dict) -> list[CheckResult]:
+    """Script running from content, seen in the browser (QA phase): a search field whose text became markup, and
+    JavaScript dialogs that pages opened while only being loaded."""
+    searches = [r for r in (data.get("search_probes") or []) if isinstance(r, dict)]
+    pages = [p for p in (data.get("pages") or []) if isinstance(p, dict)]
+    if not searches and not pages:
+        return []
+    found = [Finding("dom_xss", "Search text rendered as markup (DOM-based or reflected XSS)", "Security", HIGH,
+                     _s(r.get("after") or r.get("url"), 500),
+                     f"Text typed into the search field{' ' + repr(_s(r.get('field'), 60)) if r.get('field') else ''} "
+                     "came back as an HTML element in the page (a harmless marker element appeared). Script in the "
+                     "same place would run. Confirm manually.",
+                     "Insert user text with textContent or the framework's escaping, never as HTML; review any "
+                     "bypass of the framework's sanitiser.",
+                     evidence=f"after Enter: {_s(r.get('after'), 200)}",
+                     locations=[{"page": _s(r.get("url"), 500), "where": "search field"}])
+             for r in searches if r.get("hit")]
+    for p in pages:
+        for d in (p.get("dialogs") or [])[:1]:
+            found.append(Finding(
+                "dom_xss", "Page opened a JavaScript dialog by itself", "Security", MEDIUM, _s(p.get("url"), 500),
+                f"Only loading this page opened a JavaScript {_s(d.get('type'), 20)} dialog. Pages rarely do this; it "
+                "is the usual proof of injected script (stored or DOM-based XSS). Needs human verification.",
+                "Find what opened the dialog; if it comes from stored content, encode that content on output.",
+                evidence=f"{_s(d.get('type'), 20)}: {_s(d.get('message'), 100)!r}"))
+    n = sum(1 for r in searches if not r.get("error"))
+    return [CheckResult("dom_xss", "Script injection seen in the browser", "Security", status_from_findings(found),
+                        f"{n} search field(s) probed; dialogs watched on {len(pages)} page(s)", found)]
+
+
+def object_access(data: dict) -> list[CheckResult]:
+    """Object-level authorisation (IDOR) for the app's own numeric-id GET calls (QA phase).
+
+    High only when both objects name an owner and the owners differ, and the neighbour is refused without
+    credentials (so it is not public); otherwise a candidate for human verification."""
+    rows = [r for r in (data.get("object_probes") or []) if isinstance(r, dict) and r.get("url")]
+    if not rows:
+        return []
+    found = []
+    for r in rows:
+        for n in r.get("neighbours") or []:
+            if n.get("status") != 200 or not n.get("json") or n.get("empty"):
+                continue
+            anon = n.get("anonymous_status")
+            if isinstance(anon, int) and anon < 400:
+                continue                                   # public data: readable without signing in at all
+            own, theirs = r.get("own_owner"), n.get("owner")
+            if own and theirs and own == theirs:
+                continue                                   # another object of this same user
+            if own and theirs and own != theirs:
+                found.append(Finding(
+                    "idor", "Signed-in user can read another user's object (IDOR)", "Security", HIGH,
+                    _s(n.get("url"), 500),
+                    f"With this session's own credentials, {_s(n.get('url'), 200)} answered 200 with an object owned "
+                    f"by {_s(theirs, 60)}, while the session's own object ({_s(r.get('url'), 200)}) is owned by "
+                    f"{_s(own, 60)}. Without credentials it answered {anon}.",
+                    "Check on the server that the signed-in user owns (or may read) every object requested by id.",
+                    evidence=f"own {_s(own, 60)}; neighbour {_s(theirs, 60)}; anonymous HTTP {anon}"))
+            else:
+                found.append(Finding(
+                    "idor", "Neighbouring object readable (possible IDOR)", "Security", MEDIUM, _s(n.get("url"), 500),
+                    f"The app requested {_s(r.get('url'), 200)} for this session; the neighbouring id "
+                    f"{_s(n.get('url'), 200)} also answered 200 with data to this session and {anon} without "
+                    "credentials. Whether it belongs to someone else could not be told from the answer: verify "
+                    "manually.", "Check object ownership on the server for every request by id.",
+                    evidence=f"neighbour HTTP 200 (JSON); anonymous HTTP {anon}"))
+            break                                          # one finding per kind of URL
+    probed = sum(len(r.get("neighbours") or []) for r in rows)
+    return [CheckResult("idor", "Object-level authorisation (IDOR)", "Security", status_from_findings(found),
+                        f"{len(rows)} kind(s) of object URL, {probed} neighbouring id(s) tried", found)]

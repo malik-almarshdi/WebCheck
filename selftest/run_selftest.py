@@ -248,7 +248,7 @@ def main(argv=None) -> int:
     for r in ("tester", "viewer"):
         api_client = Client(c[r].email).login()           # a session of its own for the API engine
         cookie = api_client.s.cookies.get("session") or api_client.s.cookies.get("__Host-session")
-        api_creds[r] = cred(f"WebCheck {r} API session", "cookie", {"name": "session", "value": cookie})
+        api_creds[r] = cred(f"WebCheck {r} API session", "cookie", {"origin": WC, "name": "session", "value": cookie})
         sites[f"api_{r}"] = site(f"WebCheck API as {r}", f"{WC}/api/openapi.json?as={r}", {
             "security_probes": False, "credential_id": api_creds[r], "api_spec_url": WC + "/api/openapi.json"})
 
@@ -271,7 +271,7 @@ def main(argv=None) -> int:
             "browser": True, "security_probes": True, "credential_id": cid, "login_url": base + "/login",
             "restricted_paths": ["/admin"] if kind == "shop" else
             [p for p in os.environ.get("WEBCHECK_BLIND_RESTRICTED", "").split(",") if p]})
-        tid = cred(f"{kind} {label} API token", "bearer_token", {"token": token})
+        tid = cred(f"{kind} {label} API token", "bearer_token", {"origin": base, "token": token})
         bench[f"{kind}_api_{label}"] = site(f"Benchmark {kind} API ({label})", base + "/api/openapi.json", {
             "security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json"})
 

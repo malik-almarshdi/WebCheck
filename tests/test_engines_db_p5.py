@@ -41,7 +41,7 @@ def test_demo_workflow_end_to_end(app, db, demo):
     pid, wid, c = team(app, db, url, **{"tess@example.com": "tester"})
     ana, tess = c["ana@example.com"], c["tess@example.com"]
     r = ana.post(f"/api/projects/{pid}/credentials",
-                 json={"name": "API token", "kind": "bearer_token", "fields": {"token": TOKEN}})
+                 json={"name": "API token", "kind": "bearer_token", "fields": {"origin": url, "token": TOKEN}})
     assert r.status_code == 201, r.get_json()
     cid = r.get_json()["credential"]["id"]
     profile = {"credential_id": cid, "api_spec_url": url + "/api/openapi.json", "security_probes": True,
@@ -128,7 +128,7 @@ def test_profile_rejects_other_projects_credentials_and_unconfirmed_unsafe_tests
     ana = c["ana@example.com"]
     other = ana.post("/api/projects", json={"name": "Other"}).get_json()["project"]["id"]
     cid = ana.post(f"/api/projects/{other}/credentials",
-                   json={"name": "x", "kind": "bearer_token", "fields": {"token": TOKEN}}).get_json()["credential"]["id"]
+                   json={"name": "x", "kind": "bearer_token", "fields": {"origin": url, "token": TOKEN}}).get_json()["credential"]["id"]
     r = ana.put(f"/api/websites/{wid}/test-profile", json={"credential_id": cid})
     assert r.status_code == 400 and "not in this website's project" in r.get_json()["error"]
     r = ana.put(f"/api/websites/{wid}/test-profile", json={"allow_unsafe_api": True})
@@ -152,7 +152,7 @@ def test_a_credential_is_only_opened_for_its_own_project(app, db, demo):
     pid, wid, c = team(app, db, url)
     ana = c["ana@example.com"]
     cid = ana.post(f"/api/projects/{pid}/credentials",
-                   json={"name": "x", "kind": "bearer_token", "fields": {"token": TOKEN}}).get_json()["credential"]["id"]
+                   json={"name": "x", "kind": "bearer_token", "fields": {"origin": url, "token": TOKEN}}).get_json()["credential"]["id"]
     key_dir = app.config["WEBCHECK_SETTINGS"].vault_key_dir
     keys = vault.load_keys(key_dir, private=True, production=False)
     worker_db = app.extensions["webcheck_worker_store"].db

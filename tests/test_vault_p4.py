@@ -41,7 +41,8 @@ def app(db, tmp_path, key_dir):
 
 def _form(**extra):
     return {"name": "Staging admin", "kind": "form_login",
-            "fields": {"username": "qa-admin@example.test", "password": PASSWORD, **extra}}
+            "fields": {"origin": "https://staging.example.test", "username": "qa-admin@example.test",
+                       "password": PASSWORD, **extra}}
 
 
 # ==== cryptography ======================================================================================
@@ -107,12 +108,26 @@ def test_a_private_key_must_match_its_public_file(key_dir, tmp_path):
         vault.load_keys(key_dir, private=True, production=False)
 
 
+def test_origin_is_normalised():
+    assert vault.normalize_origin("HTTPS://App.Example:443/login?x=1") == "https://app.example"
+    assert vault.normalize_origin("http://127.0.0.1:5000/") == "http://127.0.0.1:5000"
+    assert vault.validate_payload("bearer_token", {"origin": "https://a.example/path", "token": "t"})["origin"] == \
+        "https://a.example"
+
+
 @pytest.mark.parametrize("kind,fields,ok", [
-    ("form_login", {"username": "u", "password": "p"}, True),
+    ("form_login", {"origin": "https://a.example", "username": "u", "password": "p"}, True),
+    ("form_login", {"username": "u", "password": "p", "login_url": "https://a.example/login"}, True),   # derived
+    ("form_login", {"username": "u", "password": "p"}, False),                    # SEC-01: no origin
+    ("form_login", {"origin": "https://a.example", "username": "u", "password": "p",
+                    "login_url": "https://b.example/login"}, False),              # sign-in page elsewhere
+    ("bearer_token", {"token": "t"}, False),                                      # SEC-01: no origin
+    ("bearer_token", {"origin": "ftp://a.example", "token": "t"}, False),
+    ("bearer_token", {"origin": "https://user:pw@a.example", "token": "t"}, False),
     ("form_login", {"username": "u"}, False),
     ("form_login", {"username": "u", "password": "p", "login_url": "javascript:alert(1)"}, False),
     ("form_login", {"username": "u", "password": "p", "extra": "x"}, False),
-    ("header", {"name": "X-API-Key", "value": "v"}, True),
+    ("header", {"origin": "https://a.example", "name": "X-API-Key", "value": "v"}, True),
     ("header", {"name": "X-Bad Header", "value": "v"}, False),
     ("bearer_token", {"token": "t" * 5000}, False),
     ("nope", {}, False),
@@ -136,13 +151,14 @@ def test_credentials_are_write_only_with_server_side_roles(app, db, site):
     assert r.status_code == 201, r.get_json()
     cred = r.get_json()["credential"]
     assert PASSWORD not in r.get_data(as_text=True) and "qa-admin" not in r.get_data(as_text=True)
-    assert cred["fields"] == ["login_url", "password", "username"] and cred["version"] == 1
+    assert cred["fields"] == ["login_url", "origin", "password", "username"] and cred["version"] == 1
     assert c["val@example.com"].get(base).status_code == 403                    # viewers do not see them
     listed = c["ted@example.com"].get(base)
     assert listed.status_code == 200 and PASSWORD not in listed.get_data(as_text=True)
     assert c["adam@example.com"].post(base, json=_form()).status_code == 400    # duplicate name
     url = f"{base}/{cred['id']}"
-    r = c["adam@example.com"].put(url + "/secret", json={"fields": {"username": "u2", "password": "N3w-Secret-99"}})
+    r = c["adam@example.com"].put(url + "/secret", json={"fields": {"origin": "https://staging.example.test",
+                                                                     "username": "u2", "password": "N3w-Secret-99"}})
     assert r.status_code == 200 and r.get_json()["credential"]["version"] == 2
     assert c["ted@example.com"].put(url + "/secret", json={"fields": {"username": "x", "password": "y"}}).status_code == 403
     assert c["adam@example.com"].patch(url, json={"name": "Renamed"}).get_json()["credential"]["name"] == "Renamed"
