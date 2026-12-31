@@ -91,7 +91,7 @@ def test_alert_rules_use_the_metric_contract():
     rules = _yaml(DEPLOY / "monitoring" / "webcheck-alerts.yml")
     exprs = " ".join(r["expr"] for g in rules["groups"] for r in g["rules"])
     for metric in ("webcheck_up", "webcheck_db_up", "webcheck_workers_live", "webcheck_queue_queued",
-                   "webcheck_scans_finished_total", "webcheck_info", "webcheck_backup_last_success_timestamp_seconds"):
+                   "webcheck_scans_finished_last_hour", "webcheck_info", "webcheck_backup_last_success_timestamp_seconds"):
         assert metric in exprs, metric
     backup = (DEPLOY / "scripts" / "backup.sh").read_text()
     assert "webcheck_backup_last_success_timestamp_seconds" in backup

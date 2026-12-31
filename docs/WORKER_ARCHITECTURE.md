@@ -61,7 +61,8 @@ and warns when scans are queued but none is running.
 | `python -m webcheck worker --threads N` | 3 threads | as needed; run several processes to scale |
 
 The worker service connects as the worker role (docs/SECURITY.md, row-level security) and needs no
-inbound network access. How it is run (container, process manager, host) is decision D-2.
+inbound network access. How it is run (container, process manager, host) is decision D-2; docs/DEPLOYMENT.md
+describes the Docker Compose, Kubernetes and systemd options in `deploy/`.
 
 ## Tests
 
