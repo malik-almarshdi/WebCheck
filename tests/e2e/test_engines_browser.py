@@ -72,7 +72,7 @@ def _engine(cred):
                                      vault_current_key=None)
     ev = Evidence()
     eng = ExtendedEngine(None, settings, runner=Runner(), evidence=ev)
-    eng.opener = lambda: types.SimpleNamespace(open=lambda cid, pid: dict(cred))
+    eng.opener = lambda: types.SimpleNamespace(open=lambda cid, pid, **kw: dict(cred))
     return eng, ev
 
 

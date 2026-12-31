@@ -328,7 +328,7 @@ class IdentityService:
                 PasswordReset.expires_at > func.now()).values(used_at=func.now())
                 .returning(PasswordReset.user_id)).first()     # single use, atomically
             if row is None:
-                raise AuthError("This reset link is invalid, used or expired. Ask for a new one.", 400)
+                raise AuthError("This reset link is invalid, used or expired. Ask for a new one.", 404)
             user = s.get(User, row.user_id)
             try:
                 validate_password(password, user.email)

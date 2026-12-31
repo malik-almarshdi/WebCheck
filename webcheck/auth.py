@@ -659,7 +659,7 @@ def create_blueprint(settings) -> Blueprint:
                 except AuthError as exc:
                     error, status = str(exc), exc.status
         elif not ident.reset_valid(token):
-            error, status = "This reset link is invalid, used or expired. Ask for a new one.", 400
+            error, status = "This reset link is invalid, used or expired. Ask for a new one.", 404
         resp = render_template("auth/form.html", icon="bi-key", eyebrow="Password", heading="Choose a new password",
                                intro="Every session of the account is signed out afterwards.", error=error,
                                action=url_for("auth.reset", token=token), button="Set password",

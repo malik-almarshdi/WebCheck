@@ -535,13 +535,6 @@ class FindingReview(Base):
     )
 
 
-# Configure every mapper now, at import, before any thread starts. SQLAlchemy configures mappers lazily,
-# on first use, under a module-wide lock: if a background thread (maintenance, embedded workers) was
-# configuring them when the process forked (gunicorn --preload), the child inherited that lock held and
-# hung on its first query (found while verifying issue #5; tests/test_review_m1.py).
-from sqlalchemy.orm import configure_mappers  # noqa: E402
-
-configure_mappers()
 
 
 class ProjectInvitation(Base):
@@ -553,13 +546,19 @@ class ProjectInvitation(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
     email: Mapped[str] = mapped_column(String(254))
     role: Mapped[str] = mapped_column(String(16))
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64))
     invited_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     accepted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_project_invitations_token"),
+        Index("uq_project_invitations_open", "project_id", func.lower(text("email")), unique=True,
+              postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL")),
+    )
 
 
 class PasswordReset(Base):
@@ -568,11 +567,13 @@ class PasswordReset(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     issued_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+    __table_args__ = (UniqueConstraint("token_hash", name="uq_password_resets_token"),)
 
 
 class MfaRecoveryCode(Base):
@@ -582,6 +583,8 @@ class MfaRecoveryCode(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     code_hash: Mapped[str] = mapped_column(String(64))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (UniqueConstraint("user_id", "code_hash", name="uq_mfa_recovery_codes"),)
 
 
 class OidcIdentity(Base):
@@ -593,3 +596,13 @@ class OidcIdentity(Base):
     subject: Mapped[str] = mapped_column(String(255), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# Configure every mapper now, at import, before any thread starts. SQLAlchemy configures mappers lazily,
+# on first use, under a module-wide lock: if a background thread (maintenance, embedded workers) was
+# configuring them when the process forked (gunicorn --preload), the child inherited that lock held and
+# hung on its first query (found while verifying issue #5; tests/test_review_m1.py).
+# Keep this the last statement of the module: a model defined below it would be configured lazily again.
+from sqlalchemy.orm import configure_mappers  # noqa: E402
+
+configure_mappers()

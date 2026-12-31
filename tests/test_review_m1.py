@@ -203,6 +203,7 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     values = {"website_id": wid, "scan_id": sid, "nid": str(nid), "project_id": project["id"],
               "member_id": ana_id, "target_id": tid, "environment_id": env_id, "credential_id": cred_id,
               "evidence_id": str(ev_id), "user_id": ana_id, "fingerprint": "0" * 64,
+              "token": "not-a-real-token-" + "x" * 26, "invitation_id": "00000000-0000-4000-8000-000000000001",
               "session_id": ana.get("/api/account/sessions").get_json()["sessions"][0]["id"]}
     checked = 0
     for rule in app.url_map.iter_rules():

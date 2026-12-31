@@ -10,7 +10,7 @@
 {% if secret %}
 <div class="mb-3 small">
   <p class="mb-1">Add this key to your authenticator app (it may also accept the setup link below):</p>
-  <code class="d-block p-2 border rounded mb-2" style="word-break: break-all">{{ secret }}</code>
+  <code class="d-block p-2 border rounded mb-2 text-break">{{ secret }}</code>
   <a href="{{ otpauth }}" class="small">Open in an authenticator app</a>
 </div>
 {% endif %}

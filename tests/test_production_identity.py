@@ -143,7 +143,7 @@ def test_a_stranger_cannot_lock_the_owner_out_of_a_known_browser(app, db):
 def _enable_mfa(app, c):
     page = c.get("/account/security").get_data(as_text=True)          # one visit: its key and its form token
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
-    secret = re.search(r'<code class="d-block[^>]*>([A-Z2-7]+)</code>', page).group(1)
+    secret = re.search(r'<code class="d-block[^"]*">([A-Z2-7]+)</code>', page).group(1)
     r = c.post("/account/mfa/enable", data={"csrf_token": csrf, "code": totp_at(secret, int(time.time() // 30))})
     codes = re.findall(r"\b[0-9a-f]{6}-[0-9a-f]{6}\b", r.get_data(as_text=True))
     assert r.status_code == 200 and len(codes) == 10
@@ -244,7 +244,7 @@ def test_forgot_password_answers_the_same_and_reset_links_are_single_use(db, tmp
         assert ana.get("/api/projects").status_code in (302, 401)    # the old session ended
         assert login(app.test_client(), password=new).status_code == 302
         assert c.post(link, data={"csrf_token": token(c, link), "password": new + "x",
-                                  "password_confirm": new + "x"}).status_code == 400   # used
+                                  "password_confirm": new + "x"}).status_code == 404   # used
         with db.session() as s:
             assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in s.scalars(select(PasswordReset.token_hash)))
     finally:
