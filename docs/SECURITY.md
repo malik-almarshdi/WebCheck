@@ -398,6 +398,13 @@ outside the database. No cloud KMS is required (no cost, no external dependency)
   and passed to evidence redaction and the browser's screenshot check (withheld if one is visible).
   Audit events record names, kinds, field names, key ids and versions only (tested against the stored
   rows and audit details).
+* **Bound to one origin (QA phase, security review SEC-01).** Every credential carries an `origin`
+  (scheme, host, port), sealed with the secret; for a form login it defaults to the sign-in page's origin.
+  A worker uses a credential only when that origin is exactly the website's authorised origin, and over
+  plain HTTP only on loopback outside production (SEC-02). Moving a website to another origin also removes
+  the credential from its test profile. Before this, a project admin could point a website (or a new one) at
+  a host they control and the next scan sent the stored token there; re-binding now needs the secret itself
+  (a rotation). Credentials stored before this change carry no origin and are refused until rotated.
 * **Database.** `credentials` (migration 0021) is under row-level security by project; the worker role
   may only read it and update `last_used_at`; `verify-db` checks the table and its policy.
 
@@ -515,6 +522,26 @@ Remaining risks (Phases 5–9):
 | P5-03 | Info | The advisory list for front-end components is curated and small; absence of a finding is not proof of safety | Stated in every report's limitations |
 | P5-04 | Info | Data-changing API tests use example bodies from the specification and can create or delete data on the target | Off by default; needs an admin, an explicit confirmation and is audited; use disposable environments |
 | P5-05 | Info | A form-login screenshot after sign-in is withheld when the page shows the username (it is treated as a secret) | Expected; the sign-in result is still recorded |
+
+## QA phase: independent security review (SEC-01 to SEC-12)
+
+Read-only review of commit `d556bf9` by a separate reviewer (`docs/QA_REPORT.md` §9). Severities are the
+reviewer's; none was lowered.
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| SEC-01 | **High** (confirmed by running, with stubs) | Any project admin could have a stored credential sent to a host they control (website URL changed, or credential attached to a new website) | **Fixed:** origin sealed with the secret and checked by the worker; credential cleared from a moved website's profile; `tests/test_qa_security.py` (end-to-end scenario fails without the fix) |
+| SEC-02 | Low | Credentials sent over plain HTTP | **Fixed:** refused except loopback in development |
+| SEC-03 | Low | Viewers can download evidence (screenshots, HTML) captured while signed in with the project's credential | **Open, decision D-11** |
+| SEC-04 | Low | Adding a member reveals whether an address has an account; first registrant of an address receives invitations | **Open:** needs invitations and address verification (D-8, e-mail) |
+| SEC-05 | Low | Anyone can lock any account for 15 minutes (per-address lockout) | **Open, accepted** (same as I5-08; lasting fix with D-1) |
+| SEC-06 | Low | The browser that renders hostile pages was not pinned | **Partly fixed:** Playwright pinned to 1.63.0 in `requirements-dev.txt`; the Chromium build is recorded in every browser result. **Open:** a hash-locked worker requirements file |
+| SEC-07 | Low | `WEBCHECK_EXTRA_CA_FILE` (lab CA) trusted for every host and allowed in production | **Fixed:** refused in production; a corporate CA in production is decision D-10 |
+| SEC-08 | Info | TLS settings for the development server accepted in production; key permissions unchecked | **Fixed:** refused in production; warning when the key is readable by others |
+| SEC-09 | Info | Every PDF download left a copy in `reports/`, outside RLS, retention and backups | **Fixed:** no copy is written; old copies are pruned at start |
+| SEC-10 | Info | Opening a credential, and evidence/report downloads, write no audit event | **Open** (the worker role has no audit insert right by design; needs a P2 design) |
+| SEC-11 | Info | The sandbox mounted all of `/etc/ssl` | **Fixed:** `/etc/ssl/certs` and `openssl.cnf` only |
+| SEC-12 | Info | `/healthz` and the OpenAPI document show version, queue and route list | **Open, accepted** (= SR-11) |
 
 ## Self-testing results
 
@@ -673,3 +700,6 @@ All of these, independently reviewed, before any browser automation or internal 
 | D-6 | Artifact storage (disk or an existing object store) | F-17 | Not built |
 | D-7 | Argon2id (argon2-cffi, MIT) or keep scrypt | F-07 | scrypt at an OWASP-equivalent setting |
 | D-8 | E-mail (SMTP) for invitations, verification and alerts | F-20 sign-up enumeration, F-10 | In-app only; registration closed in production |
+| D-9 | Whether, and how, the Saha name may appear with WebCheck ("WebCheck by Saha") | A company name on the product implies endorsement | `WEBCHECK_BRAND_SUFFIX` / `WEBCHECK_BRAND_TAGLINE` are off by default; the demonstration sets them on request. Needs Saha's approval before any use outside a private demonstration |
+| D-10 | A company CA for scanning internal HTTPS sites in production | `WEBCHECK_EXTRA_CA_FILE` is refused in production (SEC-07) | Lab only; a production design would limit the CA to registered hosts and require name constraints |
+| D-11 | Should viewers see evidence captured with the project's credential? (SEC-03) | Screenshots of signed-in pages may show what a viewer could not see | Unchanged: viewers can open evidence |

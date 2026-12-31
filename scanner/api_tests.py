@@ -399,6 +399,16 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
             body = example_for(schema, resolve) if schema else None
         res, ms = call(method, url, {**extra, **auth_headers}, body)
         called += 1
+        # examples are given per parameter name; one meant for another operation's "id" can name an object this
+        # operation does not have (the blind API's booking id on /rooms/{id}, QA round js3). On a 404 the
+        # operation is tried once more with its own documented example.
+        used = {p.get("name") for p in params if p.get("in") == "path"} & set(examples or {})
+        if used and method in SAFE and res.error is None and res.status_code == 404:
+            url2, extra2 = build_request(base, path, params, resolve, {k: v for k, v in (examples or {}).items()
+                                                                        if k not in used})
+            if origin_of(url2) == site and url2 != url:
+                res, ms = call(method, url2, {**extra2, **auth_headers}, body)
+                url, extra = url2, extra2
         label = f"{method.upper()} {path}"
         if res.error:
             contract.append(Finding("api_contract", "API request failed", "API", MEDIUM, url,

@@ -303,3 +303,26 @@ def test_output_elements_are_not_fields_that_need_labels():
     assert not [f for c in bc.forms(data) for f in c.findings if f.issue_type == "Form fields without labels"]
     data["pages"][0]["inventory"]["forms"][0]["inputs"].append({"name": "rating", "type": "range", "hasLabel": False})
     assert [f for c in bc.forms(data) for f in c.findings if f.issue_type == "Form fields without labels"]
+
+
+def test_example_for_another_operations_id_falls_back_to_the_documented_example():
+    import json as _json
+
+    from scanner.api_tests import run_api_tests
+    spec = {"openapi": "3.0.0", "info": {"title": "t", "version": "1"}, "servers": [{"url": BASE}],
+            "paths": {"/rooms/{id}": {"get": {"parameters": [
+                {"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}, "example": 1}],
+                "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {
+                    "type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}}}},
+                    "404": {"description": "no"}}}}}}
+
+    def answer(method, url, body):
+        path = urlsplit(url).path
+        if path == "/openapi.json":
+            return 200, {}, "application/json", _json.dumps(spec)
+        if path == "/rooms/1":
+            return 200, {}, "application/json", '{"title": "Sea view"}'     # does not match its schema
+        return 404, {}, "application/json", "{}"
+    fake = Fake(answer)
+    checks, _ = run_api_tests(fake, BASE + "/openapi.json", BASE, examples={"id": "1001"}, anon_client=fake)
+    assert any(f.issue_type == "Response does not match its schema" for c in checks for f in c.findings)
