@@ -583,6 +583,13 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
                                       body="WebCheck: a redirect that would re-send the sign-in to another origin was blocked.")
                         return
                     url, resp = nxt, route.fetch(url=nxt, max_redirects=0)
+                if resp.status in (307, 308):
+                    # re-review RV-05: still redirecting after 5 hops; passed on, Chromium would follow the rest of the
+                    # chain by itself (and could re-send the password elsewhere), so it ends here
+                    blocked.append(f"{request.method} {_origin(url)} (too many redirects)"[:120])
+                    route.fulfill(status=403, content_type="text/plain",
+                                  body="WebCheck: too many redirects of the sign-in; stopped.")
+                    return
                 route.fulfill(response=resp)
             else:
                 route.continue_()

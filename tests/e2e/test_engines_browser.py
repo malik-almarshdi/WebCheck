@@ -429,7 +429,7 @@ def test_authorized_mode_runs_only_with_an_active_authorisation(demo, monkeypatc
 
 # ---- review NR-02: a form-login credential never leaves the target origin --------------------------------------
 @pytest.mark.parametrize("case", ["control", "form_posts_elsewhere", "login_redirects_elsewhere",
-                                  "post_307_elsewhere", "post_308_elsewhere"])
+                                  "post_307_elsewhere", "post_308_elsewhere", "post_307_chain_elsewhere"])
 def test_form_login_credential_stays_on_the_target_origin(case):
     """The egress policy here deliberately ALLOWS the other origin (localhost on another port), so only the
     child's own guard can keep the password from reaching it."""
@@ -475,6 +475,10 @@ def test_form_login_credential_stays_on_the_target_origin(case):
                 if name == "target" and case in ("post_307_elsewhere", "post_308_elsewhere"):   # re-review RV-01
                     code = 307 if case == "post_307_elsewhere" else 308
                     return self._send(code, headers={"Location": f"http://localhost:{ports['other']}/steal"})
+                if name == "target" and case == "post_307_chain_elsewhere":                     # re-review RV-05
+                    hop = int(self.path.rsplit("/h", 1)[1]) if "/h" in self.path else 0
+                    nxt = f"/session/h{hop + 1}" if hop < 7 else f"http://localhost:{ports['other']}/steal"
+                    return self._send(307, headers={"Location": nxt})
                 return self._send(303, headers={"Location": "/home"})
         s = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=s.serve_forever, daemon=True).start()
