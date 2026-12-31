@@ -206,7 +206,7 @@ recorded [tests].
 | WebCheck security | SEC-01 origin binding (sealed with the secret; worker refusal; cleared when a website moves); SEC-02 no credential over HTTP except loopback in development; SEC-07/08 lab TLS settings refused in production; SEC-09 no PDF copies on disk; SEC-11 narrower `/etc/ssl`; SEC-06 Playwright pinned |
 | Environment | HTTPS lab: an extra trusted CA for the scanner and the isolated browser (per-run NSS database), TLS for the development server, 90-day lab certificates |
 | Detection | §7 table, plus the API example fallback (a shared example id that gives 404) |
-| Accuracy and UX | Health score v2: capped at 74 while a High finding is reported and at 49 for a Critical (a site with nine Highs had scored 92, "Excellent"); in-page refusals reported, not hidden; IDOR severity tied to the account type |
+| Accuracy and UX | Health score v2: capped at 74 with one High finding, 5 lower for each further one (never below 50), and at 49 for a Critical (a site with nine Highs had scored 92, "Excellent"); in-page refusals reported, not hidden; IDOR severity tied to the account type |
 | Review QA-01..12 | Rules tightened and every round re-scored; search probe limited to real search fields with writes blocked; anonymous IDOR request from a fresh context; negative tests; wording |
 
 ## 11. Regression test evidence
