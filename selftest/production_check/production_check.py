@@ -25,7 +25,8 @@ CA = os.path.join(RUN, "tls", "ca.pem")
 TOKEN = open(os.path.join(RUN, "secrets", "monitoring_token")).read().strip()
 OWNER = create_engine(os.environ["WEBCHECK_OWNER_URL"].replace("postgresql://", "postgresql+psycopg://"))
 PASSWORD = "Synthetic-" + os.urandom(6).hex()
-SITE = "http://shop.webcheck-lab.test:8880/"
+SITE = "http://shop.webcheck-lab.test:8080/"                 # private (10.99.0.1)
+PUBLIC_SITE = "http://shop.webcheck-lab.example.com/"         # "public" (93.184.215.14 on loopback)
 results: list[tuple[str, bool, str]] = []
 
 
@@ -55,7 +56,8 @@ def cli(*args, **env):
 
 def sql(q, **p):
     with OWNER.begin() as c:
-        return c.execute(text(q), p).all()
+        res = c.execute(text(q), p)
+        return res.all() if res.returns_rows else []
 
 
 def sign_in(email, secret=None):
@@ -155,25 +157,36 @@ def main() -> int:
           v.get(f"{BASE}/api/projects/{pid}").ok)
 
     # ---- target authorisation at run time ----------------------------------------------------------
+    loop = a1.post(BASE + "/api/websites", json={"url": "http://127.0.0.1:8080/", "project_id": pid})
+    check("a loopback website is refused", loop.status_code == 400, loop.json().get("error", "")[:90])
     w = a1.post(BASE + "/api/websites", json={"url": SITE, "project_id": pid})
     wid = w.json().get("website", {}).get("id")
-    sid = (a1.post(f"{BASE}/api/websites/{wid}/scan").json().get("scan") or {}).get("id") if wid else None
-    first = wait_scan(a1, sid) if sid else {"status": "refused", "error": w.text[:200]}
-    check("an unapproved private target is refused (SSRF policy in production)",
-          first.get("status") in ("failed", "refused") or not (first.get("result") or {}).get("site_reachable", False),
-          f"{first.get('status')}: {str(first.get('error') or (first.get('result') or {}).get('availability', ''))[:90]}")
-    t = a1.post(f"{BASE}/api/projects/{pid}/targets", json={
-        "hostname": "shop.webcheck-lab.test", "networks": ["10.99.0.1/32"], "ports": [8880],
-        "reason": "Production check: synthetic lab shop", "days": 1}).json().get("target", {})
+    sr = a1.post(f"{BASE}/api/websites/{wid}/scan") if wid else w
+    first = wait_scan(a1, sr.json()["scan"]["id"]) if sr.ok and "scan" in sr.json() else \
+        {"status": "refused", "error": sr.text[:200]}
+    reached = (first.get("result") or {}).get("site_reachable")
+    check("an unapproved private target is not scanned (SSRF policy in production)",
+          not reached, f"{first.get('status')}: {str(first.get('error') or '')[:100]}")
+    tr = a1.post(f"{BASE}/api/projects/{pid}/targets", json={
+        "hostname": "shop.webcheck-lab.test", "networks": ["10.99.0.1/32"], "ports": [8080],
+        "reason": "Production check: synthetic lab shop", "days": 1})
+    t = tr.json().get("target", {})
+    check("an internal target is requested by a project member", tr.status_code == 201, tr.text[:120])
     self_approve = a1.post(f"{BASE}/api/admin/targets/{t.get('id')}/approve", json={"note": "self"})
     check("the requester cannot approve their own target (two-person rule)", self_approve.status_code in (400, 403, 409),
           str(self_approve.status_code))
     ok = a2.post(f"{BASE}/api/admin/targets/{t.get('id')}/approve", json={"note": "approved for the check"})
     check("a second administrator approves the target", ok.status_code == 200, str(ok.status_code))
+    w = a1.post(BASE + "/api/websites", json={"url": SITE, "project_id": pid})
+    check("an approved internal target is still refused by the HTTP scanner (approvals widen only the browser's "
+          "egress; real-target browser runs are off in production)", w.status_code == 400, w.text[:100])
+    w = a1.post(BASE + "/api/websites", json={"url": PUBLIC_SITE, "project_id": pid})
+    wid = w.json().get("website", {}).get("id")
+    check("a public website is added", bool(wid), w.text[:100])
     sid = a1.post(f"{BASE}/api/websites/{wid}/scan").json()["scan"]["id"]
     done = wait_scan(a1, sid)
     findings = (done.get("result") or {}).get("summary", {}).get("total_issues")
-    check("the approved target is scanned by the worker", done.get("status") == "completed" and (findings or 0) > 0,
+    check("the public website is scanned by the worker (production SSRF policy unchanged)", done.get("status") == "completed" and (findings or 0) > 0,
           f"status={done.get('status')} findings={findings}")
     rep = a1.get(f"{BASE}/scans/{sid}/report")
     pdf = a1.get(f"{BASE}/api/scan/{sid}/report.pdf")

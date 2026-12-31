@@ -10,7 +10,12 @@
 # development switches; WEBCHECK_EXTRA_CA_FILE and WEBCHECK_DEV_ALLOW_HOSTS are refused in production). The scan
 # target is a synthetic shop on a private address (10.99.0.1, added to the loopback interface), reachable only
 # after the internal-target approval with the two-person rule — so target authorisation is exercised at run
-# time. The driver (production_check.py) then checks the workflow end to end and the failure drills.
+# time. Internal-target approvals widen only the isolated browser's egress, and real-target browser runs are
+# off in production, so the approved private site is (correctly) still refused by the HTTP scanner; the
+# end-to-end scan therefore uses a second copy of the shop on 93.184.215.14 (a public address, bound to the
+# loopback interface for the run: no packet leaves the machine, and WebCheck's production SSRF policy is
+# unchanged; it simply sees a public site). The driver (production_check.py) then checks the workflow end
+# to end and the failure drills.
 #
 # Usage: selftest/production_check/run.sh OUT_DIR
 # Needs: PostgreSQL 16 on 127.0.0.1 (owner URL in WEBCHECK_OWNER_URL), roles webcheck_app/webcheck_worker,
@@ -25,7 +30,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; cd "$R
 RUN="$(mktemp -d)"; mkdir -p "$OUT"
 pids=()
 cleanup() { kill "${pids[@]}" 2>/dev/null || true; [ -f "$RUN/nginx.pid" ] && kill "$(cat "$RUN/nginx.pid")" 2>/dev/null || true
-            ip addr del 10.99.0.1/32 dev lo 2>/dev/null || true; rm -rf "$RUN"; }
+            ip addr del 10.99.0.1/32 dev lo 2>/dev/null || true; ip addr del 93.184.215.14/32 dev lo 2>/dev/null || true
+            sed -i '/webcheck-lab/d' /etc/hosts; rm -rf "$RUN"; }
 trap cleanup EXIT
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export NO_PROXY=127.0.0.1,localhost,10.99.0.1 no_proxy=127.0.0.1,localhost,10.99.0.1
@@ -33,7 +39,7 @@ export NO_PROXY=127.0.0.1,localhost,10.99.0.1 no_proxy=127.0.0.1,localhost,10.99
 echo "1. database $DB (fresh), migrations, roles, verify-db"
 psql "$OWNER_URL/postgres" -qc "DROP DATABASE IF EXISTS $DB" -c "CREATE DATABASE $DB" >/dev/null
 export WEBCHECK_DATABASE_URL="$OWNER_URL/$DB"
-WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker $PY -m webcheck migrate >/dev/null
+WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker $PY -m webcheck migrate >/dev/null 2>&1
 $PY -m webcheck grant-app-role webcheck_app >/dev/null
 $PY -m webcheck grant-worker-role webcheck_worker >/dev/null
 WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker $PY -m webcheck verify-db >"$OUT/verify-db.txt"
@@ -47,17 +53,18 @@ echo "postgresql://webcheck_app:$APP_ROLE_PW@127.0.0.1:5432/$DB" > "$RUN/secrets
 echo "postgresql://webcheck_worker:$WORKER_ROLE_PW@127.0.0.1:5432/$DB" > "$RUN/secrets/worker_db"
 chmod 600 "$RUN"/secrets/*
 $PY -m webcheck vault-keygen "$RUN/vault" >/dev/null                     # production keys (no --dev)
-$PY -c "import sys; sys.path.insert(0, 'tests'); from _tls import make_lab_ca; make_lab_ca('$RUN/tls', days=30)"
+mkdir -p "$RUN/tls"; $PY -c "import sys; sys.path.insert(0, 'tests'); from _tls import make_lab_ca; make_lab_ca('$RUN/tls', days=30)"
 cp "$RUN/tls/ca.pem" "$OUT/lab-ca.pem"
 
-echo "3. synthetic shop on the private address 10.99.0.1:8880 (plain HTTP, synthetic data)"
+echo "3. synthetic shop on the private address 10.99.0.1:8080 (plain HTTP, synthetic data)"
 ip addr add 10.99.0.1/32 dev lo 2>/dev/null || true
+ip addr add 93.184.215.14/32 dev lo 2>/dev/null || true
 grep -q "shop.webcheck-lab.test" /etc/hosts || echo "10.99.0.1 shop.webcheck-lab.test" >> /etc/hosts
-$PY demo/demo_app.py --host 127.0.0.1 --port 8879 >/dev/null 2>&1 & pids+=($!)       # the app listens on loopback
+grep -q "shop.webcheck-lab.example.com" /etc/hosts || echo "93.184.215.14 shop.webcheck-lab.example.com" >> /etc/hosts
+$PY demo/demo_app.py --host 127.0.0.1 --port 8079 >/dev/null 2>&1 & pids+=($!)       # the app listens on loopback
 $PY - <<'FWD' >/dev/null 2>&1 & pids+=($!)
-# a tiny TCP forwarder 10.99.0.1:8880 -> 127.0.0.1:8879 (the demo shop refuses non-loopback binds by design)
+# a tiny TCP forwarder 10.99.0.1:8080 -> 127.0.0.1:8079 (the demo shop refuses non-loopback binds by design)
 import socket, threading
-srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); srv.bind(("10.99.0.1", 8880)); srv.listen(64)
 def pipe(a, b):
     try:
         while (d := a.recv(65536)):
@@ -66,9 +73,13 @@ def pipe(a, b):
         pass
     finally:
         a.close(); b.close()
-while True:
-    c, _ = srv.accept(); u = socket.create_connection(("127.0.0.1", 8879))
-    threading.Thread(target=pipe, args=(c, u), daemon=True).start(); threading.Thread(target=pipe, args=(u, c), daemon=True).start()
+def serve(addr):
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); srv.bind(addr); srv.listen(64)
+    while True:
+        c, _ = srv.accept(); u = socket.create_connection(("127.0.0.1", 8079))
+        threading.Thread(target=pipe, args=(c, u), daemon=True).start(); threading.Thread(target=pipe, args=(u, c), daemon=True).start()
+threading.Thread(target=serve, args=(("10.99.0.1", 8080),), daemon=True).start()
+serve(("93.184.215.14", 80))
 FWD
 
 echo "4. production environment: gunicorn behind nginx, one worker"

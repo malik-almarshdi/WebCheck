@@ -509,6 +509,7 @@ def test_secrets_can_come_from_files(tmp_path):
     f.write_text("s" * 40 + "\n")
     env = {"WEBCHECK_SECRET_KEY_FILE": str(f)}
     assert apply_secret_files(env) == ["WEBCHECK_SECRET_KEY"] and env["WEBCHECK_SECRET_KEY"] == "s" * 40
+    assert apply_secret_files(env) == []                       # a second load in the same process is fine
     for bad in ({"WEBCHECK_SECRET_KEY_FILE": str(f), "WEBCHECK_SECRET_KEY": "x"},
                 {"WEBCHECK_SECRET_KEY_FILE": str(tmp_path / "missing")}):
         with pytest.raises(ConfigError):

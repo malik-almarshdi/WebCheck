@@ -159,8 +159,6 @@ def apply_secret_files(environ) -> list[str]:
         path = (environ.get(key) or "").strip()
         if not path:
             continue
-        if environ.get(base):
-            raise ConfigError(f"Both {base} and {key} are set; set only one.")
         try:
             with open(path, "rb") as f:
                 data = f.read(MAX_SECRET_FILE_BYTES + 1)
@@ -176,6 +174,10 @@ def apply_secret_files(environ) -> list[str]:
         value = value[:-1] if value.endswith("\r") else value
         if not value:
             raise ConfigError(f"{key}: {path} is empty.")
+        if environ.get(base):
+            if environ[base] == value:                 # applied before in this process: settings load again
+                continue
+            raise ConfigError(f"Both {base} and {key} are set; set only one.")
         environ[base] = value
         filled.append(base)
     return filled

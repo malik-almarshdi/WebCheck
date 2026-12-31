@@ -1,0 +1,37 @@
+PASS  public /healthz is minimal (SEC-12)  [{"ok":true,"status":"ok"}]
+PASS  /healthz/details needs the monitoring token
+PASS  detailed health with the token: database ok, a worker is live  [workers=2]
+PASS  /metrics in Prometheus format
+PASS  HSTS, CSP, nosniff and frame protection on pages
+PASS  session cookie is __Host-, Secure, HttpOnly  [__Host-session=eyJjc…]
+PASS  public registration is closed
+PASS  API description needs sign-in (SEC-12)
+PASS  accounts created from the command line  [Created account admin2@lab.example.test.]
+PASS  administrator signs in with a password
+PASS  …but must set up two-step sign-in first (WEBCHECK_REQUIRE_MFA=admins)
+PASS  two-step sign-in set up (10 recovery codes)
+PASS  sign-in with password and TOTP code
+PASS  invitations answer the same with or without an account (SEC-04)
+PASS  without e-mail the one-time link uses WEBCHECK_PUBLIC_URL
+PASS  an invited person creates their account with registration closed
+PASS  a loopback website is refused  [Private, loopback, link-local and reserved IP addresses cannot be scanned.]
+PASS  an unapproved private target is not scanned (SSRF policy in production)  [refused: {"ok":false,"error":"This host resolves to a private or internal network address and cannot be scann]
+PASS  an internal target is requested by a project member  [{"ok":true,"target":{"id":"02373f6d-5f5a-46be-8510-803c3a851521","project_id":"eec2002d-9681-4bc8-b518-081aff62df2c","ho]
+PASS  the requester cannot approve their own target (two-person rule)  [403]
+PASS  a second administrator approves the target  [200]
+PASS  an approved internal target is still refused by the HTTP scanner (approvals widen only the browser's egress; real-target browser runs are off in production)  [{"ok":false,"error":"This host resolves to a private or internal network address and cannot be scann]
+PASS  a public website is added  [{"ok":true,"website":{"id":"a5f4298c-0da1-40ce-a2ae-45f87d3afff5","name":"shop.webcheck-lab.example.]
+PASS  the public website is scanned by the worker (production SSRF policy unchanged)  [status=completed findings=16]
+PASS  HTML and PDF reports  [pdf 60103 bytes]
+PASS  audit trail: report downloads, invitation, target decision, sign-ins (SEC-10)  [account.register, admin.grant, auth.login, auth.mfa_enable, auth.mfa_verify, authz.denied, member.invite, member.invite_accept, project.create, report.download,]
+PASS  a viewer cannot start a scan
+PASS  a viewer can read results
+PASS  with no worker the scan waits in the queue (nothing lost)
+PASS  a restarted worker picks the queued scan up  [completed]
+PASS  a scan whose worker died mid-run is recovered and finished (lease expiry simulated)  [after kill: running; final: completed ]
+PASS  database down: /healthz answers 503, pages fail closed  [503 {"ok":false,"status":"unavailable"}]
+PASS  database back: the service recovers without a restart
+PASS  …and scans run again
+PASS  worker stops cleanly on SIGTERM  [exit 0]
+
+35 of 35 checks passed
