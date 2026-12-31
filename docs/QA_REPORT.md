@@ -377,3 +377,14 @@ unread operation got its own entry, so a huge specification could make the API l
 evidence limit and the scan would lose that evidence. Unread operations are now listed up to 3,500 (the old
 bound, 500 paths × 7 methods) and the rest only counted; a 266,000-operation specification gives a 0.9 MB log.
 The report's note for unlisted operations was reworded (N-2). Both have tests; the cap is mutation-checked.
+
+**Final test run.** Full suites at `da914e2`, the last code and test commit: Python 3.10, 3.11, 3.12 and 3.14
+each 1136 passed, 14 skipped; Python 3.13 with the browser tests 1168 passed, 14 skipped; 0 failures; ruff clean.
+One earlier run at `8b7bc16` had one browser-isolation failure. Its cause was test interference, not
+flakiness: five suites ran in parallel in one directory, and since FR-08 every app start deletes leftover PDFs
+in `reports/`, including the `.pdf` that this test plants there. The test now plants an `.html` file; its
+isolation assertion is unchanged.
+
+**Left open (Info, from the confirmation review).** The API log's `operations_not_listed` (unread operations past
+3,500) and the report field of the same name (everything not shown past 200) mean different things; and the
+engine's "not listed" formula has no engine-level test (it was checked by the reviewer's script).
