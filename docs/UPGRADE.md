@@ -63,6 +63,12 @@ schema already at its head and changes nothing) and run `python -m webcheck veri
 
 ### Verified on this branch (scratch database `webcheck_demo_upgrade`, PostgreSQL 16.15)
 
+Re-run for migration 0025 (2026-12-31 18:14 UTC, scratch database `webcheck_demo_up25`): `alembic upgrade 0024`,
+a project and a website inserted; `migrate` → `0025 (head)` with the data kept; `verify-db` exit 0; `alembic
+downgrade -1` (no authorisations) → `0024`; `alembic upgrade head` → `0025`; with one browser testing
+authorisation recorded, `alembic downgrade -1` is **refused** (`DowngradeRefused`: the authorisations, with who
+approved them, would be lost) and the database stays at `0025` with the row kept.
+
 Re-run after migration 0024 was merged (2026-12-31 10:51 UTC): `migrate` → `0024 (head)`; `alembic downgrade -1`
 → `0023`; `alembic upgrade head` → `0024`; grants re-applied; `verify-db` exit 0. 0024's downgrade refuses
 while any account has a second factor or a single sign-on link (it would remove them). The earlier run, at

@@ -67,6 +67,7 @@ def populate(app_url: str) -> int:
         pid = ana.post("/api/projects", json={"name": "Drill"}).get_json()["project"]["id"]
         r = ana.post("/api/websites", json={"url": "http://127.0.0.1/", "project_id": pid})
         assert r.status_code in (200, 201), r.get_data(as_text=True)
+        wid = r.get_json()["website"]["id"]
         for email, role in (("bob@drill.example", "viewer"), ("cy@drill.example", "tester")):
             # members join by invitation (SEC-04): the manager invites, the person accepts with the link
             r = ana.post(f"/api/projects/{pid}/members", json={"email": email, "role": role})
@@ -82,12 +83,17 @@ def populate(app_url: str) -> int:
         assert ana.post(f"/api/projects/{pid}/targets", json={
             "hostname": "stg.drill.example", "networks": ["10.1.2.0/26"], "ports": [443],
             "reason": "drill: staging regression tests", "days": 7}).status_code == 201
+        assert ana.post(f"/api/projects/{pid}/browser-authorizations", json={       # migration 0025
+            "website_id": wid, "scope": ["127.0.0.1"], "owner_name": "Drill owner",
+            "owner_contact": "owner@drill.example", "evidence_ref": "drill", "reason": "drill: restore check",
+            "days": 1}).status_code == 201
         dee = c["dee@drill.example"]
         assert dee.post("/api/projects", json={"name": "Dee's own"}).status_code in (200, 201)
     finally:
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
         app.extensions["webcheck_db"].dispose()
-    print(f"populated: {len(USERS)} users, 2 projects, 1 website, 2 members (+1 role change), 1 internal target")
+    print(f"populated: {len(USERS)} users, 2 projects, 1 website, 2 members (+1 role change), 1 internal target, "
+          "1 browser testing authorisation")
     return 0
 
 
@@ -107,14 +113,18 @@ def check(app_url: str, owner_url: str) -> int:
         with owner.connect() as c:
             ids = dict(c.execute(text("select email, id from users")).all())
             events = c.execute(text("select event from project_membership_events order by id")).scalars().all()
+            bauths = c.scalar(text("select count(*) from browser_authorizations"))
         with app_eng.begin() as c:
             c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(ids["dee@drill.example"])})
-            outsider = (c.scalar(text("select count(*) from websites")), c.scalar(text("select count(*) from internal_targets")))
+            outsider = (c.scalar(text("select count(*) from websites")), c.scalar(text("select count(*) from internal_targets")),
+                        c.scalar(text("select count(*) from browser_authorizations")))
         with app_eng.begin() as c:
             c.execute(text("select set_config('webcheck.user_id', :u, true)"), {"u": str(ids["ana@drill.example"])})
             owner_sees = c.scalar(text("select count(*) from websites"))
-        results.append(("row-level security: an outsider sees no websites or targets", outsider == (0, 0)))
+        results.append(("row-level security: an outsider sees no websites, targets or browser authorisations",
+                        outsider == (0, 0, 0)))
         results.append(("row-level security: the project owner sees her website", owner_sees == 1))
+        results.append(("browser testing authorisation restored (migration 0025)", bauths == 1))
         try:
             with app_eng.begin() as c:
                 c.execute(text("delete from audit_events"))

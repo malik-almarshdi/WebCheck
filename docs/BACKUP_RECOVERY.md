@@ -93,28 +93,28 @@ test `tests/test_restore_drill.py` covers the same checks on every CI push.
 Recorded run (local PostgreSQL 16.15, this branch):
 
 ```
-==== WebCheck backup-and-restore drill: PASSED ====   (re-run at schema 0024, after the identity merge)
-date (UTC):        2026-12-31T10:51:52Z
-server:            PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1); client 16.15; schema 0024
-dump:              117008 bytes, custom format; roles file 46 lines
-backup time:       1.04 s (dump, roles, verify-db, checksums)
-restore time:      1.84 s (checksum, pg_restore, migrate, verify-db)
+==== WebCheck backup-and-restore drill: PASSED ====   (re-run at schema 0025, after the browser authorisation change)
+date (UTC):        2026-12-31T18:12:52Z
+server:            PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1); client 16.15; schema 0025
+dump:              125372 bytes, custom format; roles file 46 lines
+backup time:       0.53 s (dump, roles, verify-db, checksums)
+restore time:      1.19 s (checksum, pg_restore, migrate, verify-db)
 verify-db:         24 PASS, 0 FAIL on the restored copy
-                   rows: users=4, projects=6, project_members=8, websites=1, scans=0, findings=0, audit_events=13,
+                   rows: users=4, projects=6, project_members=8, websites=1, scans=0, findings=0, audit_events=14,
                    project_membership_events=9, internal_targets=1, environments=0, evidence=0, credentials=0,
                    finding_reviews=0, project_invitations=2, password_resets=0, mfa_recovery_codes=0,
-                   oidc_identities=0
+                   oidc_identities=0, browser_authorizations=1
 row counts:        match the backup
-copy checks:       PASS  row-level security: an outsider sees no websites or targets
+copy checks:       PASS  row-level security: an outsider sees no websites, targets or browser authorisations
 copy checks:       PASS  row-level security: the project owner sees her website
+copy checks:       PASS  browser testing authorisation restored (migration 0025)
 copy checks:       PASS  audit trail is append-only for the app role
 copy checks:       PASS  membership history survived (adds and the role change)
 --no-acl restore:  reported by verify-db (4 FAIL lines)
-textfile metric:   webcheck_backup_last_success_timestamp_seconds{database="webcheck_demo_drill"} 1798714308
+textfile metric:   webcheck_backup_last_success_timestamp_seconds{database="webcheck_demo_drill"} 1798740769
 ```
 
-Re-run after the final changes (2026-12-31T10:47:20Z): PASSED with the same checks and counts (dump 98,550 bytes,
-backup 1.06 s, restore 2.02 s).
+Earlier runs at schema 0024 (2026-12-31T10:47:20Z and 10:51:52Z) passed with the same checks.
 
 Also checked by hand: `restore.sh` refuses an existing target database, a dump whose checksum does not match, and
 a target name with other characters than `[a-z0-9_]`; `KEEP=2` keeps exactly two sets.
