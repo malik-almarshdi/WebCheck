@@ -273,3 +273,19 @@ of the demo shop with the browser enabled in that staging environment (OPERATION
   on Python 3.12 and 3.13, the manifest write/verify, gunicorn with the production app.
 * `nginx -t`, `promtool check rules`, a live Prometheus, a Kubernetes cluster, AppArmor, userns-remap, IPv6 rules
   and systemd units under a real systemd: not available where written.
+
+## Notes from the independent security review (PR #11)
+
+* **Browser worker and host root (FR-06).** In production, browser runs refuse to start when the worker is the
+  host's real root (uid 0 mapped to host uid 0). Run the browser worker as a non-root user, or as root inside a
+  user namespace (Docker `userns-remap`, rootless Docker, Kubernetes user namespaces). Only to accept the risk
+  knowingly: `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1`.
+* **Worker loopback access (FR-18).** `deploy/systemd/webcheck-worker@.service` uses `IPAddressAllow=localhost`
+  so the worker reaches a local PostgreSQL. On a host with other local services, replace it with the database's
+  address (for example `IPAddressAllow=127.0.0.1/32` plus `IPAddressDeny=any`, and a firewall rule limiting the
+  worker user to TCP 5432), or put PostgreSQL on its own host.
+* **Web egress for e-mail and single sign-on (FR-19).** The compose and Kubernetes files give the web service no
+  internet access. With `WEBCHECK_MAIL_BACKEND=smtp` or `WEBCHECK_OIDC_ISSUER`, allow the web service to reach
+  exactly the mail server (TCP 587 or 465) and the identity provider (TCP 443), and nothing else.
+* **Browser manifest (FR-07).** The worker image builds only with a committed, reviewed
+  `deploy/browser/browser-manifest.json` (`deploy/browser/README.md`).

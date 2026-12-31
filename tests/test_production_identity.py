@@ -144,7 +144,7 @@ def _enable_mfa(app, c):
     page = c.get("/account/security").get_data(as_text=True)          # one visit: its key and its form token
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
     secret = re.search(r'<code class="d-block[^"]*">([A-Z2-7]+)</code>', page).group(1)
-    r = c.post("/account/mfa/enable", data={"csrf_token": csrf, "code": totp_at(secret, int(time.time() // 30))})
+    r = c.post("/account/mfa/enable", data={"csrf_token": csrf, "password": PASSWORD, "code": totp_at(secret, int(time.time() // 30))})
     codes = re.findall(r"\b[0-9a-f]{6}-[0-9a-f]{6}\b", r.get_data(as_text=True))
     assert r.status_code == 200 and len(codes) == 10
     return secret, codes
@@ -233,6 +233,7 @@ def test_forgot_password_answers_the_same_and_reset_links_are_single_use(db, tmp
         assert known.status_code == unknown.status_code == 200
         strip = lambda r: re.sub(r'name="csrf_token" value="[^"]+"', "", r.get_data(as_text=True))  # noqa: E731
         assert strip(known) == strip(unknown)
+        app.extensions["webcheck_identity"].last_mail_thread.join(10)      # FR-05: sent in the background
         messages = list(mail.glob("*.eml"))
         assert len(messages) == 1                                 # only the real account got a message
         body = email.message_from_bytes(messages[0].read_bytes(), policy=email.policy.default).get_content()
@@ -451,8 +452,12 @@ def test_sso_signs_in_an_existing_account_and_refuses_unknown_people(db, tmp_pat
                                        "email": "ana@example.com", "email_verified": True})
     try:
         c, r = _sso(app, idp)
-        assert r.status_code == 302 and "notice_text" in r.headers["Location"]          # no account yet
+        assert r.status_code == 302 and "notice=sso_no_account" in r.headers["Location"]   # no account yet
         _client(app, "ana@example.com")
+        c, r = _sso(app, idp)
+        assert "notice=sso_unverified" in r.headers["Location"]       # FR-02: address never confirmed
+        with db.session() as s:
+            s.execute(update(User).where(User.email == "ana@example.com").values(email_verified_at=text("now()")))
         c, r = _sso(app, idp)
         assert r.status_code == 302 and "/login" not in r.headers["Location"]
         assert c.get("/api/projects").status_code == 200
@@ -462,7 +467,7 @@ def test_sso_signs_in_an_existing_account_and_refuses_unknown_people(db, tmp_pat
         assert start.status_code == 302
         idp.claims["email_verified"] = False
         _c, r = _sso(app, idp)
-        assert "notice_text" in r.headers["Location"]
+        assert "notice=sso_failed" in r.headers["Location"]
     finally:
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
         app.extensions["webcheck_db"].dispose()
@@ -479,7 +484,7 @@ def test_sso_auto_create_is_limited_to_the_allowed_domains(db, tmp_path):
         assert r.status_code == 302 and c.get("/api/projects").status_code == 200   # provider MFA counts
         idp.claims.update(email="x@elsewhere.example.test", sub="u-10")
         _c, r = _sso(app, idp)
-        assert "notice_text" in r.headers["Location"]
+        assert "notice=sso_failed" in r.headers["Location"]
     finally:
         app.extensions["webcheck_jobs"].shutdown(timeout=30)
         app.extensions["webcheck_db"].dispose()
@@ -514,3 +519,153 @@ def test_secrets_can_come_from_files(tmp_path):
                 {"WEBCHECK_SECRET_KEY_FILE": str(tmp_path / "missing")}):
         with pytest.raises(ConfigError):
             apply_secret_files(bad)
+
+
+# ------------------------------------------------------------------- independent review of PR #11
+def test_fr01_sso_without_provider_mfa_still_needs_the_local_second_factor(db, tmp_path):
+    now = int(time.time())
+    app, idp = _sso_app(db, tmp_path, {"iss": ISS, "aud": CLIENT, "sub": "u-1", "exp": now + 300, "iat": now,
+                                       "email": "ana@example.com", "email_verified": True})
+    try:
+        c = _client(app, "ana@example.com")
+        secret, _ = _enable_mfa(app, c)
+        with db.session() as s:                            # a confirmed address, so single sign-on may link
+            s.execute(update(User).where(User.email == "ana@example.com").values(email_verified_at=text("now()")))
+        b, r = _sso(app, idp)
+        assert r.headers["Location"].endswith("/login/mfa")
+        assert b.get("/api/projects").status_code in (302, 401)
+        ok = b.post("/login/mfa", data={"csrf_token": token(b, "/login/mfa"),
+                                        "code": totp_at(secret, int(time.time() // 30) + 1)})
+        assert ok.status_code == 302 and b.get("/api/projects").status_code == 200
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()
+
+
+def test_fr01_a_session_without_the_second_factor_is_ended(app, db):
+    c = _client(app, "ana@example.com")
+    _enable_mfa(app, c)
+    with c.session_transaction() as sess:                  # a session from before the rule, or forged state
+        sess["mfa_ok"] = False
+    assert c.get("/api/projects").status_code == 401
+    assert c.get("/api/projects").status_code in (302, 401)            # and it stays ended
+
+
+def test_fr02_sso_does_not_take_over_an_account_someone_else_created(db, tmp_path):
+    """The reviewer's scenario: a manager creates the invited person's account through a shown link, then the real
+    person signs in with single sign-on: no link to the squatted account."""
+    now = int(time.time())
+    app, idp = _sso_app(db, tmp_path, {"iss": ISS, "aud": CLIENT, "sub": "bob-1", "exp": now + 300, "iat": now,
+                                       "email": "bob@example.com", "email_verified": True})
+    try:
+        ana, pid = _team(app)
+        link = ana.post(f"/api/projects/{pid}/members", json={"email": "bob@example.com", "role": "viewer"}
+                        ).get_json()["invitation"]["link"]
+        squat, path = app.test_client(), urlsplit(link).path
+        assert squat.post(path, data={"csrf_token": token(squat, path), "password": PASSWORD,
+                                      "password_confirm": PASSWORD}).status_code == 302
+        _c, r = _sso(app, idp)
+        assert "notice=sso_unverified" in r.headers["Location"]
+        from webcheck.models import OidcIdentity
+        with db.session() as s:
+            assert s.scalar(select(OidcIdentity.user_id)) is None
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()
+
+
+def test_fr02_a_signed_in_owner_can_link_single_sign_on(db, tmp_path):
+    now = int(time.time())
+    app, idp = _sso_app(db, tmp_path, {"iss": ISS, "aud": CLIENT, "sub": "ana-1", "exp": now + 300, "iat": now,
+                                       "email": "ana@example.com", "email_verified": True})
+    try:
+        c = _client(app, "ana@example.com")
+        start = c.get("/auth/oidc/start?link=1")
+        q = parse_qs(urlsplit(start.headers["Location"]).query)
+        idp.codes["code-1"] = q["nonce"][0]
+        r = c.get(f"/auth/oidc/callback?code=code-1&state={q['state'][0]}")
+        assert "notice=sso_linked" in r.headers["Location"]
+        _b, r = _sso(app, idp)                              # now single sign-on signs her in
+        assert r.status_code == 302 and "notice" not in r.headers["Location"]
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()
+
+
+def test_fr04_turning_on_mfa_needs_the_password(app, db):
+    c = _client(app, "ana@example.com")
+    page = c.get("/account/security").get_data(as_text=True)
+    secret = re.search(r'<code class="d-block[^"]*">([A-Z2-7]+)</code>', page).group(1)
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+    r = c.post("/account/mfa/enable", data={"csrf_token": csrf, "password": "not-the-password",
+                                            "code": totp_at(secret, int(time.time() // 30))})
+    assert r.status_code == 400
+    with db.session() as s:
+        assert s.scalar(select(User.mfa_enabled_at).where(User.email == "ana@example.com")) is None
+
+
+def test_fr08_viewers_get_signed_in_results_without_evidence(app, db):
+    ana, pid = _team(app)
+    for address, role in (("val@example.com", "viewer"), ("tom@example.com", "tester")):
+        _client(app, address)
+        invite(app, ana, pid, address, role)
+    sid, _eid = _scan_with_evidence(app, db, pid, signed_in=True)
+    secret_snippet = "own UserId=17; neighbour UserId=16 private data"
+    with db.session() as s:
+        s.execute(update(Scan).where(Scan.id == sid).values(result={
+            "findings": [{"issue_type": "IDOR", "severity": "high", "evidence": secret_snippet,
+                          "locations": [{"page": "https://x.example/p", "snippet": secret_snippet}]}],
+            "extended": {"api": {"requests": 3, "operations": [{"operation": "GET /secret"}]}}}))
+    val, tom = app.test_client(), app.test_client()
+    login(val, email="val@example.com")
+    login(tom, email="tom@example.com")
+    v = val.get(f"/api/scan/{sid}").get_data(as_text=True)
+    assert secret_snippet not in v and "/secret" not in v and "IDOR" in v
+    assert secret_snippet in tom.get(f"/api/scan/{sid}").get_data(as_text=True)
+
+
+def test_fr10_definer_functions_are_not_public_and_not_for_workers(db):
+    with db.session() as s:
+        rows = s.execute(text("SELECT proname, proacl::text FROM pg_proc WHERE proname IN "
+                              "('webcheck_invitation_lookup', 'webcheck_accept_invitation', 'webcheck_scan_metrics')")).all()
+    assert len(rows) == 3
+    for name, acl in rows:
+        entries = (acl or "").strip("{}").split(",")
+        assert acl and not any(e.startswith("=") for e in entries), (name, acl)     # no PUBLIC entry ("=X/…")
+        assert not any(e.startswith("webcheck_worker=") for e in entries), (name, acl)
+
+
+def test_fr12_an_invitation_dies_with_the_inviters_authority(app, db):
+    ana, pid = _team(app)
+    _client(app, "zed@example.com")
+    invite(app, ana, pid, "zed@example.com", "owner")         # a second owner
+    zed = app.test_client()
+    login(zed, email="zed@example.com")
+    link = zed.post(f"/api/projects/{pid}/members", json={"email": "bob@example.com", "role": "viewer"}
+                    ).get_json()["invitation"]["link"]
+    with db.session() as s:
+        zid = s.scalar(select(User.id).where(User.email == "zed@example.com"))
+    assert ana.patch(f"/api/projects/{pid}/members/{zid}", json={"role": "viewer"}).status_code == 200
+    bob = _client(app, "bob@example.com")
+    path = urlsplit(link).path
+    assert bob.post(path, data={"csrf_token": token(bob, path)}).status_code == 400
+
+
+def test_fr15_sign_out_everywhere_ends_the_known_device_allowance(app, db):
+    owner = app.test_client()
+    register(owner, email="ana@example.com")
+    owner.post("/logout", data={"csrf_token": token(owner, "/")})
+    login(owner)
+    device = owner.get_cookie("wc_device").value
+    auth = app.extensions["webcheck_auth"]
+    assert auth.device_key("ana@example.com", device)
+    with db.session() as s:
+        uid = s.scalar(select(User.id).where(User.email == "ana@example.com"))
+    auth.sign_out_everywhere(uid)
+    assert auth.device_key("ana@example.com", device) is None
+
+
+def test_fr16_the_sign_in_page_shows_only_known_notices(app):
+    page = app.test_client().get("/login?notice=evil&notice_text=Call+us+at+evil").get_data(as_text=True)
+    assert "evil" not in page
+    assert "Password changed" in app.test_client().get("/login?notice=reset_done").get_data(as_text=True)

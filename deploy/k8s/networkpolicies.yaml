@@ -86,6 +86,7 @@ spec:
               - 2001::/32              # Teredo
               - 2001:db8::/32
               - 2002::/16              # 6to4
+              - 64:ff9b::/96           # NAT64 (review FR-18)
               - fc00::/7               # ULA
               - fe80::/10              # link-local
               - ff00::/8

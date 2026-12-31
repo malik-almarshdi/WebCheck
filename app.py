@@ -521,7 +521,18 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             return None
         if store is not None:                   # the durable queue: the row is the scan, live or finished
             row = store.get_visible(scan_id, user_id(), owner_id())
-            return scan_public(row, include_result=include_result) if row is not None else None
+            if row is None:
+                return None
+            pub = scan_public(row, include_result=include_result)
+            if include_result and pub.get("result") and (row.options or {}).get("credential_id") and user_id():
+                # FR-08 (SEC-03): a viewer of a signed-in scan gets the result without what the credential saw
+                from webcheck.evidence import RESTRICTED, redact_signed_in
+                ev = app.extensions["webcheck_evidence"]
+                with ev.db.session() as s:
+                    restricted = ev.access(s, scan_id, user_id()) == RESTRICTED
+                if restricted:
+                    pub["result"] = redact_signed_in(pub["result"])
+            return pub
         job = jobs.peek(scan_id)
         return job.public(include_result=include_result) if job and can_see(job) else None
 

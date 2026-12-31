@@ -144,6 +144,8 @@ def _proxy_hops(environ) -> int:
 
 
 FILE_SUFFIX = "_FILE"
+# settings whose own name ends in _FILE: they hold a path, not a secret to read (review FR-19)
+PATH_SETTINGS = frozenset({"WEBCHECK_EXTRA_CA_FILE"})
 MAX_SECRET_FILE_BYTES = 64 * 1024
 
 
@@ -154,7 +156,8 @@ def apply_secret_files(environ) -> list[str]:
     trailing newline is removed. Applied to ``environ`` in place, so modules that read the environment
     directly see the value too. Returns the names that were filled in (never their values)."""
     filled = []
-    for key in sorted(k for k in list(environ) if k.startswith("WEBCHECK_") and k.endswith(FILE_SUFFIX)):
+    for key in sorted(k for k in list(environ) if k.startswith("WEBCHECK_") and k.endswith(FILE_SUFFIX)
+                      and k not in PATH_SETTINGS):
         base = key[: -len(FILE_SUFFIX)]
         path = (environ.get(key) or "").strip()
         if not path:
@@ -428,7 +431,8 @@ def _identity_settings(environ, production: bool, warnings: list) -> dict:
     password_login = _flag(environ, "WEBCHECK_PASSWORD_LOGIN", default=True)
     if not password_login and not issuer:
         raise ConfigError("WEBCHECK_PASSWORD_LOGIN=0 needs single sign-on (WEBCHECK_OIDC_ISSUER).")
-    out.update(oidc_issuer=issuer.rstrip("/") if issuer else None, oidc_client_id=client_id,
+    # the issuer exactly as configured: it must equal the provider's "iss" (some end with "/", review FR-19)
+    out.update(oidc_issuer=issuer or None, oidc_client_id=client_id,
                oidc_client_secret=get("WEBCHECK_OIDC_CLIENT_SECRET"), oidc_allowed_domains=domains,
                oidc_auto_create=auto_create, password_login=password_login,
                oidc_label=(re.sub(r"[\x00-\x1f\x7f]", "", get("WEBCHECK_OIDC_LABEL") or "") or "Single sign-on")[:40])

@@ -199,6 +199,8 @@ class IdentityService:
                                  f"Accept the invitation (valid for {INVITATION_DAYS} days):\n{link}\n\n"
                                  "If you did not expect this message, you can ignore it.\n")
                 sent = True
+                with self.db.session() as s:
+                    s.execute(update(ProjectInvitation).where(ProjectInvitation.id == inv_id).values(emailed=True))
             except Exception:                             # noqa: BLE001 - the link is then shown to the inviter
                 log.warning("invitation e-mail not sent", extra={"event": "invite_mail_failed"})
         out = {"id": str(inv_id), "email": email, "role": role, "sent": sent,
@@ -281,15 +283,25 @@ class IdentityService:
                         details={"reason": "unknown_account" if user is None else "no_mail"}, client=client)
             return
         token = self._new_reset(user.id, None)
-        try:
-            self.mailer.send(user.email, "Reset your WebCheck password",
-                             f"A password reset was requested for your WebCheck account.\n\n"
-                             f"Choose a new password (valid for {RESET_MINUTES} minutes, once):\n"
-                             f"{self._link('/reset/' + token)}\n\n"
-                             "If you did not ask for this, ignore this message; your password stays the same.\n")
-        except Exception:                                 # noqa: BLE001 - same answer either way
-            log.warning("reset e-mail not sent", extra={"event": "reset_mail_failed"})
+        body = (f"A password reset was requested for your WebCheck account.\n\n"
+                f"Choose a new password (valid for {RESET_MINUTES} minutes, once):\n{self._link('/reset/' + token)}\n\n"
+                "If you did not ask for this, ignore this message; your password stays the same.\n")
+        self._send_later(user.email, "Reset your WebCheck password", body)
         self._audit(actor_id=user.id, actor_email=user.email, action="auth.reset_request", client=client)
+
+    def _send_later(self, to: str, subject: str, body: str) -> None:
+        """FR-05: the mail server's latency must not show in the answer (which would tell whether the address
+        has an account): the message is sent from a background thread."""
+        import threading
+
+        def send():
+            try:
+                self.mailer.send(to, subject, body)
+            except Exception:                             # noqa: BLE001 - nothing to tell the requester
+                log.warning("reset e-mail not sent", extra={"event": "reset_mail_failed"})
+        t = threading.Thread(target=send, name="webcheck-mail", daemon=True)
+        t.start()
+        self.last_mail_thread = t
 
     def issue_reset(self, admin, user_id) -> str:
         """An administrator's one-time reset link for an account (no e-mail needed). Shown once."""
@@ -320,13 +332,25 @@ class IdentityService:
                 PasswordReset.token_hash == token_hash(token), PasswordReset.used_at.is_(None),
                 PasswordReset.expires_at > func.now())) is not None
 
+    def mark_verified(self, user_id) -> None:
+        """FR-02: the address of this account is proven (an e-mailed token was used, or the identity provider
+        verified it)."""
+        with self.db.session() as s:
+            s.execute(update(User).where(User.id == user_id, User.email_verified_at.is_(None))
+                      .values(email_verified_at=func.now()))
+
+    def invitation_emailed(self, token: str) -> bool:
+        with self.db.session() as s:
+            return bool(s.scalar(text("SELECT emailed FROM project_invitations WHERE token_hash = :h"),
+                                 {"h": token_hash(token)}))
+
     def reset_password(self, token: str, password: str, client: str) -> User:
         from webcheck.auth import AuthError, hash_password, validate_password
         with self.db.session() as s:
             row = s.execute(update(PasswordReset).where(
                 PasswordReset.token_hash == token_hash(token), PasswordReset.used_at.is_(None),
                 PasswordReset.expires_at > func.now()).values(used_at=func.now())
-                .returning(PasswordReset.user_id)).first()     # single use, atomically
+                .returning(PasswordReset.user_id, PasswordReset.issued_by)).first()     # single use, atomically
             if row is None:
                 raise AuthError("This reset link is invalid, used or expired. Ask for a new one.", 404)
             user = s.get(User, row.user_id)
@@ -335,9 +359,11 @@ class IdentityService:
             except AuthError:
                 s.rollback()                                    # the link stays usable for a valid password
                 raise
-            s.execute(update(User).where(User.id == user.id).values(
-                password_hash=hash_password(password), password_changed_at=func.now(), failed_logins=0,
-                locked_until=None, session_version=User.session_version + 1))
+            values = dict(password_hash=hash_password(password), password_changed_at=func.now(), failed_logins=0,
+                          locked_until=None, session_version=User.session_version + 1)
+            if row.issued_by is None:                          # self-service: the link was e-mailed to the address
+                values["email_verified_at"] = func.coalesce(User.email_verified_at, func.now())
+            s.execute(update(User).where(User.id == user.id).values(**values))
             email, uid = user.email, user.id
         if self.auth is not None:
             self.auth.sign_out_everywhere(uid, reason="password_reset")

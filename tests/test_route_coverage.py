@@ -232,7 +232,7 @@ def _mfa_enable(app, email):
     page = c.get("/account/security").get_data(as_text=True)    # one visit: its setup key and its form token
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
     secret = re.search(r'<code class="d-block[^"]*">([A-Z2-7]+)</code>', page).group(1)
-    r = c.post("/account/mfa/enable", data={"csrf_token": csrf,
+    r = c.post("/account/mfa/enable", data={"csrf_token": csrf, "password": PASSWORD,
                                             "code": totp_at(secret, int(time.time() // 30))})
     return r, secret, c
 

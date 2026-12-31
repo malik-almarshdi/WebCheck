@@ -41,7 +41,9 @@ MFA_AMR = {"mfa", "otp", "hwk", "swk", "fido"}
 
 
 class OidcError(Exception):
-    pass
+    def __init__(self, message: str = "", code: str | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 def _b64(data: str) -> bytes:
@@ -140,7 +142,7 @@ class OidcClient:
         with self._lock:
             if self._discovery and self._discovery[0] > time.time():
                 return self._discovery[1]
-        doc = self._get(f"{self.settings.oidc_issuer}/.well-known/openid-configuration")
+        doc = self._get(f"{self.settings.oidc_issuer.rstrip('/')}/.well-known/openid-configuration")
         if doc.get("issuer") != self.settings.oidc_issuer:
             raise OidcError("the provider's discovery document names another issuer")
         for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
@@ -195,15 +197,37 @@ class OidcClient:
                 "mfa": bool(MFA_AMR & {str(a).lower() for a in amr})}
 
 
-def link_account(db, auth, settings, identity: dict, client: str, audit=None):
+def link_account(db, auth, settings, identity: dict, client: str, audit=None, link_to=None):
     """The account for a verified identity: linked before, linked now by address, or created (auto-create).
-    Returns (user, how) or raises OidcError."""
+    Returns (user, how) or raises OidcError.
+
+    FR-02: an identity is linked by address only to an account whose address was proven (``email_verified_at``)
+    and that has no other identity at this issuer; otherwise the person signs in with the account's password and
+    links single sign-on from Account security (``link_to``: the signed-in account, which must have the same
+    address)."""
     from sqlalchemy import func, select, update
 
     from webcheck.auth import AuthError, normalise_email
     from webcheck.models import OidcIdentity, User
     with db.session() as s:
         link = s.get(OidcIdentity, (identity["issuer"], identity["subject"]))
+        if link_to is not None:
+            if link is not None and link.user_id != link_to.id:
+                raise OidcError("This single sign-on identity is linked to another account.", "sso_failed")
+            if normalise_email(identity["email"]).lower() != link_to.email.lower():
+                raise OidcError("The identity provider's address is not this account's address.", "sso_failed")
+            if link is None:
+                if s.scalar(select(OidcIdentity.subject).where(OidcIdentity.user_id == link_to.id,
+                                                               OidcIdentity.issuer == identity["issuer"])):
+                    raise OidcError("This account is already linked to another identity.", "sso_failed")
+                s.add(OidcIdentity(user_id=link_to.id, issuer=identity["issuer"], subject=identity["subject"],
+                                   last_login_at=func.now()))
+            s.execute(update(User).where(User.id == link_to.id, User.email_verified_at.is_(None))
+                      .values(email_verified_at=func.now()))
+            if audit is not None:
+                audit.record_now(actor_id=link_to.id, actor_email=link_to.email, action="auth.sso_link",
+                                 client=client, details={"issuer": identity["issuer"]})
+            return link_to, "linked_now"
         if link is not None:
             user = s.get(User, link.user_id)
             s.execute(update(OidcIdentity).where(OidcIdentity.issuer == link.issuer,
@@ -213,17 +237,25 @@ def link_account(db, auth, settings, identity: dict, client: str, audit=None):
         else:
             user = s.scalar(select(User).where(func.lower(User.email) == normalise_email(identity["email"]).lower()))
             how = "matched"
+            if user is not None:
+                if user.email_verified_at is None:
+                    raise OidcError("The account's address was never confirmed.", "sso_unverified")
+                if s.scalar(select(OidcIdentity.subject).where(OidcIdentity.user_id == user.id,
+                                                               OidcIdentity.issuer == identity["issuer"])):
+                    raise OidcError("The account is linked to another identity at this provider.", "sso_failed")
     if user is None:
         if not settings.oidc_auto_create:
             raise OidcError("There is no WebCheck account for this address. Ask an administrator or a project "
-                            "manager to invite you.")
+                            "manager to invite you.", "sso_no_account")
         try:
             user = auth.register(identity["email"], secrets.token_urlsafe(48) + "Aa1!", client)
         except AuthError as exc:
             raise OidcError(str(exc)) from None
         how = "created"
+        with db.session() as s:                          # the provider verified the address
+            s.execute(update(User).where(User.id == user.id).values(email_verified_at=func.now()))
     if not user.is_active:
-        raise OidcError("This account is deactivated.")
+        raise OidcError("This account is deactivated.", "sso_failed")
     if how != "linked":
         with db.session() as s:
             s.add(OidcIdentity(user_id=user.id, issuer=identity["issuer"], subject=identity["subject"],

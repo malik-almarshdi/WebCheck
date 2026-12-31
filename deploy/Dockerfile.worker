@@ -37,6 +37,10 @@ COPY templates/ templates/
 COPY static/ static/
 COPY deploy/healthcheck/ deploy/healthcheck/
 COPY deploy/browser/ /tmp/browser/
+# FR-07: a production image must match a reviewed, committed manifest. Only an explicit one-time recording build
+# (--build-arg RECORD_BROWSER_MANIFEST=1) may write one, to be reviewed and committed as
+# deploy/browser/browser-manifest.json; such an image is labelled unpinned and must not be deployed.
+ARG RECORD_BROWSER_MANIFEST=0
 # Chromium (full browser + headless shell) of exactly the revision Playwright 1.63.0 expects; no system packages
 # here (that is the final stage's install-deps). Then the manifest: verified against the committed one if present.
 RUN /opt/venv/bin/python -m playwright install chromium \
@@ -46,9 +50,13 @@ RUN /opt/venv/bin/python -m playwright install chromium \
  && if [ -f /tmp/browser/browser-manifest.json ]; then \
         cp /tmp/browser/browser-manifest.json /etc/webcheck/browser-manifest.json \
         && /opt/venv/bin/python -m webcheck browser-manifest verify /etc/webcheck/browser-manifest.json; \
-    else \
+    elif [ "$RECORD_BROWSER_MANIFEST" = "1" ]; then \
         /opt/venv/bin/python -m webcheck browser-manifest write /etc/webcheck/browser-manifest.json \
-        && echo "NOTE: no committed deploy/browser/browser-manifest.json: recorded this build's (review and commit it)"; \
+        && touch /etc/webcheck/UNPINNED-BROWSER \
+        && echo "RECORDING BUILD: review /etc/webcheck/browser-manifest.json, commit it, rebuild; do not deploy this image"; \
+    else \
+        echo "deploy/browser/browser-manifest.json is missing: commit the reviewed manifest (see deploy/browser/README.md)" >&2 \
+        && exit 1; \
     fi \
  && /opt/venv/bin/python -m compileall -q /app /opt/venv \
  && chmod -R a+rX,go-w /app /opt/venv /opt/pw-browsers \

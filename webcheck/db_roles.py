@@ -42,6 +42,9 @@ def grant_statements(role: str) -> list[str]:
         f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON evidence FROM {q}",       # Phase 2: read-only for the web app
         f"GRANT EXECUTE ON FUNCTION webcheck_member_projects(), webcheck_project_is_empty(uuid), "
         f"webcheck_scan_counts(text, uuid), webcheck_project_claimable(uuid) TO {q}",
+        # 0024 (FR-10): invitations and monitoring counts, for the web app only
+        f"GRANT EXECUTE ON FUNCTION webcheck_invitation_lookup(text), webcheck_accept_invitation(text), "
+        f"webcheck_scan_metrics() TO {q}",
         # P1-R01: no temporary tables for the app and worker roles (a temporary table can shadow the
         # tables a function reads; the functions also pin their search_path, migration 0017). TEMP is a
         # PUBLIC default, so it is revoked from PUBLIC and kept for the owner running this.
@@ -81,6 +84,10 @@ WORKER_COLUMN_GRANTS = {"users": ("id", "is_active")}       # alert recipients o
 WORKER_COLUMN_UPDATES = {"websites": ("next_scan_at", "last_scheduled_at"), "credentials": ("last_used_at",)}
 
 
+APP_ONLY_FUNCTIONS = ("webcheck_invitation_lookup(text)", "webcheck_accept_invitation(text)",
+                      "webcheck_scan_metrics()")
+
+
 def worker_grant_statements(role: str) -> list[str]:
     q = grant_statements(role)[0].split(" TO ")[1]          # validated, quoted role name
     out = [f"GRANT USAGE ON SCHEMA public TO {q}",
@@ -90,7 +97,11 @@ def worker_grant_statements(role: str) -> list[str]:
     out += [f"GRANT UPDATE ({', '.join(cols)}) ON {table} TO {q}" for table, cols in WORKER_COLUMN_UPDATES.items()]
     out += [f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {q}"]
     out += [s for s in grant_statements(role) if s.startswith(("REVOKE ALL ON FUNCTION", "GRANT EXECUTE", "DO $$",
-                                                                "REVOKE CREATE ON SCHEMA public"))]
+                                                                "REVOKE CREATE ON SCHEMA public"))
+            and not any(f in s for f in APP_ONLY_FUNCTIONS)]
+    # FR-10: the invitation and monitoring functions are the web app's only (acceptance writes project_members,
+    # which workers are denied on purpose, review Q-04)
+    out += [f"REVOKE ALL ON FUNCTION {f} FROM {q}" for f in APP_ONLY_FUNCTIONS]
     return out
 
 

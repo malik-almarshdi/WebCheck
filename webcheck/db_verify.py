@@ -44,7 +44,7 @@ FUNCTION_SHA256 = {                               # sha256(prosrc)[:16]: the sto
     "webcheck_scan_counts": "6191686d51e03e47",
     "webcheck_uid": "f32fec1377de1d08",
     "webcheck_invitation_lookup": "02666b1d57f87e8c",      # 0024 (production readiness)
-    "webcheck_accept_invitation": "7a33878d7e6e635c",
+    "webcheck_accept_invitation": "7b1642831598adbd",
     "webcheck_scan_metrics": "13ea9af15487a42d",
 }
 POLICIES = {                                      # (table, name, command); all permissive

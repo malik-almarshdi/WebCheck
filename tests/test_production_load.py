@@ -10,7 +10,7 @@ from pypdf import PdfReader
 from sqlalchemy import func, select
 
 from scanner import ScanOptions, prepare_url, run_scan
-from test_auth import login, make_app, register, token
+from test_auth import PASSWORD, login, make_app, register, token
 
 
 @pytest.fixture()
@@ -82,7 +82,7 @@ def test_one_totp_code_signs_in_once_even_when_sent_twice_at_once(app, db):
     page = c.get("/account/security").get_data(as_text=True)
     secret = re.search(r'<code class="d-block[^"]*">([A-Z2-7]+)</code>', page).group(1)
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
-    assert c.post("/account/mfa/enable", data={"csrf_token": csrf,
+    assert c.post("/account/mfa/enable", data={"csrf_token": csrf, "password": PASSWORD,
                                                "code": totp_at(secret, int(time.time() // 30))}).status_code == 200
     clients = [app.test_client() for _ in range(4)]
     for x in clients:

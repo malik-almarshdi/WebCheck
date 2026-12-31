@@ -234,6 +234,38 @@ def sweep_orphans(uid: int, base_dir: str | None = None, max_age: float = 600.0)
     return {"processes": killed, "dirs": removed}
 
 
+def _uid_map_is_identity(path: str = "/proc/self/uid_map") -> bool:
+    """True when uid 0 here is uid 0 of the host (no user-namespace remapping)."""
+    try:
+        with open(path) as f:
+            for line in f:
+                inside, outside, _count = (int(x) for x in line.split())
+                if inside == 0:
+                    return outside == 0
+    except (OSError, ValueError):
+        return True                                        # unknown: assume the worst
+    return False
+
+
+def host_root_refusal(environ=None, euid: int | None = None, uid_map: str = "/proc/self/uid_map") -> str | None:
+    """Independent review FR-06: the browser renders hostile pages, so in production its worker must not be the
+    host's real root (a sandbox escape would then be host root). Allowed: a non-root worker, or root inside a
+    user namespace (Docker userns-remap, rootless Docker, Kubernetes user namespaces). An operator who accepts the
+    risk sets WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 (logged at every refusal check)."""
+    environ = os.environ if environ is None else environ
+    if (environ.get("WEBCHECK_ENV") or "").strip().lower() != "production":
+        return None
+    if (os.geteuid() if euid is None else euid) != 0 or not _uid_map_is_identity(uid_map):
+        return None
+    if environ.get("WEBCHECK_BROWSER_ALLOW_HOST_ROOT") == "1":
+        log.warning("browser worker runs as the host's root (WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1)",
+                    extra={"event": "browser_host_root"})
+        return None
+    return ("the browser worker runs as the host's root without a user namespace: run it as a non-root user or "
+            "with user-namespace remapping (docs/DEPLOYMENT.md), or set WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 to "
+            "accept the risk")
+
+
 class BrowserRunner:
     def __init__(self, browser_user: str = "wcbrowser", browsers_path: str | None = None,
                  timeout_seconds: float = 180.0, base_dir: str | None = None, limits: Limits | None = None):
@@ -266,6 +298,9 @@ class BrowserRunner:
 
     def available(self) -> str | None:
         """Why isolated browser runs cannot start here, or None."""
+        refused = host_root_refusal()
+        if refused:
+            return refused
         for tool in ("unshare",) + (("setpriv",) if os.geteuid() == 0 else ()):
             if shutil.which(tool) is None:
                 return f"{tool} (util-linux) is not installed"
@@ -286,13 +321,17 @@ class BrowserRunner:
             for target in (base, CODE_PACKAGE, self.browsers_path):
                 if not _traversable(target):
                     return f"the browser user cannot reach {target!r} (a parent directory has no search permission for others)"
+        from webcheck.browser.pin import check_environment
+        # SEC-06: with WEBCHECK_BROWSER_MANIFEST set, only the recorded build runs (hashed once per process);
+        # checked before anything else about Playwright, so a mismatch is reported whatever else is missing
+        refused = check_environment(self.browsers_path)
+        if refused:
+            return refused
         try:
             import playwright  # noqa: F401
         except ImportError:
             return "Playwright is not installed"
-        from webcheck.browser.pin import check_environment
-        # SEC-06: with WEBCHECK_BROWSER_MANIFEST set, only the recorded build runs (hashed once per process)
-        return check_environment(self.browsers_path)
+        return None
 
     def read_only_paths(self) -> list[str]:
         """What the sandbox's minimal root shows (read-only) besides /usr, the merged-usr links, a few /etc files

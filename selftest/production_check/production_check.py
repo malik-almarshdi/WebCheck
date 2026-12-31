@@ -75,7 +75,7 @@ def enrol_mfa(s):
     page = s.get(BASE + "/account/security").text
     secret = re.search(r'<code class="d-block[^"]*">([A-Z2-7]+)</code>', page).group(1)
     token = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
-    r = s.post(BASE + "/account/mfa/enable", data={"csrf_token": token,
+    r = s.post(BASE + "/account/mfa/enable", data={"csrf_token": token, "password": PASSWORD,
                                                   "code": totp_at(secret, int(time.time() // 30))})
     return secret, r
 

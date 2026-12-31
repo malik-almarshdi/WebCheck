@@ -16,13 +16,13 @@ PASS  without e-mail the one-time link uses WEBCHECK_PUBLIC_URL
 PASS  an invited person creates their account with registration closed
 PASS  a loopback website is refused  [Private, loopback, link-local and reserved IP addresses cannot be scanned.]
 PASS  an unapproved private target is not scanned (SSRF policy in production)  [refused: {"ok":false,"error":"This host resolves to a private or internal network address and cannot be scann]
-PASS  an internal target is requested by a project member  [{"ok":true,"target":{"id":"02373f6d-5f5a-46be-8510-803c3a851521","project_id":"eec2002d-9681-4bc8-b518-081aff62df2c","ho]
+PASS  an internal target is requested by a project member  [{"ok":true,"target":{"id":"a78d3030-b2ca-4317-9be0-fc810802a085","project_id":"a683acf2-327d-460a-af7b-f637fbd3e82a","ho]
 PASS  the requester cannot approve their own target (two-person rule)  [403]
 PASS  a second administrator approves the target  [200]
 PASS  an approved internal target is still refused by the HTTP scanner (approvals widen only the browser's egress; real-target browser runs are off in production)  [{"ok":false,"error":"This host resolves to a private or internal network address and cannot be scann]
-PASS  a public website is added  [{"ok":true,"website":{"id":"a5f4298c-0da1-40ce-a2ae-45f87d3afff5","name":"shop.webcheck-lab.example.]
+PASS  a public website is added  [{"ok":true,"website":{"id":"fde57b7f-9d51-4e11-8acf-791fb425f872","name":"shop.webcheck-lab.example.]
 PASS  the public website is scanned by the worker (production SSRF policy unchanged)  [status=completed findings=16]
-PASS  HTML and PDF reports  [pdf 60103 bytes]
+PASS  HTML and PDF reports  [pdf 60101 bytes]
 PASS  audit trail: report downloads, invitation, target decision, sign-ins (SEC-10)  [account.register, admin.grant, auth.login, auth.mfa_enable, auth.mfa_verify, authz.denied, member.invite, member.invite_accept, project.create, report.download,]
 PASS  a viewer cannot start a scan
 PASS  a viewer can read results

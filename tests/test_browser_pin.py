@@ -228,3 +228,19 @@ def test_real_installation_round_trip(tmp_path):
     assert w.returncode == 0, w.stderr
     v = subprocess.run([*run, "verify", str(out)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
     assert v.returncode == 0 and v.stdout.startswith("OK: Playwright"), v.stderr
+
+
+def test_production_browser_worker_must_not_be_host_root(tmp_path):
+    """Independent review FR-06."""
+    from webcheck.browser.runner import host_root_refusal
+    identity = tmp_path / "id_map"
+    identity.write_text("         0          0 4294967295\n")
+    remapped = tmp_path / "remap"
+    remapped.write_text("         0     100000      65536\n")
+    prod = {"WEBCHECK_ENV": "production"}
+    assert host_root_refusal(prod, euid=0, uid_map=str(identity))
+    assert host_root_refusal(prod, euid=0, uid_map=str(remapped)) is None
+    assert host_root_refusal(prod, euid=1000, uid_map=str(identity)) is None
+    assert host_root_refusal({"WEBCHECK_ENV": "development"}, euid=0, uid_map=str(identity)) is None
+    assert host_root_refusal({**prod, "WEBCHECK_BROWSER_ALLOW_HOST_ROOT": "1"}, euid=0, uid_map=str(identity)) is None
+    assert host_root_refusal(prod, euid=0, uid_map=str(tmp_path / "missing"))     # unknown: refused

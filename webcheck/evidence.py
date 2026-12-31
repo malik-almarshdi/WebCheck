@@ -204,3 +204,28 @@ class EvidenceReader:
             s.expunge(row)
             row.project_id, row.signed_in = acc["project_id"], acc["signed_in"]
             return row
+
+
+RESTRICTED_TEXT = "[restricted: captured while signed in — testers and above can see it]"
+
+
+def redact_signed_in(result: dict) -> dict:
+    """Independent review FR-08 (SEC-03): what a viewer gets of a signed-in scan's result. Findings keep their
+    type, severity, page, description and fix; evidence excerpts and code snippets are removed (they can show what
+    the credential sees), and the browser and API details are reduced to their counts."""
+    import copy
+    out = copy.deepcopy(result)
+    for f in out.get("findings") or []:
+        if f.get("evidence"):
+            f["evidence"] = RESTRICTED_TEXT
+        f["locations"] = [{"page": loc.get("page")} for loc in (f.get("locations") or []) if isinstance(loc, dict)]
+    ext = out.get("extended") or {}
+    if isinstance(ext.get("browser"), dict):
+        b = ext["browser"]
+        ext["browser"] = {k: b.get(k) for k in ("ran", "pages", "reason", "egress") if k in b}
+    if isinstance(ext.get("api"), dict):
+        a = ext["api"]
+        ext["api"] = {k: a.get(k) for k in ("spec_url", "requests", "skipped_unsafe", "unsafe_allowed",
+                                            "operations_documented", "operations_executed") if k in a}
+    out["restricted_view"] = True
+    return out

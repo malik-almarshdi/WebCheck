@@ -44,6 +44,7 @@ def upgrade() -> None:
         sa.Column('accepted_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('accepted_by', sa.UUID(), nullable=True),
         sa.Column('revoked_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('emailed', sa.Boolean(), server_default=sa.text('false'), nullable=False),
         sa.CheckConstraint(f"role IN ({roles})", name='ck_project_invitations_role'),
         sa.CheckConstraint("token_hash ~ '^[0-9a-f]{64}$'", name='ck_project_invitations_token'),
         sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
@@ -79,6 +80,9 @@ def upgrade() -> None:
     op.add_column('users', sa.Column('mfa_enabled_at', sa.DateTime(timezone=True), nullable=True))
     op.add_column('users', sa.Column('mfa_last_step', sa.BigInteger(), nullable=True))
     op.add_column('users', sa.Column('password_changed_at', sa.DateTime(timezone=True), nullable=True))
+    # FR-02: set only when the address was proven (a token e-mailed to it was used, or the identity provider
+    # verified it); single sign-on links by address only to such accounts
+    op.add_column('users', sa.Column('email_verified_at', sa.DateTime(timezone=True), nullable=True))
     op.create_table('mfa_recovery_codes',
         sa.Column('id', sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column('user_id', sa.UUID(), nullable=False),
@@ -124,6 +128,11 @@ def upgrade() -> None:
                OR my_email IS NULL OR lower(inv.email) <> lower(my_email) THEN
                 RETURN NULL;
             END IF;
+            -- FR-12: the inviter must still be allowed to add members (an owner of the project) when it is used
+            IF NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = inv.project_id
+                           AND m.user_id = inv.invited_by AND m.role = 'owner') THEN
+                RETURN NULL;
+            END IF;
             INSERT INTO project_members (project_id, user_id, role) VALUES (inv.project_id, me, inv.role)
                 ON CONFLICT (project_id, user_id) DO NOTHING;
             UPDATE project_invitations SET accepted_at = now(), accepted_by = me WHERE id = inv.id;
@@ -137,6 +146,10 @@ def upgrade() -> None:
             SELECT 'finished_last_hour', status::text, count(*) FROM scans
             WHERE finished_at > now() - interval '1 hour' GROUP BY status
         $$;
+        -- FR-10: only the web app's role may call them (granted by grant-app-role); not PUBLIC, not workers
+        REVOKE ALL ON FUNCTION webcheck_invitation_lookup(text) FROM PUBLIC;
+        REVOKE ALL ON FUNCTION webcheck_accept_invitation(text) FROM PUBLIC;
+        REVOKE ALL ON FUNCTION webcheck_scan_metrics() FROM PUBLIC;
     """)
 
 
@@ -156,6 +169,7 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION IF EXISTS webcheck_invitation_lookup(text)")
     op.drop_table('oidc_identities')
     op.drop_table('mfa_recovery_codes')
+    op.drop_column('users', 'email_verified_at')
     op.drop_column('users', 'password_changed_at')
     op.drop_column('users', 'mfa_last_step')
     op.drop_column('users', 'mfa_enabled_at')
