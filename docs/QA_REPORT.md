@@ -1,7 +1,8 @@
 # WebCheck – Self-Testing & Quality Assurance Report
 
-Branch `feature/qa-hardening`, built on `feature/self-testing` (`74d63e9`, PR #9). Final code `9ad69aa`; final
-round **js5** (at `dcbfc92`; later commits change the score cap and one test only). Dated 2026-12-31. All testing ran on one isolated machine, on loopback addresses, with synthetic
+Branch `feature/qa-hardening`, built on `feature/self-testing` (`74d63e9`, PR #9). Final round **js6**, run in
+the final verification pass (§16) with the "never Passed when nothing was tested" rule in place; the exact
+commits and test counts are in §16. Dated 2026-12-31. All testing ran on one isolated machine, on loopback addresses, with synthetic
 data only. Nothing was deployed, no Saha system was contacted, and nothing was merged.
 
 Sources are marked throughout: **[WebCheck]** a finding from a WebCheck scan; **[manual]** reading code, results
@@ -73,7 +74,7 @@ and its use needs Saha's approval (decision D-9).
 |---|---|---|
 | 7 (previous phase, HTTP lab) | Environmental only: HTTPS (Medium) and password over HTTP (High) | 33/33 |
 | js1 (first HTTPS round) | "TLS certificate expires soon" ×4: the lab certificate was valid for 2 days, now 90 [WebCheck] | 33/33 |
-| js2–js5 | **None** (6 scans) [WebCheck] | 33/33 |
+| js2–js6 | **None** (6 scans per round) [WebCheck] | 33/33 |
 
 The clean result shows that WebCheck's pages, headers, cookies, forms, CSRF protection, role boundaries and API
 contract raise nothing in WebCheck's own checks: about 4 HTTP pages and 17–18 browser pages per role. It does
@@ -99,7 +100,8 @@ Harbor Rooms: 28 planted defects and 12 hard negatives, written by an agent that
 |---|---|---|---|
 | 4 (earlier phase) | 13 / 28 | 0 / 12 | **Independent** |
 | 7 (end of the previous phase) | 22 / 28 | 0 / 12 | After tuning |
-| js5 (final) | **27 / 28** automatic; D27 also by hand | 0 / 12 | After tuning |
+| js5 | **27 / 28** automatic; D27 also by hand | 0 / 12 | After tuning |
+| js6 (final verification) | **27 / 28** automatic | 0 / 12 | After tuning |
 
 - By class in js5: every class complete except CORS (0/1).
 - D27 was reported on `/api/bookings`, which its description names; the scorer matches only `/api/me`.
@@ -118,6 +120,7 @@ Harbor Rooms: 28 planted defects and 12 hard negatives, written by an agent that
 |---|---|---|---|---|
 | js0 (**independent**, scanner unchanged) | **0 / 11** | all | 3 | 0.40 |
 | js5 (after tuning) | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
+| js6 (final verification) | **6 / 11**, each re-checked by hand against the live lab (§16) | same five | 0 | 1.00 |
 
 - Detected in js5:
   - `/ftp` listing with backups (High);
@@ -277,3 +280,53 @@ The phase turned the self-test into concrete product fixes:
 Measured independently, WebCheck started from 0 of 11 on Juice Shop. After tuning it finds 6 of 11 with no
 false positives judged. These figures describe a limited, developer-selected benchmark scope, not complete
 vulnerability coverage.
+
+## 16. Final verification pass
+
+Requested before merge approval: every Passed result must stand for a test that actually ran.
+
+**Zero-execution checks.** Each check now records how many items it tested (`tested`: pages, requests,
+parameters, cookies, components, operations). A check with `tested = 0` and no finding is reported as skipped,
+with a summary starting "Not tested", and is left out of the pass/fail counts and the score inputs. A check with
+findings keeps its status whatever the count. Two probes that could pass after their only request failed (CORS
+and the missing-page check) now report "Not tested" instead [tests: `tests/test_not_tested.py`].
+
+**All checks reviewed (js6, 13 scans, 47 distinct check ids, plus 33 script checks).** 412 check results: 280
+passed, 59 failed, 21 warnings, 52 skipped or not tested. In js5, 48 of the 328 passed results had tested
+nothing: they are now "Not tested". Every remaining Passed result either has a count above zero, or comes from
+a check type that always sends at least one request and fails or skips when it cannot (availability, response
+time, HTTPS, the four header checks, TLS, information disclosure, the API specification load, sign-in,
+CORS and the missing-page probe) [manual, reading `scanner/` and the js6 results]. Not tested in js6:
+
+| Check | Sites | Why nothing was tested |
+|---|---|---|
+| Page title, meta description, alt text, server-rendered content, broken links and images | the API sites | an API has no HTML pages (Juice Shop: no `<img>` or crawlable links in its HTML shell) |
+| Cookie attributes | Juice Shop, shop and twin | no cookie is set before sign-in (signed-in cookies are checked by "Session cookie security") |
+| SQL injection (error, boolean), open redirect | Juice Shop, WebCheck owner scan | no query parameter on the HTTP-crawled pages (Juice Shop's are reached by the browser probes instead) |
+| Signed-in SQL injection, CSRF indicators | Juice Shop | no parameter or POST form seen by the browser |
+| Known-vulnerable components, licences | Juice Shop, shop twin | no component could be identified |
+
+**API report.** Every documented operation is now listed as tested (with its HTTP status) or not executed (with
+the reason: data-changing and not authorised, unsafe path, would leave the origin, over the operation limit,
+scan stopped), in the HTML report, the PDF and the API log. The `api_contract` summary reads, for example, "5 of 6
+documented operation(s) called; 1 data-changing operation(s) not run (not authorised)" (`POST /items` on the
+shop API).
+
+**Juice Shop findings re-checked by hand against the live lab** (read requests only, one new synthetic
+account; details in `docs/JUICE_SHOP.md`): JS01 `/ftp` (lists three `.bak` files), JS02 `/metrics`, JS04 DOM
+XSS (a harmless custom element is created from the search URL), JS06 SQL injection (`q=1'` gives
+`SQLITE_ERROR`, `q='))--` returns every product), JS07 basket IDOR (a new account reads users 1 and 2's
+baskets; anonymous 401), JS08 open redirect (substring allow-list). All six are true positives. **One severity
+mismatch:** JS01 is reported High, the ground truth says Medium (the listing contains backups); recorded,
+not changed. The five misses remain missed.
+
+**Demonstration environment.** WebCheck and all three demo shops now run over HTTPS with a per-run lab CA, on
+127.0.0.1 only (the shops were plain HTTP before this pass). Accounts are synthetic (`@northwind.example.test`,
+random passwords, file mode 600); the shop sign-in and API token are random per run; the database must be named
+`webcheck_demo*`. A demo review note that claimed "production is HTTPS-only" (there is no production) was
+replaced by an honest note. The reports contain no password, token or Saha address, and no Saha system is
+contacted. The brand text is only the optional setting (decision D-9).
+
+**Documentation corrections.** Decisions D-2, D-4 and D-6 described defaults from an early phase (no browser
+automation, nothing purged, no artifact storage); they now describe the current code. The other decisions, the
+SEC-01..12 table and the QP-1..5 probe risks were re-read against the code and are accurate.

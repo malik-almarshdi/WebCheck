@@ -703,11 +703,11 @@ All of these, independently reviewed, before any browser automation or internal 
 | Id | Decision | Why it matters | Default until decided |
 | --- | --- | --- | --- |
 | D-1 | Identity provider: OIDC SSO (which one?) or local accounts with MFA | F-10 account lifecycle, MFA | Local accounts, closed registration, CLI-created users |
-| D-2 | Where workers run (Docker on a VM, Kubernetes, other) | The isolated network and egress proxy (F-04), the worker service (F-09), the audit log role | Not built; browser automation not started |
+| D-2 | Where workers run (Docker on a VM, Kubernetes, other) | The isolated network and egress proxy (F-04), the worker service (F-09), the audit log role | Undecided. Workers run as separate processes; the isolated browser runs in a Linux namespace sandbox behind the egress proxy (`webcheck/browser/sandbox.py`); no container or cluster deployment has been built or tested |
 | D-3 | Key management for the credential vault (environment secret or cloud KMS, paid) | F-02 | **Decided (Phase 4):** asymmetric envelope with key files outside the database; KMS later if available |
-| D-4 | Retention for results, artifacts and audit events | F-17, audit purges | Nothing purged except sessions (30 days after end) and rate-limit counters |
+| D-4 | Retention for results, artifacts and audit events | F-17, audit purges | Finished scans, with their evidence, are deleted after the project's `retention_days` (365 by default) by the worker; sessions 30 days after they end; rate-limit counters. The audit trail and membership history are not purged |
 | D-5 | Which internal environments may be tested, and who approves them | F-05 approvals | No targets approved; two-person rule enforced |
-| D-6 | Artifact storage (disk or an existing object store) | F-17 | Not built |
+| D-6 | Artifact storage (disk or an existing object store) | F-17 | Evidence (screenshots, HTML, API logs) is stored in PostgreSQL (`evidence` table, under row-level security); no object store. PDF reports are generated on request and not stored (SEC-09) |
 | D-7 | Argon2id (argon2-cffi, MIT) or keep scrypt | F-07 | scrypt at an OWASP-equivalent setting |
 | D-8 | E-mail (SMTP) for invitations, verification and alerts | F-20 sign-up enumeration, F-10 | In-app only; registration closed in production |
 | D-9 | Whether, and how, the Saha name may appear with WebCheck ("WebCheck by Saha") | A company name on the product implies endorsement | `WEBCHECK_BRAND_SUFFIX` / `WEBCHECK_BRAND_TAGLINE` are off by default; the demonstration sets them on request. Needs Saha's approval before any use outside a private demonstration |

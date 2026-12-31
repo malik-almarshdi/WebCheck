@@ -244,9 +244,21 @@ def generate_pdf(result: dict, output_path, *, changes=None, reviews=None, evide
                                      "recorded)") if cr and cr.get("opened") else
                   ("Credential could not be opened" if cr else "Unauthenticated")])
     api = ext.get("api")
-    scope.append(["API", (f"{api['requests']} request(s); {api.get('skipped_unsafe', 0)} data-changing "
-                          f"operation(s) not run" + ("; data-changing tests allowed" if api.get("unsafe_allowed") else ""))
-                  if api else "Not configured"])
+    api_text = "Not configured"
+    if api:
+        api_text = f"{api['requests']} request(s)"
+        if "operations_documented" in api:
+            api_text += (f"; {api['operations_executed']} of {api['operations_documented']} documented "
+                         "operation(s) executed")
+        api_text += f"; {api.get('skipped_unsafe', 0)} data-changing operation(s) not run"
+        if api.get("unsafe_allowed"):
+            api_text += "; data-changing tests allowed"
+        not_run = [o for o in api.get("operations") or [] if not o.get("executed")]
+        if not_run:
+            api_text += ". Not executed: " + "; ".join(
+                f"{o.get('operation')} ({o.get('reason')})" for o in not_run[:25]) + \
+                (f"; and {len(not_run) - 25} more" if len(not_run) > 25 else "")
+    scope.append(["API", api_text])
     scope.append(["Method", ctx["methodology"]])
     sct = Table([[_p(a, s["cell_bold"]), _p(v, s["small"])] for a, v in scope], colWidths=[35 * mm, None])
     sct.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP")]))

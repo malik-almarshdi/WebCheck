@@ -345,7 +345,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8800)
+    ap.add_argument("--tls-cert", help="serve HTTPS with this certificate (the lab CA's server certificate)")
+    ap.add_argument("--tls-key", help="the certificate's private key")
     args = ap.parse_args(argv)
+    if bool(args.tls_cert) != bool(args.tls_key):
+        print("Give both --tls-cert and --tls-key, or neither.", file=sys.stderr)
+        return 2
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print("The demo application only listens on loopback.", file=sys.stderr)
         return 2
@@ -353,9 +358,11 @@ def main(argv=None) -> int:
     from werkzeug.serving import WSGIRequestHandler
     if FIXES["version_banner"]:                       # the development server's own banner, too
         WSGIRequestHandler.server_version, WSGIRequestHandler.sys_version = "DemoServer", ""
-    print(f"Demo Shop on http://{args.host}:{args.port}/  (synthetic sign-in: {DEMO_USER} / {DEMO_PASSWORD})"
+    scheme = "https" if args.tls_cert else "http"
+    print(f"Demo Shop on {scheme}://{args.host}:{args.port}/  (synthetic sign-in: {DEMO_USER} / {DEMO_PASSWORD})"
           f"  fixed: {', '.join(fixed) or 'none'}", flush=True)
-    app.run(host=args.host, port=args.port, threaded=True)
+    app.run(host=args.host, port=args.port, threaded=True,
+            ssl_context=(args.tls_cert, args.tls_key) if args.tls_cert else None)
     return 0
 
 

@@ -215,7 +215,7 @@ def _run_scan(url: str, options: ScanOptions, progress, cancel_event, client: Sa
                                           "page_speed", "Slow page", "Performance", LOW, p.final_url,
                                           f"The page took {p.elapsed_ms / 1000:.1f} s to answer.",
                                           "Profile the page (database queries, external calls) and cache what you can.",
-                                          evidence=f"{p.elapsed_ms:.0f} ms") for p in slow]))
+                                          evidence=f"{p.elapsed_ms:.0f} ms") for p in slow], tested=len(pages)))
 
         if not first.is_html:
             avail_checks[0].findings.append(Finding(
@@ -246,7 +246,7 @@ def _run_scan(url: str, options: ScanOptions, progress, cancel_event, client: Sa
     for f in findings:
         severity_counts[f.severity] += 1
 
-    counted = [c for c in checks if c.status != SKIPPED]
+    counted = [c for c in checks if c.final_status() != SKIPPED]
     finished_at = datetime.now(timezone.utc)
     result = {
         "target_url": url,
@@ -275,10 +275,10 @@ def _run_scan(url: str, options: ScanOptions, progress, cancel_event, client: Sa
             "broken_images": image_stats.get("broken", 0),
             "total_issues": sum(v for k, v in severity_counts.items() if k != INFO),
             "informational": severity_counts[INFO],
-            "passed_checks": sum(1 for c in counted if c.status == PASSED),
-            "failed_checks": sum(1 for c in counted if c.status == FAILED),
-            "warning_checks": sum(1 for c in counted if c.status == WARNING),
-            "skipped_checks": sum(1 for c in checks if c.status == SKIPPED),
+            "passed_checks": sum(1 for c in counted if c.final_status() == PASSED),
+            "failed_checks": sum(1 for c in counted if c.final_status() == FAILED),
+            "warning_checks": sum(1 for c in counted if c.final_status() == WARNING),
+            "skipped_checks": sum(1 for c in checks if c.final_status() == SKIPPED),
             "requests_made": client.request_count,
             "severity_counts": severity_counts,
         },

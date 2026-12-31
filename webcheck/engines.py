@@ -288,7 +288,7 @@ class ExtendedEngine:
                  check_reflection(client, urls).findings + check_open_redirect(client, urls).findings)
         from scanner.findings import status_from_findings
         return [CheckResult("app_requests", "Probes on the app's own requests", "Security",
-                            status_from_findings(found), f"{len(urls)} URL(s) seen only in the browser probed", found)]
+                            status_from_findings(found), f"{len(urls)} URL(s) seen only in the browser probed", found, tested=len(urls))]
 
     def _save_browser_evidence(self, scan_id, data, rr, secrets):
         files = rr.files or {}
@@ -340,8 +340,12 @@ class ExtendedEngine:
                                              anon_client=self.client(), examples=dict(options.api_examples),
                                              standard_account=options.standard_account)
         checks += api_checks
+        ops = exchange.get("operations") or []
         meta["api"] = {"spec_url": options.api_spec_url, "requests": len(exchange["requests"]),
-                       "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api}
+                       "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api,
+                       "operations_documented": len(ops),
+                       "operations_executed": sum(1 for o in ops if o.get("executed")),
+                       "operations": ops[:200]}
         self._add(scan_id, "json", "API requests and responses - no credential values", exchange, secrets)
 
     def _assets(self, scan_id, target, inventories, checks, meta, secrets=()):

@@ -132,4 +132,5 @@ def check_images(client: SafeHttpClient, crawl: CrawlResult, max_images: int = D
     check.status = status_from_findings(check.findings)
     checked = len(results)
     check.summary = f"{checked} checked, {broken} broken"
+    check.tested = checked
     return check, {"checked": checked, "broken": broken}

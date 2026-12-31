@@ -54,6 +54,15 @@ script check), **manual** (review by reading code or results, including an indep
 | js2 | `339e254` | 33/33 | 22/22 | 0 | 26/28, 0/12 (tuned) | **none** in all six scans of WebCheck |
 | js3 | `64ca923` | 33/33 | 22/22 | 0 | 26/28 (D25 lost: a shared example id; fixed) | none |
 | js4 | `b632f1f` | 33/33 | 22/22 | 0 | **27/28 automatic, 28/28 by hand, 0/12 flagged (tuned)** | **none**; Juice Shop 6/11 (tuned) |
+| js5 | `dcbfc92` | 33/33 | 22/22 | 0 | 27/28, 0/12 (tuned) | none; Juice Shop 6/11 (tuned) |
+| js6 | final verification pass | 33/33 | 22/22 | 0 | 27/28, 0/12 (tuned) | none; Juice Shop 6/11 (tuned). **48 results that had passed with nothing tested are now "Not tested"** |
+
+Round js6 applies the rule "a check that tested nothing is never Passed": a check with zero pages, requests,
+parameters, cookies or components is reported as skipped with a summary that starts "Not tested", and is left
+out of the pass/fail counts. In js5, 48 of 328 passed results were such checks, for example SEO and link checks
+on API sites (no HTML pages), cookie checks on sites that set no cookie before sign-in, and SQL injection checks
+on sites with no parameter to probe. In js6: 280 passed, 59 failed, 21 warnings, 52 skipped or not tested. No
+finding changed.
 
 From js1 on, WebCheck serves HTTPS with a throw-away lab CA trusted through `WEBCHECK_EXTRA_CA_FILE` (certificate
 checking stays on), so "Site not served over HTTPS" and "Password field on a page without HTTPS" are gone because

@@ -71,15 +71,18 @@ def wait(c: Client, sid: str, label: str) -> dict:
         time.sleep(3)
 
 
-def shop(port: int, fixed: bool, env: dict) -> subprocess.Popen:
+def shop(port: int, fixed: bool, env: dict, ca=True) -> subprocess.Popen:
     e = {k: v for k, v in env.items() if k != "WEBCHECK_DEMO_FIXES"}
     if fixed:
         e["WEBCHECK_DEMO_FIXES"] = "all"
-    p = subprocess.Popen([sys.executable, "demo/demo_app.py", "--port", str(port)], env=e,
+    tls = (e.get("WEBCHECK_DEMO_SHOP_TLS") or "").split(":")
+    args = ["--tls-cert", tls[0], "--tls-key", tls[1]] if len(tls) == 2 and all(tls) else []
+    p = subprocess.Popen([sys.executable, "demo/demo_app.py", "--port", str(port), *args], env=e,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    scheme = "https" if args else "http"
     for _ in range(40):
         try:
-            requests.get(f"http://127.0.0.1:{port}/", timeout=2, proxies={"http": None, "https": None})
+            requests.get(f"{scheme}://127.0.0.1:{port}/", timeout=2, verify=ca, proxies={"http": None, "https": None})
             return p
         except requests.RequestException:
             time.sleep(0.25)
@@ -91,8 +94,8 @@ def main(argv=None) -> int:
     ap.add_argument("--webcheck", required=True)
     ap.add_argument("--ca", default=None, help="the lab CA when WebCheck serves HTTPS")
     ap.add_argument("--out", default="demo-presentation")
-    ap.add_argument("--vulnerable", default="http://127.0.0.1:8811")
-    ap.add_argument("--fixed", default="http://127.0.0.1:8812")
+    ap.add_argument("--vulnerable", default="https://127.0.0.1:8811")
+    ap.add_argument("--fixed", default="https://127.0.0.1:8812")
     ap.add_argument("--retest-port", type=int, default=8813)
     a = ap.parse_args(argv)
     for u in (a.webcheck, a.vulnerable, a.fixed):
@@ -115,9 +118,9 @@ def main(argv=None) -> int:
         owner.api("POST", f"/api/projects/{pid}/members", json={"email": ACCOUNTS[r], "role": r})
 
     print("2. Websites and test profiles", flush=True)
-    retest_url = f"http://127.0.0.1:{a.retest_port}"
     env = dict(os.environ)
-    retest_shop = shop(a.retest_port, fixed=False, env=env)
+    retest_url = f"{'https' if env.get('WEBCHECK_DEMO_SHOP_TLS') else 'http'}://127.0.0.1:{a.retest_port}"
+    retest_shop = shop(a.retest_port, fixed=False, env=env, ca=ca)
     sites = {}
     for key, name, base in (("rc", "Northwind shop – release candidate", a.vulnerable),
                             ("fixed", "Northwind shop – fixed build", a.fixed),
@@ -148,7 +151,8 @@ def main(argv=None) -> int:
     rc = scans["rc"].get("result") or {}
     from webcheck.store import fingerprint                 # noqa: E402 - after the path is set
     marks = {"Missing Content-Security-Policy header": ("confirmed", "Planned for the next release."),
-             "Site not served over HTTPS": ("accepted_risk", "Demo shop runs on loopback; production is HTTPS-only."),
+             "Missing Strict-Transport-Security header": ("accepted_risk",
+                                                         "Demonstration only: a lab certificate on loopback."),
              "Input reflected without HTML encoding": ("confirmed", "Escaping fix assigned to the web team.")}
     done = set()
     for f in rc.get("findings", []):
@@ -161,7 +165,7 @@ def main(argv=None) -> int:
     print("5. Fix and retest: the retest shop restarts as the fixed build", flush=True)
     retest_shop.terminate()
     retest_shop.wait(10)
-    retest_shop = shop(a.retest_port, fixed=True, env=env)
+    retest_shop = shop(a.retest_port, fixed=True, env=env, ca=ca)
     retest = wait(owner, owner.api("POST", f"/api/websites/{sites['retest']}/scan")["scan"]["id"], "retest")
     before = (scans["retest"].get("result") or {}).get("summary", {}).get("severity_counts")
     after = (retest.get("result") or {}).get("summary", {}).get("severity_counts")

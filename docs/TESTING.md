@@ -63,10 +63,18 @@ runs Juice Shop as an unprivileged user on 127.0.0.1 only.
 
 `demo/presentation.sh` builds a demonstration with synthetic data:
 
-- WebCheck over HTTPS;
-- four accounts with different roles and one project;
+- WebCheck and the three demo shops over HTTPS, with one lab CA created for the run (`lab-ca.pem` is copied
+  next to the reports, to trust in a browser if wanted); everything listens on 127.0.0.1 only;
+- four synthetic accounts (`@northwind.example.test`) with random passwords, written to `accounts.txt` (mode
+  600) and nowhere else; the shop's sign-in and the API token are random per run;
+- one project, "Northwind Market (demonstration)", and a database that must be named `webcheck_demo*`;
 - the shop with planted defects, its fixed build, and a copy used for the fix-and-retest step;
-- scans, reviewed findings and reports.
+- scans, reviewed findings (each review note says what it is: a planned fix, or a risk accepted only for the
+  demonstration) and reports.
+
+Verified in the final verification pass: every report's target is `https://127.0.0.1:881x`; the reports contain
+no password, token or `saha` address; the brand text appears only where `WEBCHECK_BRAND_SUFFIX` puts it; the
+worker log has no errors. The retest moved from 8 High, 19 Medium, 16 Low to 0 High, 1 Medium, 1 Low.
 
 Brand settings (`WEBCHECK_BRAND_SUFFIX`, `WEBCHECK_BRAND_TAGLINE`) are optional; see decision D-9 in
 `SECURITY.md`.

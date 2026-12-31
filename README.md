@@ -823,8 +823,9 @@ The tests use a local fixture website and cover:
 **Presentation environment (QA phase):** `demo/presentation.sh` builds a clean demonstration over HTTPS with
 synthetic data only: four accounts (owner, admin, tester, viewer), the project "Northwind Market
 (demonstration)", the demo shop with planted defects, its fixed build, and a copy that is scanned, fixed and
-retested. It also includes reviewed findings and reports. The accounts are written to `accounts.txt` (mode 600).
-See `docs/TESTING.md` §4.
+retested. It also includes reviewed findings and reports. WebCheck and every demo shop are served over HTTPS
+with a per-run lab CA, on loopback only; nothing connects to a Saha system. The accounts are written to
+`accounts.txt` (mode 600). See `docs/TESTING.md` §4.
 
 **Full platform demo (database, vault, isolated browser, API, reports):** see `docs/OPERATIONS.md` §8. It runs the synthetic demo shop (`demo/demo_app.py`) and drives the whole workflow with `demo/walkthrough.py`.
 

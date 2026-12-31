@@ -50,6 +50,24 @@ hand in `manual_classification.json`.
 |---|---|---|---|---|---|
 | js0 | unchanged (`d556bf9`), **independent** | **0 / 11** | all 11 | 3 (failed sign-in; two "restricted page reachable") | 0.40 |
 | js4 | after this phase (`b632f1f`), **after tuning** | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
+| js6 | final verification pass, **after tuning** | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
+
+### Final verification: each detection checked against the ground truth and the live lab (js6)
+
+Each of the six detections was compared with its ground-truth entry and then re-checked by hand against the
+running lab, using only read requests and one new synthetic Juice Shop account [manual]:
+
+| Id | WebCheck's evidence | Re-checked by hand | Verdict |
+|---|---|---|---|
+| JS01 `/ftp` | listing page, "Directory listing exposes backup files" (High) | `/ftp` answers 200 and lists `package.json.bak`, `package-lock.json.bak`, `coupons_2013.md.bak` | True positive. **Severity differs:** the ground truth says Medium; WebCheck reports High because the listing contains backups. Recorded as a severity mismatch and left unchanged |
+| JS02 `/metrics` | Prometheus text (`# HELP juiceshop_…`) | 200 with the same text | True positive, severity matches |
+| JS04 DOM XSS | the search text was rendered as markup in the browser | in a fresh browser, `/#/search?q=<wcverify>harmless</wcverify>` creates a `wcverify` element; plain text does not | True positive, severity matches |
+| JS06 SQL injection | `SQLITE_ERROR` after a quote in `/rest/products/search?q=` | `q=1'` gives HTTP 500 "SQLITE_ERROR: … syntax error"; `q='))--` returns the whole product list | True positive, severity matches |
+| JS07 basket IDOR | own basket UserId 17, neighbour UserId 16, anonymous 401 | a new synthetic account (basket 7) reads basket 1 (UserId 1) and basket 2 (UserId 2); anonymous gets 401 | True positive, severity matches |
+| JS08 open redirect | `to=https://webcheck-redirect-probe.invalid/?u=<allowed URL>` → 302 to that host | the same request gives 302 to the `.invalid` host; without the allowed URL in the query, 406 | True positive (substring allow-list), severity matches |
+
+The five misses were re-confirmed as missed in js6. No finding was matched to a defect by changing a rule in this
+pass.
 
 The first published scores were 1/11 and 7/11. The independent review (QA-01) found that the JS03 rule (any
 error-handling finding anywhere) had matched a soft-404 finding, which is not the stack-trace weakness. The rule

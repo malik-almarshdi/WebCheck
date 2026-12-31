@@ -54,6 +54,7 @@ def check_titles(crawl: CrawlResult) -> CheckResult:
             ))
     missing = sum(1 for f in check.findings if f.issue_type in ("Missing page title", "Empty page title"))
     check.summary = f"{len(crawl.pages) - missing}/{len(crawl.pages)} pages have a title"
+    check.tested = len(crawl.pages)
     check.status = status_from_findings(check.findings)
     return check
 
@@ -87,6 +88,7 @@ def check_meta_descriptions(crawl: CrawlResult) -> CheckResult:
                     locations=[{"page": page.final_url, "line": page.meta_line, "snippet": page.meta_snippet}],
                 ))
     check.summary = f"{ok}/{len(crawl.pages)} pages have a meta description"
+    check.tested = len(crawl.pages)
     check.status = status_from_findings(check.findings)
     return check
 
@@ -111,6 +113,7 @@ def check_alt_text(crawl: CrawlResult) -> tuple[CheckResult, int]:
             locations=[{"page": page.final_url, "line": img.line, "snippet": img.snippet} for img in missing[:20]],
         ))
     check.summary = f"{total_images - total_missing}/{total_images} images have an alt attribute"
+    check.tested = total_images
     check.status = status_from_findings(check.findings)
     return check, total_missing
 
@@ -135,5 +138,6 @@ def check_js_rendering(crawl: CrawlResult) -> CheckResult:
         ))
     check.summary = (f"{len(spa)} of {len(crawl.pages)} pages are JavaScript-rendered shells"
                      if spa else "Content is present in the server HTML")
+    check.tested = len(crawl.pages)
     check.status = status_from_findings(check.findings)
     return check

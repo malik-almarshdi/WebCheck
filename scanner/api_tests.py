@@ -330,7 +330,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         from .http_client import SafeHttpClient
         anon_client = SafeHttpClient()
     site = origin_of(site_origin)
-    log: dict = {"spec_url": spec_url, "requests": []}
+    log: dict = {"spec_url": spec_url, "requests": [], "operations": []}
     spec_check = CheckResult("api_spec", "API specification", "API", "passed", "", [])
     try:
         doc = load_spec(client, spec_url)
@@ -361,6 +361,13 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
 
     cors_probes = 0
     idor_probes = 0
+    auth_probes = error_probes = 0
+
+    def op_record(path, method, executed, status=None, reason=None):
+        """Every documented operation, executed or not, with the reason when not (final verification pass:
+        a report must tell tested endpoints from operations that were never called)."""
+        log["operations"].append({"operation": f"{method.upper()} {path}"[:200], "executed": executed,
+                                  "status": status, "reason": reason})
 
     def call(method, url, headers=None, body=None, record=True, forced_anon=False):
         if origin_of(url) != site:                         # never anywhere but the authorised origin (P5R-03)
@@ -380,19 +387,26 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                     "authenticated": authed})
         return res, ms
 
-    for path, method, op, params in ops[:MAX_OPERATIONS]:
+    for path, method, _op, _p in ops[MAX_OPERATIONS:]:
+        op_record(path, method, False, reason=f"over the limit of {MAX_OPERATIONS} operations per scan")
+    for n_op, (path, method, op, params) in enumerate(ops[:MAX_OPERATIONS]):
         if stop is not None and stop.is_set():
+            for p2, m2, _o, _q in ops[n_op:MAX_OPERATIONS]:
+                op_record(p2, m2, False, reason="the scan was stopped")
             break
         if method in UNSAFE and not allow_unsafe:
             skipped_unsafe += 1
+            op_record(path, method, False, reason="data-changing; not authorised for this website")
             continue
         if not safe_path(path):
             contract.append(Finding("api_contract", "Unsafe path in the specification", "API", LOW, spec_url,
                                     f"The path {path[:120]!r} could change the request's host; it was not called.",
                                     "Use paths that start with '/' and contain no '//', '@' or '\\'."))
+            op_record(path, method, False, reason="unsafe path in the specification")
             continue
         url, extra = build_request(base, path, params, resolve, examples)
         if origin_of(url) != site:
+            op_record(path, method, False, reason="would leave the website's origin")
             continue
         body = None
         if method in UNSAFE:
@@ -413,6 +427,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                 res, ms = call(method, url2, {**extra2, **auth_headers}, body)
                 url, extra = url2, extra2
         label = f"{method.upper()} {path}"
+        op_record(path, method, True, res.status_code, f"request failed: {res.error}"[:120] if res.error else None)
         if res.error:
             contract.append(Finding("api_contract", "API request failed", "API", MEDIUM, url,
                                     f"{label} could not be completed: {res.error}", "Check that the API is reachable."))
@@ -455,6 +470,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         secured = op.get("security", global_security)
         optional = isinstance(secured, list) and any(s == {} for s in secured)     # "{}" = anonymous allowed
         if secured and not optional and method in SAFE and res.status_code < 400:
+            auth_probes += 1
             anon, _ = call(method, url, extra)
             if anon.error is None and anon.status_code is not None and anon.status_code < 400:
                 same = _same_data(anon.body, res.body)
@@ -481,6 +497,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                          else "Basic d2ViY2hlY2s6aW52YWxpZA==" if v.lower().startswith("basic ")
                          else "session=webcheck-invalid" if k.lower() == "cookie" else "webcheck-invalid-credential")
                      for k, v in auth_headers.items()}
+            auth_probes += 1
             bad, _ = call(method, url, {**extra, **wrong}, record=True, forced_anon=True)
             if bad.error is None and bad.status_code is not None and bad.status_code < 400 and \
                     _same_data(bad.body, res.body):
@@ -492,6 +509,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         if secured and not optional and method in SAFE and res.status_code < 400 and cors_probes < 5 and not any(
                 fi.check_id == "cors" for fi in auth):
             cors_probes += 1
+            auth_probes += 1
             from .security_extra import CORS_PROBE_ORIGIN
             cr, _ = call(method, url, {**extra, **auth_headers, "Origin": CORS_PROBE_ORIGIN})
             h = {k.lower(): v for k, v in (cr.headers or {}).items()} if cr.error is None else {}
@@ -512,6 +530,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
             auth += _neighbour_objects(call, base, path, params, resolve, effective, extra, auth_headers, res, label,
                                        site, standard_account)
             idor_probes += 1
+            auth_probes += 1
         # malformed parameters: integers given text
         for p in params:
             schema = resolve(p.get("schema") or {"type": p.get("type")})
@@ -519,6 +538,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                 bad, _ = build_request(base, path, params, resolve, {**(examples or {}), p.get("name"): "not-a-number"})
                 if origin_of(bad) != site:
                     break
+                error_probes += 1
                 r2, _ = call(method, bad, {**extra, **auth_headers})
                 if r2.error is None and r2.status_code is not None and r2.status_code >= 500:
                     errors.append(Finding("api_errors", "Malformed input causes a server error", "API", MEDIUM, bad,
@@ -531,6 +551,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
     probe = f"{base}/webcheck-nonexistent-{secrets.token_hex(4)}"
     r404, _ = call("get", probe, auth_headers)
     if r404.error is None:
+        error_probes += 1
         text = (r404.body or b"")[:100_000].decode("utf-8", "replace")
         if r404.status_code is not None and r404.status_code >= 500:
             errors.append(Finding("api_errors", "Unknown API path causes a server error", "API", MEDIUM, probe,
@@ -546,17 +567,20 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                   "An error response contains a stack trace or debug output.",
                                   "Return generic error bodies; log details server-side.", evidence=m.group(0)[:120]))
     log["skipped_unsafe"] = skipped_unsafe
-    note = f"{called} operation(s) called" + (f"; {skipped_unsafe} data-changing operation(s) not run (not authorised)"
-                                               if skipped_unsafe else "")
+    not_run = sum(1 for o in log["operations"] if not o["executed"])
+    other = not_run - skipped_unsafe
+    note = f"{called} of {len(ops)} documented operation(s) called" + \
+        (f"; {skipped_unsafe} data-changing operation(s) not run (not authorised)" if skipped_unsafe else "") + \
+        (f"; {other} other operation(s) not executed (see the API log)" if other else "")
     avg = round(sum(timings) / len(timings)) if timings else 0
     checks = [spec_check,
               CheckResult("api_contract", "API status codes and response schemas", "API",
-                          status_from_findings(contract), note, contract),
+                          status_from_findings(contract), note, contract, tested=called),
               CheckResult("api_auth", "API authentication and authorisation", "API", status_from_findings(auth),
-                          "Protected operations retried without credentials", auth),
+                          "Protected operations retried without credentials", auth, tested=auth_probes),
               CheckResult("api_errors", "API error handling and input validation", "API",
-                          status_from_findings(errors), "Unknown paths and malformed parameters", errors),
+                          status_from_findings(errors), "Unknown paths and malformed parameters", errors, tested=error_probes),
               CheckResult("api_performance", "API response times", "API", status_from_findings(perf),
-                          f"Average {avg} ms over {len(timings)} call(s)" if timings else "No timings", perf)]
+                          f"Average {avg} ms over {len(timings)} call(s)" if timings else "No timings", perf, tested=len(timings))]
     return checks, log
 

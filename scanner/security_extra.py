@@ -72,7 +72,7 @@ def check_cookies(url: str, headers: dict) -> CheckResult:
                 evidence=f"Set-Cookie: {name}=…; {'; '.join(k for k in attrs)}",
                 locations=[{"page": url, "where": f"Set-Cookie header for '{name}' (value not recorded)"}]))
     return CheckResult("cookie_attributes", "Cookie attributes", "Security", status_from_findings(findings),
-                       f"{len(_cookie_list(headers))} cookie(s) checked", findings)
+                       f"{len(_cookie_list(headers))} cookie(s) checked", findings, tested=len(_cookie_list(headers)))
 
 
 def check_cors(client, url: str) -> CheckResult:
@@ -96,7 +96,8 @@ def check_cors(client, url: str) -> CheckResult:
                                     "Access-Control-Allow-Origin is '*' together with Allow-Credentials: true.",
                                     "Use explicit origins when credentials are allowed.", evidence=f"ACAO: {acao}"))
     return CheckResult("cors", "Cross-origin resource sharing", "Security", status_from_findings(findings),
-                       "Probed with a foreign Origin", findings)
+                       "Probed with a foreign Origin" if res.error is None else f"Probe failed: {str(res.error)[:120]}",
+                       findings, tested=1 if res.error is None else 0)
 
 
 def check_transport(client, url: str, first) -> CheckResult:
@@ -253,7 +254,7 @@ def check_reflection(client, pages: list[str]) -> CheckResult:
         if len(findings) >= 6:
             break
     return CheckResult("xss_indicators", "Reflected input (XSS indicators)", "Security",
-                       status_from_findings(findings), f"{tried} page(s) probed with a harmless marker", findings)
+                       status_from_findings(findings), f"{tried} page(s) probed with a harmless marker", findings, tested=tried)
 
 
 def check_db_errors(client, pages: list[str]) -> CheckResult:
@@ -291,7 +292,7 @@ def check_db_errors(client, pages: list[str]) -> CheckResult:
                     evidence=m.group(0)[:120], locations=[{"page": page, "where": f"parameter {k}"}]))
                 break
     out = CheckResult("sqli_indicators", "Database error disclosure (SQL injection indicators)", "Security",
-                      status_from_findings(findings), f"{tried} probe(s)", findings)
+                      status_from_findings(findings), f"{tried} probe(s)", findings, tested=tried)
     out.extra = leaks                                    # reported under information disclosure
     return out
 
@@ -364,7 +365,7 @@ def check_boolean_sqli(client, pages: list[str], limit: int = 6) -> CheckResult:
     summary = f"{len(seen)} parameter(s) tested with true/false conditions ({tried} requests)" + \
         (f"; {skipped} skipped because the page changes on every load" if skipped else "")
     return CheckResult("sqli_boolean", "Boolean-based SQL injection", "Security", status_from_findings(findings),
-                       summary, findings)
+                       summary, findings, tested=len(seen) - skipped)
 
 
 LIMIT_WORDS = re.compile(r"too many|rate.?limit|try again (later|in)|temporarily (locked|blocked)|account (is )?locked|"
@@ -530,7 +531,7 @@ def check_exposed_files(client, url: str) -> CheckResult:
     return CheckResult("exposed_files", "Exposed sensitive files", "Security", status_from_findings(findings),
                        f"{tried} well-known path(s) checked" + ("; missing pages answer success, so answers equal to "
                                                                "the missing page were ignored" if soft else ""),
-                       findings)
+                       findings, tested=tried)
 
 
 def _same_page(a: bytes, b: bytes) -> bool:
@@ -576,7 +577,7 @@ def check_open_redirect(client, pages: list[str]) -> CheckResult:
                                     evidence=f"{name}={value[:150]} → {res.status_code} Location: {loc[:120]}",
                                     locations=[{"page": page, "where": f"query parameter {name}"}]))
     return CheckResult("open_redirect", "Open redirect", "Security", status_from_findings(findings),
-                       f"{tried} redirect-like parameter(s) probed", findings)
+                       f"{tried} redirect-like parameter(s) probed", findings, tested=tried)
 
 
 def check_error_handling(client, url: str) -> CheckResult:
@@ -602,7 +603,8 @@ def check_error_handling(client, url: str) -> CheckResult:
                                     "The error page for a missing page contains a stack trace or debug output.",
                                     "Disable debug mode and use generic error pages.", evidence=m.group(0)[:120]))
     return CheckResult("error_handling", "Error pages and missing pages", "Security", status_from_findings(findings),
-                       f"Unknown path answered {res.status_code}" if res.status_code else "Not checked", findings)
+                       f"Unknown path answered {res.status_code}" if res.status_code else "Not checked", findings,
+                       tested=1 if res.error is None and res.status_code is not None else 0)
 
 
 def run_security_checks(client, url: str, first, pages: list[str], probes: bool = True) -> list[CheckResult]:

@@ -48,8 +48,11 @@ chmod 755 "$RUN/tls"; chmod 644 "$RUN/tls/ca.pem"
 cp "$RUN/tls/ca.pem" "$OUT/lab-ca.pem"                   # to trust in a browser for the presentation, if wanted
 export WEBCHECK_EXTRA_CA_FILE="$RUN/tls/ca.pem" WEBCHECK_SECURE_COOKIES=1
 pids=(); cleanup() { kill "${pids[@]}" 2>/dev/null || true; rm -rf "$RUN"; }; trap cleanup EXIT
-$PY demo/demo_app.py --port 8811 >"$RUN/rc.log" 2>&1 & pids+=($!)
-WEBCHECK_DEMO_FIXES=all $PY demo/demo_app.py --port 8812 >"$RUN/fixed.log" 2>&1 & pids+=($!)
+# the demo shops are served over HTTPS too, with the same lab CA (final verification pass)
+SHOP_TLS=(--tls-cert "$RUN/tls/server.pem" --tls-key "$RUN/tls/server.key")
+export WEBCHECK_DEMO_SHOP_TLS="$RUN/tls/server.pem:$RUN/tls/server.key"
+$PY demo/demo_app.py --port 8811 "${SHOP_TLS[@]}" >"$RUN/rc.log" 2>&1 & pids+=($!)
+WEBCHECK_DEMO_FIXES=all $PY demo/demo_app.py --port 8812 "${SHOP_TLS[@]}" >"$RUN/fixed.log" 2>&1 & pids+=($!)
 WEBCHECK_DATABASE_URL="$WEBCHECK_APP_DATABASE_URL" WEBCHECK_TLS_CERT="$RUN/tls/server.pem" \
   WEBCHECK_TLS_KEY="$RUN/tls/server.key" $PY app.py >"$OUT/web.log" 2>&1 & pids+=($!)
 WEBCHECK_DATABASE_URL="$WEBCHECK_WORKER_DATABASE_URL" $PY -m webcheck worker --threads 2 >"$OUT/worker.log" 2>&1 & pids+=($!)

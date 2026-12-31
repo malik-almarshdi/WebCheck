@@ -70,11 +70,12 @@ def navigation(data: dict) -> CheckResult:
                              "Fix the page or remove links to it.", evidence=f"HTTP {p['status']}"))
     n = len(_pages(data))
     return CheckResult("browser_navigation", "Navigation and page load", "Functional", status_from_findings(f),
-                       f"{n} page(s) loaded in an isolated browser", f)
+                       f"{n} page(s) loaded in an isolated browser", f, tested=n)
 
 
 def console(data: dict) -> CheckResult:
     f = []
+    n_pages = sum(1 for p in _pages(data) if not p.get("error"))
     for p in _pages(data):
         url = _s(p.get("url"), 500)
         errs = [e for e in (p.get("page_errors") or []) if isinstance(e, str)]
@@ -92,11 +93,12 @@ def console(data: dict) -> CheckResult:
                              "Review and fix console errors.",
                              evidence="\n".join(_s(c.get("text"), 200) for c in cons[:5])))
     return CheckResult("browser_console", "Browser console errors", "Functional", status_from_findings(f),
-                       "Console and uncaught errors", f)
+                       "Console and uncaught errors", f, tested=n_pages)
 
 
 def network(data: dict) -> CheckResult:
     f, outside = [], 0
+    n_pages = sum(1 for p in _pages(data) if not p.get("error"))
     for p in _pages(data):
         url = _s(p.get("url"), 500)
         failed = [r for r in (p.get("failed_requests") or []) if isinstance(r, dict)
@@ -118,11 +120,11 @@ def network(data: dict) -> CheckResult:
     return CheckResult("browser_network", "Failed and broken page resources", "Functional",
                        status_from_findings(f), "Requests made by the pages"
                        + (f"; {outside} request(s) to other hosts not loaded (outside the test scope)" if outside else ""),
-                       f)
+                       f, tested=n_pages)
 
 
 def forms(data: dict) -> tuple[CheckResult, CheckResult]:
-    f, csrf, seen, count = [], [], set(), 0
+    f, csrf, seen, count, n_post = [], [], set(), 0, 0
     login = data.get("login") if isinstance(data.get("login"), dict) else {}
     extra = [{"url": login.get("page_url"), "final_url": login.get("page_url"), "inventory": login["inventory"]}] \
         if isinstance(login.get("inventory"), dict) and login.get("page_url") else []
@@ -165,6 +167,7 @@ def forms(data: dict) -> tuple[CheckResult, CheckResult]:
                                  + ", ".join(_s(i.get("name") or i.get("type"), 40) for i in unlabeled[:5]),
                                  "Give every field a <label> (or aria-label).", locations=where))
             if method == "post":
+                n_post += 1
                 hidden = [h for h in (form.get("hidden_names") or []) if isinstance(h, str)]
                 if not any(CSRF_NAMES.search(h) for h in hidden):
                     csrf.append(Finding("csrf_indicators", "POST form without a visible anti-CSRF token", "Security",
@@ -174,9 +177,9 @@ def forms(data: dict) -> tuple[CheckResult, CheckResult]:
                                         evidence=f"hidden fields: {', '.join(hidden[:10]) or 'none'}",
                                         locations=where))
     return (CheckResult("forms", "Forms and validation", "Functional", status_from_findings(f),
-                        f"{count} distinct form(s) inspected", f),
+                        f"{count} distinct form(s) inspected", f, tested=count),
             CheckResult("csrf_indicators", "CSRF protection indicators", "Security", status_from_findings(csrf),
-                        "POST forms checked for anti-CSRF tokens (needs confirmation)", csrf))
+                        "POST forms checked for anti-CSRF tokens (needs confirmation)", csrf, tested=n_post))
 
 
 def authentication(data: dict, target: str, kind: str | None) -> list[CheckResult]:
@@ -191,7 +194,7 @@ def authentication(data: dict, target: str, kind: str | None) -> list[CheckResul
                          evidence=_s(login.get("final_url"), 300)))
     checks = [CheckResult("authentication", "Sign-in with the configured credential", "Security",
                           status_from_findings(f), "Signed in" if login.get("ok") else "Sign-in failed", f)]
-    s = []
+    s, cookies = [], []
     site = _host(target)
     for c in data.get("cookies") or []:
         if not isinstance(c, dict):
@@ -202,6 +205,7 @@ def authentication(data: dict, target: str, kind: str | None) -> list[CheckResul
         name = _s(c.get("name"), 80)
         if not SESSION_NAMES.search(name):
             continue
+        cookies.append(name)
         if target.startswith("https://") and not c.get("secure"):
             s.append(Finding("session_security", "Session cookie without Secure", "Security", MEDIUM, target,
                              f"The session cookie '{name}' can be sent over plain HTTP.", "Set Secure.",
@@ -215,7 +219,7 @@ def authentication(data: dict, target: str, kind: str | None) -> list[CheckResul
                              f"The session cookie '{name}' has SameSite=None.", "Use SameSite=Lax or Strict.",
                              evidence=f"{name}: SameSite=None"))
     checks.append(CheckResult("session_security", "Session cookie security", "Security", status_from_findings(s),
-                              "Cookies after sign-in (names and flags only)", s))
+                              "Cookies after sign-in (names and flags only)", s, tested=len(cookies)))
     return checks
 
 
@@ -275,7 +279,7 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
         status = "warning"
     return [CheckResult("access_control", "Role-specific access", "Security", status,
                         f"{len(rows) - len(inconclusive)} of {len(rows)} restricted path(s) decided with this credential",
-                        f)]
+                        f, tested=len(rows) - len(inconclusive))]
 
 
 def responsive(data: dict) -> CheckResult | None:
@@ -289,7 +293,7 @@ def responsive(data: dict) -> CheckResult | None:
                  evidence=f"overflow {int(p['mobile_overflow'])} px at 390 px")
          for p in pages if p["mobile_overflow"] > 2]
     return CheckResult("responsive_layout", "Responsive layout (phone width)", "Functional", status_from_findings(f),
-                       f"{len(pages)} page(s) checked at 390 px", f)
+                       f"{len(pages)} page(s) checked at 390 px", f, tested=len(pages))
 
 
 def input_probes(data: dict) -> list[CheckResult]:
@@ -320,9 +324,9 @@ def input_probes(data: dict) -> list[CheckResult]:
     n_x = sum(1 for r in rows if r.get("kind") == "reflection" and not r.get("error"))
     n_s = sum(1 for r in rows if r.get("kind") == "sql" and not r.get("error"))
     return [CheckResult("xss_signed_in", "Reflected input on signed-in pages", "Security", status_from_findings(xss),
-                        f"{n_x} parameter(s) probed in the browser", xss),
+                        f"{n_x} parameter(s) probed in the browser", xss, tested=n_x),
             CheckResult("sqli_signed_in", "Database errors on signed-in pages", "Security", status_from_findings(sql),
-                        f"{n_s} parameter(s) probed in the browser", sql)]
+                        f"{n_s} parameter(s) probed in the browser", sql, tested=n_s)]
 
 
 def script_signals(data: dict) -> list[CheckResult]:
@@ -352,7 +356,7 @@ def script_signals(data: dict) -> list[CheckResult]:
                 evidence=f"{_s(d.get('type'), 20)}: {_s(d.get('message'), 100)!r}"))
     n = sum(1 for r in searches if not r.get("error"))
     return [CheckResult("dom_xss", "Script injection seen in the browser", "Security", status_from_findings(found),
-                        f"{n} search field(s) probed; dialogs watched on {len(pages)} page(s)", found)]
+                        f"{n} search field(s) probed; dialogs watched on {len(pages)} page(s)", found, tested=n + len(pages))]
 
 
 def object_access(data: dict, standard_account: bool = False) -> list[CheckResult]:
@@ -397,4 +401,4 @@ def object_access(data: dict, standard_account: bool = False) -> list[CheckResul
             break                                          # one finding per kind of URL
     probed = sum(len(r.get("neighbours") or []) for r in rows)
     return [CheckResult("idor", "Object-level authorisation (IDOR)", "Security", status_from_findings(found),
-                        f"{len(rows)} kind(s) of object URL, {probed} neighbouring id(s) tried", found)]
+                        f"{len(rows)} kind(s) of object URL, {probed} neighbouring id(s) tried", found, tested=probed)]

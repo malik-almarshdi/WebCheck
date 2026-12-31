@@ -18,7 +18,12 @@ Self-testing turned into product fixes; full report in `docs/QA_REPORT.md`.
 - Branding: optional `WEBCHECK_BRAND_SUFFIX` / `WEBCHECK_BRAND_TAGLINE`.
 - Benchmarks: OWASP Juice Shop 20.5.0 (independent baseline 0/11 in scope; 6/11 after tuning); blind
   benchmark 27/28 after tuning (13/28 independent, earlier).
-- `demo/presentation.sh`: a clean demonstration environment with synthetic data.
+- `demo/presentation.sh`: a clean demonstration environment with synthetic data; WebCheck and the demo shops
+  are served over HTTPS with the lab CA.
+- Final verification pass: a check that tested nothing (zero pages, requests, parameters, cookies or
+  components, or a probe that could not be sent) is reported "Not tested" (skipped) and is never Passed or
+  counted as passed; each check records how many items it tested (`tested`). The API report lists every
+  documented operation as tested (with its HTTP status) or not executed (with the reason), in HTML and PDF.
 
 ## Self-testing (`feature/self-testing`, 2026-12-30)
 
