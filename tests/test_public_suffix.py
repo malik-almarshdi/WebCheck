@@ -128,3 +128,26 @@ def test_run_refuses_a_scope_recorded_under_older_rules():
     assert not stale.allowed and "no longer allowed" in stale.reason
     assert _decide_run(site, [row(["shop.example.co.il", "*.example.co.il"])], "https://shop.example.co.il/",
                        now).allowed
+
+
+def test_run_is_refused_cleanly_when_the_list_is_missing(monkeypatch, tmp_path):
+    """Review IR-13: a missing or changed list refuses the run (with a reason), it does not raise."""
+    import types
+    from datetime import datetime, timedelta, timezone
+
+    from webcheck.browser_authorizations import _decide_run
+    now = datetime(2027, 1, 15, tzinfo=timezone.utc)
+    site = types.SimpleNamespace(id="w1", project_id="p1", url="https://shop.example.com/")
+    row = types.SimpleNamespace(id="a1", status="approved", origin="https://shop.example.com",
+                                scope=["shop.example.com", "*.cdn.example.com"], third_party="block", project_id="p1",
+                                decided_at=now - timedelta(days=1), intrusive_allowed=False,
+                                expires_at=now + timedelta(days=5), requested_at=now)
+    monkeypatch.setattr(psl, "LIST_PATH", str(tmp_path / "absent.dat"))
+    psl._rules.cache_clear()
+    psl._parents.cache_clear()
+    try:
+        r = _decide_run(site, [row], "https://shop.example.com/", now)
+        assert not r.allowed and "public suffix list could not be loaded" in r.reason
+    finally:
+        psl._rules.cache_clear()
+        psl._parents.cache_clear()

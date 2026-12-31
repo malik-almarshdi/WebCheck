@@ -649,7 +649,7 @@ Re-review at `af9501e` (verdict: approve; no Critical, High or Medium):
 
 
 Review of the deployment tooling, the image procedure and RV-02 at `678d754` (verdict: approve with changes; no
-Critical or High). Each fix has a test that fails without it, unless noted:
+Critical or High); re-review of the fixes at `629944e`: **approve**. Each fix has a test that fails without it, unless noted:
 
 | Id | Severity | Finding | Status |
 |---|---|---|---|
@@ -663,6 +663,9 @@ Critical or High). Each fix has a test that fails without it, unless noted:
 | IR-08 | Low | Requests and approvals made under the older wildcard rules were not checked again | **Fixed:** the scope is re-validated when an administrator approves and when every run starts |
 | IR-09 | Low (pre-existing) | `KEEP=0` or a non-number in `backup.sh` would delete every backup set | **Fixed:** `KEEP` must be a positive whole number (checked by hand: 0, 00, 08, abc, -1 refused) |
 | IR-10 | Info | Vector count stated as 75 (it is 78); the list's pin guards against accidental, not malicious, change; a missing or changed list fails closed with a server error | **Fixed** (count) / **documented** |
+| IR-11 | Low (reproduced, re-review at `629944e`: approve) | The clean-tree check did not see files hidden by `.gitignore` (`build/`, `venv/`) that `.dockerignore` still sends into the image | **Fixed:** ignored files under the build-context directories are refused too (Python caches excepted: `.dockerignore` drops them) |
+| IR-12 | Info | The database test for IR-08 is refused for the IP-literal reason, as its fixture website is `127.0.0.1` | **Documented:** it still fails without the fix; the list-based reason is covered by the non-database `_decide_run` test |
+| IR-13 | Info | `compare` printed whole-file hashes that always differ (dates); a missing list raised in the run check | **Fixed:** only the content SHA-256 is printed; a missing or changed list refuses the run with a reason |
 
 ## Self-testing results
 

@@ -109,6 +109,22 @@ def test_untracked_files_are_refused(tree, step):
     assert r.returncode != 0 and "not clean" in r.stderr and "planted.py" in r.stderr, step
 
 
+def test_ignored_files_in_the_build_context_are_refused(tree):
+    """Review IR-11: .gitignore hides build/ and venv/, but .dockerignore would send them into the image."""
+    t, env = tree
+    _pinned(tree)
+    (t / ".gitignore").write_text("build/\n__pycache__/\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=t, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", "ignore"], cwd=t, check=True, env=env)
+    (t / "webcheck" / "__pycache__").mkdir(parents=True)
+    (t / "webcheck" / "__pycache__" / "x.cpython-313.pyc").write_bytes(b"cache")   # excluded by .dockerignore
+    assert run(tree, "--dry-run", "preflight").returncode == 0
+    (t / "webcheck" / "build").mkdir()
+    (t / "webcheck" / "build" / "x.py").write_text("planted = True\n")
+    r = run(tree, "--dry-run", "preflight")
+    assert r.returncode != 0 and "inside the build context" in r.stderr and "webcheck/build/" in r.stderr
+
+
 def test_build_needs_the_manifest_committed_and_a_clean_tree(tree):
     t, env = tree
     _pinned(tree)

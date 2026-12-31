@@ -36,6 +36,8 @@ ZERO=sha256:0000000000000000000000000000000000000000000000000000000000000000
 # base images, as written in the Dockerfiles and the compose file
 BASES=("python:3.12-slim-bookworm" "nginx:1.28-alpine" "prom/prometheus:v3.5.0" "postgres:16")
 BASE_FILES=(deploy/Dockerfile deploy/Dockerfile.worker deploy/docker-compose.prod.yml)
+# the directories .dockerignore sends into the build context (keep in step with it)
+CONTEXT_DIRS=(webcheck scanner reporting migrations templates static deploy/healthcheck deploy/browser)
 
 run() {   # every command that touches Docker or the tree goes through here, so --dry-run shows the procedure
     if [ "$DRY" = 1 ]; then printf '+'; printf ' %q' "$@"; printf '\n'; else "$@"; fi
@@ -53,6 +55,14 @@ clean_tree() {   # review IR-03: tracked AND untracked files; the image must be 
     if [ -n "$dirty" ]; then
         printf '%s\n' "$dirty" | head -20 >&2
         die "the working tree is not clean (changes or untracked files above): commit them, or keep outputs such as recordings outside the tree"
+    fi
+    # review IR-11: files that .gitignore hides (build/, venv/, *.egg-info ...) but .dockerignore lets into the
+    # build context; Python caches are excluded by .dockerignore and so do not count
+    dirty=$(git status --porcelain --ignored=matching --untracked-files=all -- "${CONTEXT_DIRS[@]}" \
+        | sed -n 's/^!! //p' | grep -Ev '(^|/)__pycache__(/|$)|\.pyc$' || true)
+    if [ -n "$dirty" ]; then
+        printf '%s\n' "$dirty" | head -20 >&2
+        die "ignored files above are inside the build context: remove them (they would end up in the images)"
     fi
 }
 
@@ -138,8 +148,7 @@ record() {
 compare_step() {
     local a=${1:?usage: compare FIRST SECOND} b=${2:?usage: compare FIRST SECOND}
     [ "$DRY" = 1 ] || { [ -f "$a" ] && [ -f "$b" ]; } || die "both recordings must exist: $a, $b"
-    run host_pin compare "$a" "$b"
-    run sha256sum "$a" "$b"
+    run host_pin compare "$a" "$b"      # prints each recording's content SHA-256 (the file hashes differ by date)
     ok "the two recordings are identical (compared on this host, with the checked-out code)"
 }
 

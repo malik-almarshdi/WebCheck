@@ -224,6 +224,10 @@ def _decide_run(site, rows, site_url: str, now: datetime) -> RunCheck:
         validate_scope(list(r.scope or []), host)
     except TargetError as exc:
         return RunCheck(False, f"The authorised scope is no longer allowed ({exc}) Revoke it and ask for a new one.")
+    except public_suffix.PublicSuffixListError as exc:       # fail closed, as a refusal (review IR-13)
+        log.error("browser run refused: %s", exc)
+        return RunCheck(False, "The public suffix list could not be loaded; browser testing is refused until it is "
+                               "restored.")
     return RunCheck(True, "authorised", str(r.id), tuple(r.scope), r.third_party, bool(r.intrusive_allowed),
                     r.expires_at.isoformat())
 

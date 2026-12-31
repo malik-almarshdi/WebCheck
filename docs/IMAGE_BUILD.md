@@ -102,7 +102,8 @@ deploy/scripts/build-images.sh compare /tmp/record-A/manifest.json /tmp/record-B
 
 The comparison runs **on the host, with the checked-out code** (`webcheck/browser/pin.py`), not inside one of
 the images being compared: a tampered build host controls its own image, so its image's opinion is worth nothing
-here. Run it on the host that did **not** produce the recording you trust less, or on both. It checks, file by
+here. Run it on the host that did **not** produce the recording you trust less, or on both. It prints each
+recording's content SHA-256 (the files themselves differ by their dates) and checks, file by
 file:
 * the Playwright version and driver;
 * every Chromium and headless-shell file: hash, size, executable bit, links;
@@ -110,7 +111,7 @@ file:
 * the machine type;
 * and, as a final catch, that nothing else in the two manifests differs.
 
-It ignores only when and where each recording was made. It also prints both files' SHA-256. Any difference fails the step. Then stop and find out why
+It ignores only when and where each recording was made. Any difference fails the step. Then stop and find out why
 before going further. Each summary also prints a **content SHA-256**: the two must be equal.
 
 **What this proves, and what it does not.** Two builds on different hosts, from clean caches, downloaded the same
