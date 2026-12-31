@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+from urllib.parse import urlsplit
 import secrets
 import sys
 import tempfile
@@ -67,7 +68,13 @@ def populate(app_url: str) -> int:
         r = ana.post("/api/websites", json={"url": "http://127.0.0.1/", "project_id": pid})
         assert r.status_code in (200, 201), r.get_data(as_text=True)
         for email, role in (("bob@drill.example", "viewer"), ("cy@drill.example", "tester")):
-            assert ana.post(f"/api/projects/{pid}/members", json={"email": email, "role": role}).status_code == 201
+            # members join by invitation (SEC-04): the manager invites, the person accepts with the link
+            r = ana.post(f"/api/projects/{pid}/members", json={"email": email, "role": role})
+            assert r.status_code == 202, r.get_data(as_text=True)
+            path = urlsplit(r.get_json()["invitation"]["link"]).path
+            page = c[email].get(path).get_data(as_text=True)
+            token = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+            assert c[email].post(path, data={"csrf_token": token}).status_code == 302
         members = ana.get(f"/api/projects/{pid}/members").get_json()
         cy = next(m for m in members.get("members", []) if m.get("email") == "cy@drill.example")
         member_id = cy.get("user_id") or cy.get("id")

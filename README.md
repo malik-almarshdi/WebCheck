@@ -593,6 +593,7 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_REGISTRATION` | `open`; **`closed` in production** | `closed` hides the sign-up page; create accounts with `python -m webcheck create-user`. |
 | `WEBCHECK_REQUIRE_LOGIN` | on in production with a database; otherwise off | `1` requires signing in for the scanner and its API too: no anonymous scanning. Needs `WEBCHECK_DATABASE_URL`. `0` allows anonymous scanning. |
 | `WEBCHECK_<NAME>_FILE` | — | Any `WEBCHECK_*` variable can be read from a file instead (Docker/Kubernetes secrets, systemd credentials); setting both is refused. |
+| `WEBCHECK_BROWSER_MANIFEST` | empty | Path of the browser build manifest (`python -m webcheck browser-manifest write PATH`); browser runs refuse to start when the installed browser differs (SEC-06). |
 | `WEBCHECK_MONITORING_TOKEN` | empty | Bearer token (32+ characters) for `/healthz/details` and `/metrics`; public `/healthz` shows only ok/status. |
 | `WEBCHECK_PUBLIC_URL` | empty | The `https://` address of this installation, used in e-mailed and one-time links. Needed for e-mail and single sign-on. |
 | `WEBCHECK_REQUIRE_MFA` | `off`; **`admins` in production** | `admins` or `all`: those accounts must use two-step sign-in (TOTP). |

@@ -75,12 +75,25 @@ Columns: **Default** (development); **Production** = what production enforces or
 
 ## Identity and e-mail (added by the identity workstream)
 
-<!-- Reserved for the identity workstream, which fills in defaults and rules after merging. Announced names
-     (in its branch, not in this one): WEBCHECK_PUBLIC_URL, WEBCHECK_MAIL_BACKEND (none|smtp|file),
-     WEBCHECK_MAIL_FROM, WEBCHECK_SMTP_HOST, WEBCHECK_SMTP_PORT, WEBCHECK_SMTP_USER, WEBCHECK_SMTP_PASSWORD
-     (_FILE), WEBCHECK_SMTP_TLS, WEBCHECK_MAIL_DIR, WEBCHECK_REQUIRE_MFA (off|admins|all; production default
-     admins), WEBCHECK_PASSWORD_LOGIN, WEBCHECK_OIDC_ISSUER, WEBCHECK_OIDC_CLIENT_ID, WEBCHECK_OIDC_CLIENT_SECRET
-     (_FILE), WEBCHECK_OIDC_ALLOWED_DOMAINS, WEBCHECK_OIDC_AUTO_CREATE, WEBCHECK_OIDC_LABEL. -->
+Validated at start-up by `config._identity_settings`; every value can also be given as `<NAME>_FILE`.
+
+| Variable | Default | Production | Meaning |
+| --- | --- | --- | --- |
+| `WEBCHECK_PUBLIC_URL` | empty | `https://` required when set | Scheme and host only (e.g. `https://webcheck.example.com`). Used for every link in e-mail and for one-time links shown on screen, never the request's Host header. Required for e-mail and single sign-on. |
+| `WEBCHECK_MAIL_BACKEND` | `none` | `file` refused | `none`: nothing is sent; invitation and reset links are shown once to the manager or administrator. `smtp`: send through the server below. `file`: write `.eml` files to `WEBCHECK_MAIL_DIR` (development). Anything but `none` needs `WEBCHECK_PUBLIC_URL`. |
+| `WEBCHECK_MAIL_FROM` | empty | required with `smtp` | Sender address. |
+| `WEBCHECK_SMTP_HOST` / `WEBCHECK_SMTP_PORT` | empty / `587` (`465` with `tls`) | host required with `smtp` | Mail server. |
+| `WEBCHECK_SMTP_USER` / `WEBCHECK_SMTP_PASSWORD` | empty | `_FILE` recommended | Optional SMTP authentication. |
+| `WEBCHECK_SMTP_TLS` | `starttls` | `none` refused | `starttls`, `tls` (implicit, port 465) or `none`. Certificates verified with the system trust store. |
+| `WEBCHECK_MAIL_DIR` | empty | — | Directory for the `file` back end (created 0700; messages 0600). |
+| `WEBCHECK_REQUIRE_MFA` | `off`; **`admins` in production** | `off` logs a warning | `admins`: platform administrators must use two-step sign-in (TOTP); `all`: everyone. An account that must and has not set it up can only set it up or sign out. A second factor done at the identity provider (OIDC `amr`) counts. |
+| `WEBCHECK_PASSWORD_LOGIN` | on | — | `0` turns password sign-in off (single sign-on only); needs `WEBCHECK_OIDC_ISSUER`. |
+| `WEBCHECK_OIDC_ISSUER` | empty | `https://` | OpenID Connect issuer (discovery at `/.well-known/openid-configuration`). Needs the next two and `WEBCHECK_PUBLIC_URL`. Register `WEBCHECK_PUBLIC_URL/auth/oidc/callback` as the redirect URI. |
+| `WEBCHECK_OIDC_CLIENT_ID` / `WEBCHECK_OIDC_CLIENT_SECRET` | empty | secret via `_FILE` | Confidential client (client_secret_basic, PKCE S256). |
+| `WEBCHECK_OIDC_ALLOWED_DOMAINS` | empty (any) | recommended | Comma-separated e-mail domains that may sign in with single sign-on. |
+| `WEBCHECK_OIDC_AUTO_CREATE` | off | needs allowed domains | `1`: create an account (no project access) at the first single sign-on of an allowed domain. Off: only existing accounts (linked by verified e-mail) can sign in. |
+| `WEBCHECK_OIDC_LABEL` | `Single sign-on` | — | The button's text on the sign-in page (40 characters). |
+
 
 ## Deployment files only (deploy/)
 

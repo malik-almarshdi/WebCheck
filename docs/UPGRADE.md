@@ -63,6 +63,11 @@ schema already at its head and changes nothing) and run `python -m webcheck veri
 
 ### Verified on this branch (scratch database `webcheck_demo_upgrade`, PostgreSQL 16.15)
 
+Re-run after migration 0024 was merged (2026-12-31 10:51 UTC): `migrate` → `0024 (head)`; `alembic downgrade -1`
+→ `0023`; `alembic upgrade head` → `0024`; grants re-applied; `verify-db` exit 0. 0024's downgrade refuses
+while any account has a second factor or a single sign-on link (it would remove them). The earlier run, at
+head 0023:
+
 | Step | Result |
 | --- | --- |
 | `python -m webcheck migrate` (empty database) | head `0023`; app and worker role grants applied and meeting the policy |
@@ -74,7 +79,7 @@ schema already at its head and changes nothing) and run `python -m webcheck veri
 
 ### Which migrations are not reversible
 
-Every migration (0001–0023) has a `downgrade()`; none raises "irreversible". What differs is what a downgrade does
+Every migration (0001–0024) has a `downgrade()`; none raises "irreversible". What differs is what a downgrade does
 with data:
 
 * **Refuse when data would be lost** (`downgrade_refusal`, checked for every step before any change): 0008
