@@ -36,12 +36,12 @@ log = logging.getLogger("webcheck.app")
 
 
 def _prune_reports(directory: str) -> None:
-    """Delete saved PDF reports older than the retention period."""
-    cutoff = time.time() - REPORT_RETENTION_SECONDS
+    """Delete every saved PDF report: since SEC-09 none is written, so any copy here is left over from an
+    earlier version, outside row-level security and retention (final verification pass: all, not only old)."""
     try:
         for name in os.listdir(directory):
             path = os.path.join(directory, name)
-            if name.endswith(".pdf") and os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+            if name.endswith(".pdf") and os.path.isfile(path):
                 os.remove(path)
     except OSError:
         pass

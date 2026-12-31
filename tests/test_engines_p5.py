@@ -124,6 +124,7 @@ def test_api_engine_finds_contract_auth_error_and_speed_problems_without_changin
     assert log["skipped_unsafe"] == 1 and all(r["method"] in ("GET", "HEAD", "OPTIONS") for r in log["requests"])
     assert "1 data-changing operation(s) not run" in by["api_contract"].summary
     # final verification pass: every documented operation is listed as tested or not executed, with a reason
+    assert len(log["operations"]) == 6                                 # each operation exactly once
     ops = {o["operation"]: o for o in log["operations"]}
     assert len(ops) == 6 and sum(o["executed"] for o in ops.values()) == 5
     assert [o["reason"] for o in ops.values() if not o["executed"]] == ["data-changing; not authorised for this website"]

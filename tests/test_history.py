@@ -89,7 +89,7 @@ def test_score_is_stored_with_each_completed_scan(ana, db, site, script):
     sid = run(ana, db, wid, script, [TITLE])
     with db.session() as s:
         row = s.get(Scan, sid)
-    assert row.health_score == round((85 * 100 + 15 * 90) / 100) and row.score_version == 2
+    assert row.health_score == round((85 * 100 + 15 * 90) / 100) and row.score_version == 3
     assert row.score_breakdown["grade"] == "Excellent"
     assert ana.get(f"/api/scan/{sid}").get_json()["scan"]["health_score"] == row.health_score
 

@@ -192,16 +192,18 @@ def test_pdf_concurrent_downloads_keep_no_copy_on_disk(client, site, tmp_path):
     assert os.listdir(tmp_path) == []
 
 
-def test_old_reports_are_pruned(tmp_path):
-    from app import REPORT_RETENTION_SECONDS, _prune_reports
+def test_leftover_reports_are_all_pruned(tmp_path):
+    """SEC-09: no PDF copy is written any more, so every copy found at start is a leftover, old or new (FR-08)."""
+    from app import _prune_reports
     old = tmp_path / "old.pdf"
     new = tmp_path / "new.pdf"
-    old.write_bytes(b"%PDF-")
-    new.write_bytes(b"%PDF-")
-    past = time.time() - REPORT_RETENTION_SECONDS - 60
+    keep = tmp_path / "notes.txt"
+    for f in (old, new, keep):
+        f.write_bytes(b"%PDF-")
+    past = time.time() - 2 * 24 * 3600
     os.utime(old, (past, past))
     _prune_reports(str(tmp_path))
-    assert not old.exists() and new.exists()
+    assert not old.exists() and not new.exists() and keep.exists()
 
 
 # ---------------------------------------------------------------- PDF content

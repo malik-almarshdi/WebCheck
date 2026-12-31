@@ -70,7 +70,7 @@ class CheckResult:
         status = self.final_status()
         summary = self.summary
         if status == SKIPPED and self.status == PASSED:
-            summary = f"Not tested: nothing to test ({summary})"
+            summary = f"Not tested — {summary}"
         d = {
             "check_id": self.check_id,
             "name": self.name,

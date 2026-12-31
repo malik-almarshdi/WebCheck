@@ -83,8 +83,11 @@ class HistoryService:
         return {
             "scan_id": scan.id, "previous_scan_id": prev.id if prev else None,
             "score": scan.health_score, "previous_score": prev.health_score if prev else None,
+            # scores of different formula versions are not compared (final verification pass: v3)
             "score_change": (scan.health_score - prev.health_score)
-            if prev and scan.health_score is not None and prev.health_score is not None else None,
+            if prev and scan.health_score is not None and prev.health_score is not None
+            and scan.score_version == prev.score_version else None,
+            "score_versions_differ": bool(prev and prev.score_version != scan.score_version),
             "counts": {"new": len(new), "resolved": len(resolved), "recurring": len(recurring),
                        "open": len(cur)},
             "new": new[:LIST_LIMIT], "resolved": resolved[:LIST_LIMIT], "recurring": recurring[:LIST_LIMIT],

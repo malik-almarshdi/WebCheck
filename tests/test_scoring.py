@@ -75,7 +75,7 @@ def test_overall_is_the_weighted_average():
 def test_open_high_or_critical_findings_cap_the_score():
     """Version 2 (QA phase): the demo shop with nine High security findings scored 92, "Excellent"."""
     s = compute(result([f("page_title", "SEO", "high", "a"), f("page_title", "SEO", "high", "b")]))
-    assert s["version"] == 2 and s["score"] == 69 and s["grade"] == "Needs work" and "Capped at 69" in s["explanation"]
+    assert s["version"] == 3 and s["score"] == 69 and s["grade"] == "Needs work" and "Capped at 69" in s["explanation"]
     s = compute(result([f("xss_indicators", "Security", "high", "x")]))        # an extended check counts too
     assert s["score"] == 74 and cat(s, "seo")["score"] == 100
     s = compute(result([f("sqli_indicators", "Security", "critical", "y")]))

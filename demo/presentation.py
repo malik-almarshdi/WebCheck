@@ -89,7 +89,21 @@ def shop(port: int, fixed: bool, env: dict, ca=True) -> subprocess.Popen:
     raise SystemExit(f"demo shop on port {port} did not start")
 
 
+def _demo_databases_only() -> None:
+    """The same rule as presentation.sh, repeated here so this script never writes to another database when run
+    on its own (independent review FR-07): local, no query options, named webcheck_demo*."""
+    from sqlalchemy.engine import make_url
+    for key in ("WEBCHECK_DATABASE_URL", "WEBCHECK_OWNER_DATABASE_URL"):
+        if not os.environ.get(key):
+            raise SystemExit(f"{key} is not set; run demo/presentation.sh")
+        u = make_url(os.environ[key])
+        if u.query or (u.host or "localhost") not in ("127.0.0.1", "localhost", "::1") \
+                or not (u.database or "").startswith("webcheck_demo"):
+            raise SystemExit(f"{key}: only a local database named webcheck_demo* is accepted")
+
+
 def main(argv=None) -> int:
+    _demo_databases_only()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--webcheck", required=True)
     ap.add_argument("--ca", default=None, help="the lab CA when WebCheck serves HTTPS")

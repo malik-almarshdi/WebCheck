@@ -345,7 +345,7 @@ class ExtendedEngine:
                        "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api,
                        "operations_documented": len(ops),
                        "operations_executed": sum(1 for o in ops if o.get("executed")),
-                       "operations": ops[:200]}
+                       "operations": ops[:200], "operations_not_listed": max(0, len(ops) - 200)}
         self._add(scan_id, "json", "API requests and responses - no credential values", exchange, secrets)
 
     def _assets(self, scan_id, target, inventories, checks, meta, secrets=()):

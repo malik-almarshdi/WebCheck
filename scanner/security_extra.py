@@ -115,8 +115,8 @@ def check_transport(client, url: str, first) -> CheckResult:
                                 evidence=f"{days} day(s) left"))
     return CheckResult("transport_security", "Transport security (TLS)", "Security",
                        status_from_findings(findings),
-                       f"Certificate valid for {days} more day(s)" if days is not None else "Certificate not checked",
-                       findings)
+                       f"Certificate valid for {days} more day(s)" if days is not None
+                       else "Certificate could not be read", findings, tested=0 if days is None else 1)
 
 
 def _certificate_days_left(host, port, first):
@@ -218,11 +218,14 @@ def check_reflection(client, pages: list[str]) -> CheckResult:
     findings = []
     token = "wc" + secrets.token_hex(4)
     marker = f'{token}\'"><wc{token}>'
-    tried = 0
+    tried = answered = 0                                 # answered: probes that got a response (final verification)
     for page, name in _probe_targets(pages)[:30]:
         res = client.fetch(_with_param(page, name, marker))
         tried += 1
-        if res.error or not res.is_html:
+        if res.error or res.status_code is None:
+            continue
+        answered += 1
+        if not res.is_html:
             continue
         body = res.body.decode("utf-8", "replace")
         scripts = " ".join(SCRIPT_BLOCK.findall(body))
@@ -254,12 +257,14 @@ def check_reflection(client, pages: list[str]) -> CheckResult:
         if len(findings) >= 6:
             break
     return CheckResult("xss_indicators", "Reflected input (XSS indicators)", "Security",
-                       status_from_findings(findings), f"{tried} page(s) probed with a harmless marker", findings, tested=tried)
+                       status_from_findings(findings), f"{answered} page(s) probed with a harmless marker"
+                       + (f" ({tried - answered} probe(s) got no response)" if tried > answered else ""),
+                       findings, tested=answered)
 
 
 def check_db_errors(client, pages: list[str]) -> CheckResult:
     findings, leaks = [], []
-    tried = 0
+    tried = answered = 0
     seen = set()
     for page in [p for p in pages if urlsplit(p).query][:10]:
         if (urlsplit(page).path, tuple(sorted(k for k, _ in parse_qsl(urlsplit(page).query)))) in seen:
@@ -273,6 +278,9 @@ def check_db_errors(client, pages: list[str]) -> CheckResult:
             mutated = params[:i] + [(k, (v or "1") + "'")] + params[i + 1:]
             res = client.fetch(urlunsplit((p.scheme, p.netloc, p.path, urlencode(mutated), "")))
             tried += 1
+            if res.error or res.status_code is None:
+                continue
+            answered += 1
             body = (res.body or b"")[:200_000].decode("utf-8", "replace")
             m = DB_ERRORS.search(body)
             t = STACK_TRACE.search(body)
@@ -292,7 +300,9 @@ def check_db_errors(client, pages: list[str]) -> CheckResult:
                     evidence=m.group(0)[:120], locations=[{"page": page, "where": f"parameter {k}"}]))
                 break
     out = CheckResult("sqli_indicators", "Database error disclosure (SQL injection indicators)", "Security",
-                      status_from_findings(findings), f"{tried} probe(s)", findings, tested=tried)
+                      status_from_findings(findings),
+                      f"{answered} probe(s)" + (f" ({tried - answered} got no response)" if tried > answered else ""),
+                      findings, tested=answered)
     out.extra = leaks                                    # reported under information disclosure
     return out
 
@@ -320,7 +330,7 @@ def check_boolean_sqli(client, pages: list[str], limit: int = 6) -> CheckResult:
     always-false condition appended, twice with different numbers. Injection is indicated when the true condition
     gives exactly the original page and the false one a different page, both times. Only AND is used, which can
     only narrow a query, never OR (which could widen an UPDATE or DELETE); GET requests only."""
-    findings, tried, skipped, seen = [], 0, 0, set()
+    findings, tried, skipped, failed, seen = [], 0, 0, 0, set()
     for page in [p for p in pages if urlsplit(p).query]:
         if len(seen) >= limit or len(findings) >= 3:
             break
@@ -339,7 +349,10 @@ def check_boolean_sqli(client, pages: list[str], limit: int = 6) -> CheckResult:
                 return res.status_code, _text_without(res.body or b"", value)
             base, again = get(v), get(v)
             tried += 2
-            if base is None or base != again:
+            if base is None or again is None:
+                failed += 1                              # no response: not judged
+                continue
+            if base != again:
                 skipped += 1                             # the page changes by itself: not judged
                 continue
             kinds = ["number", "text"] if v.isdigit() else ["text"]
@@ -362,10 +375,12 @@ def check_boolean_sqli(client, pages: list[str], limit: int = 6) -> CheckResult:
                         "Use parameterised queries for every value.", evidence="; ".join(evidence)[:400],
                         locations=[{"page": page, "where": f"parameter {k} ({kind} context)"}]))
                     break
-    summary = f"{len(seen)} parameter(s) tested with true/false conditions ({tried} requests)" + \
-        (f"; {skipped} skipped because the page changes on every load" if skipped else "")
+    judged = len(seen) - skipped - failed
+    summary = f"{judged} of {len(seen)} parameter(s) tested with true/false conditions ({tried} requests)" + \
+        (f"; {skipped} skipped because the page changes on every load" if skipped else "") + \
+        (f"; {failed} not judged because the page did not answer" if failed else "")
     return CheckResult("sqli_boolean", "Boolean-based SQL injection", "Security", status_from_findings(findings),
-                       summary, findings, tested=len(seen) - skipped)
+                       summary, findings, tested=judged)
 
 
 LIMIT_WORDS = re.compile(r"too many|rate.?limit|try again (later|in)|temporarily (locked|blocked)|account (is )?locked|"
@@ -492,7 +507,7 @@ def check_exposed_files(client, url: str) -> CheckResult:
     p = urlsplit(url)
     root = urlunsplit((p.scheme, p.netloc, "/", "", ""))
     missing = client.fetch(urlunsplit((p.scheme, p.netloc, f"/webcheck-missing-{secrets.token_hex(4)}", "", "")))
-    findings, tried = [], 0
+    findings, tried, answered = [], 0, 0
     # a site that answers success for every path (a single-page app's catch-all) is still judged: an answer that
     # is the same as the missing page's is ignored, anything else is looked at (QA phase: Juice Shop's /ftp
     # listing and /metrics were never examined, because the check stopped here)
@@ -509,7 +524,10 @@ def check_exposed_files(client, url: str) -> CheckResult:
         target = urljoin(root, path)
         res = client.fetch(target)
         tried += 1
-        if res.error or res.status_code != 200:
+        if res.error or res.status_code is None:
+            continue
+        answered += 1
+        if res.status_code != 200:
             continue
         if soft and _same_page((res.body or b"")[:200_000], soft_body):
             continue                                    # the catch-all page, not the file
@@ -529,9 +547,10 @@ def check_exposed_files(client, url: str) -> CheckResult:
                                 "Remove the file or directory from the web root, or block it in the server.",
                                 evidence=body[:120].replace("\n", " ")))
     return CheckResult("exposed_files", "Exposed sensitive files", "Security", status_from_findings(findings),
-                       f"{tried} well-known path(s) checked" + ("; missing pages answer success, so answers equal to "
+                       f"{answered} well-known path(s) checked"
+                       + (f" ({tried - answered} got no response)" if tried > answered else "") + ("; missing pages answer success, so answers equal to "
                                                                "the missing page were ignored" if soft else ""),
-                       findings, tested=tried)
+                       findings, tested=answered)
 
 
 def _same_page(a: bytes, b: bytes) -> bool:
@@ -552,7 +571,7 @@ REDIRECT_PROBE = "https://webcheck-redirect-probe.invalid/"
 def check_open_redirect(client, pages: list[str]) -> CheckResult:
     """Parameters that look like redirect targets get an outside address; a Location pointing there is reported.
     The redirect is never followed (the probe host does not exist by design)."""
-    findings, tried = [], 0
+    findings, tried, answered = [], 0, 0
     candidates = [(page, name) for page, name in _probe_targets(pages)
                   if REDIRECT_PARAMS.match(name) or dict(parse_qsl(urlsplit(page).query)).get(name, "").startswith(
                       ("http://", "https://", "/"))]       # chosen first, then capped (round 5: none were reached)
@@ -565,6 +584,8 @@ def check_open_redirect(client, pages: list[str]) -> CheckResult:
         for value in variants:
             res = client.api_request(_with_param(page, name, value), "GET")
             tried += 1
+            if res.error is None and res.status_code is not None:
+                answered += 1
             loc = (res.headers or {}).get("Location", "") if res.error is None else ""
             if res.status_code in (301, 302, 303, 307, 308) and \
                     urlsplit(loc).hostname == "webcheck-redirect-probe.invalid":
@@ -577,7 +598,8 @@ def check_open_redirect(client, pages: list[str]) -> CheckResult:
                                     evidence=f"{name}={value[:150]} → {res.status_code} Location: {loc[:120]}",
                                     locations=[{"page": page, "where": f"query parameter {name}"}]))
     return CheckResult("open_redirect", "Open redirect", "Security", status_from_findings(findings),
-                       f"{tried} redirect-like parameter(s) probed", findings, tested=tried)
+                       f"{answered} redirect probe(s) answered" + (f" of {tried} sent" if tried > answered else ""),
+                       findings, tested=answered)
 
 
 def check_error_handling(client, url: str) -> CheckResult:

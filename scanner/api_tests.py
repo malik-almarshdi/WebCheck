@@ -387,8 +387,6 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                     "authenticated": authed})
         return res, ms
 
-    for path, method, _op, _p in ops[MAX_OPERATIONS:]:
-        op_record(path, method, False, reason=f"over the limit of {MAX_OPERATIONS} operations per scan")
     for n_op, (path, method, op, params) in enumerate(ops[:MAX_OPERATIONS]):
         if stop is not None and stop.is_set():
             for p2, m2, _o, _q in ops[n_op:MAX_OPERATIONS]:
@@ -427,7 +425,9 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                 res, ms = call(method, url2, {**extra2, **auth_headers}, body)
                 url, extra = url2, extra2
         label = f"{method.upper()} {path}"
-        op_record(path, method, True, res.status_code, f"request failed: {res.error}"[:120] if res.error else None)
+        # a request that got no answer was attempted, not tested
+        op_record(path, method, res.error is None, res.status_code,
+                  f"attempted, no response: {res.error}"[:120] if res.error else None)
         if res.error:
             contract.append(Finding("api_contract", "API request failed", "API", MEDIUM, url,
                                     f"{label} could not be completed: {res.error}", "Check that the API is reachable."))
@@ -470,8 +470,8 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         secured = op.get("security", global_security)
         optional = isinstance(secured, list) and any(s == {} for s in secured)     # "{}" = anonymous allowed
         if secured and not optional and method in SAFE and res.status_code < 400:
-            auth_probes += 1
             anon, _ = call(method, url, extra)
+            auth_probes += anon.error is None and anon.status_code is not None
             if anon.error is None and anon.status_code is not None and anon.status_code < 400:
                 same = _same_data(anon.body, res.body)
                 if same:
@@ -497,8 +497,8 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                          else "Basic d2ViY2hlY2s6aW52YWxpZA==" if v.lower().startswith("basic ")
                          else "session=webcheck-invalid" if k.lower() == "cookie" else "webcheck-invalid-credential")
                      for k, v in auth_headers.items()}
-            auth_probes += 1
             bad, _ = call(method, url, {**extra, **wrong}, record=True, forced_anon=True)
+            auth_probes += bad.error is None and bad.status_code is not None
             if bad.error is None and bad.status_code is not None and bad.status_code < 400 and \
                     _same_data(bad.body, res.body):
                 auth.append(Finding("api_auth", "Protected operation accepts an invalid credential", "API", HIGH, url,
@@ -509,9 +509,9 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         if secured and not optional and method in SAFE and res.status_code < 400 and cors_probes < 5 and not any(
                 fi.check_id == "cors" for fi in auth):
             cors_probes += 1
-            auth_probes += 1
             from .security_extra import CORS_PROBE_ORIGIN
             cr, _ = call(method, url, {**extra, **auth_headers, "Origin": CORS_PROBE_ORIGIN})
+            auth_probes += cr.error is None and cr.status_code is not None
             h = {k.lower(): v for k, v in (cr.headers or {}).items()} if cr.error is None else {}
             if h.get("access-control-allow-origin") == CORS_PROBE_ORIGIN:
                 creds = h.get("access-control-allow-credentials", "").lower() == "true"
@@ -530,7 +530,6 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
             auth += _neighbour_objects(call, base, path, params, resolve, effective, extra, auth_headers, res, label,
                                        site, standard_account)
             idor_probes += 1
-            auth_probes += 1
         # malformed parameters: integers given text
         for p in params:
             schema = resolve(p.get("schema") or {"type": p.get("type")})
@@ -538,8 +537,8 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                 bad, _ = build_request(base, path, params, resolve, {**(examples or {}), p.get("name"): "not-a-number"})
                 if origin_of(bad) != site:
                     break
-                error_probes += 1
                 r2, _ = call(method, bad, {**extra, **auth_headers})
+                error_probes += r2.error is None and r2.status_code is not None
                 if r2.error is None and r2.status_code is not None and r2.status_code >= 500:
                     errors.append(Finding("api_errors", "Malformed input causes a server error", "API", MEDIUM, bad,
                                           f"{label}: parameter '{p.get('name')}' given text instead of a number "
@@ -547,6 +546,8 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                           "Validate input and answer 400 with a clear message.",
                                           evidence=f"HTTP {r2.status_code}"))
                 break
+    for path, method, _op, _p in ops[MAX_OPERATIONS:]:           # after the ones that ran, in specification order
+        op_record(path, method, False, reason=f"over the limit of {MAX_OPERATIONS} operations per scan")
     # unknown path
     probe = f"{base}/webcheck-nonexistent-{secrets.token_hex(4)}"
     r404, _ = call("get", probe, auth_headers)
@@ -568,14 +569,15 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                   "Return generic error bodies; log details server-side.", evidence=m.group(0)[:120]))
     log["skipped_unsafe"] = skipped_unsafe
     not_run = sum(1 for o in log["operations"] if not o["executed"])
-    other = not_run - skipped_unsafe
-    note = f"{called} of {len(ops)} documented operation(s) called" + \
+    other = not_run - skipped_unsafe                     # includes requests that got no answer
+    executed = len(log["operations"]) - not_run
+    note = f"{executed} of {len(ops)} documented operation(s) called" + \
         (f"; {skipped_unsafe} data-changing operation(s) not run (not authorised)" if skipped_unsafe else "") + \
         (f"; {other} other operation(s) not executed (see the API log)" if other else "")
     avg = round(sum(timings) / len(timings)) if timings else 0
     checks = [spec_check,
               CheckResult("api_contract", "API status codes and response schemas", "API",
-                          status_from_findings(contract), note, contract, tested=called),
+                          status_from_findings(contract), note, contract, tested=executed),
               CheckResult("api_auth", "API authentication and authorisation", "API", status_from_findings(auth),
                           "Protected operations retried without credentials", auth, tested=auth_probes),
               CheckResult("api_errors", "API error handling and input validation", "API",

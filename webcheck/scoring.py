@@ -51,11 +51,14 @@ asset audit) appear with their own results and in the report's risk rating, not 
 
 Cancelled or partial scans are not scored. ``SCORE_VERSION`` is stored with
 every score, so a future change of the formula never silently changes the
-meaning of old scores.
+meaning of old scores; history does not compare scores of different versions.
+
+Version 3 (final verification pass): a check that tested nothing (no pages, images, links…) is "Not
+tested", so a category whose checks all had nothing to test is "not measured" instead of scoring 100.
 """
 from __future__ import annotations
 
-SCORE_VERSION = 2
+SCORE_VERSION = 3
 CAPS = {"critical": 49, "high": 74}          # the most the overall score can be with one such finding
 
 
@@ -137,8 +140,10 @@ def compute(result: dict) -> dict | None:
         cat_findings = [f for f in findings if f_filter(f)]
         lost, rows = _deductions(cat_findings)
         if not measured:
+            nothing = any(c_filter(c) and str(c.get("summary", "")).startswith("Not tested") for c in checks)
             score, why = None, "Not measured: the website was not available, so this was not checked." if not site_up \
-                else "Not measured: this check did not run in this scan."
+                else "Not measured: nothing to measure in this scan (no pages, images or links of this kind)." \
+                if nothing else "Not measured: this check did not run in this scan."
         elif key == "availability" and not site_up:
             score = 0
             why = f"The website was not available during the scan ({availability.get('state_label') or availability.get('state') or 'unknown state'})."

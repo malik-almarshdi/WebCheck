@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from .findings import INFO, LOW, CheckResult, Finding, status_from_findings
+from .findings import INFO, LOW, SKIPPED, CheckResult, Finding, status_from_findings
 
 HEADERS = [
     {
@@ -63,6 +63,7 @@ def check_security_headers(final_url: str, headers: dict) -> list[CheckResult]:
                 locations=[{"page": final_url, "where": "HTTP response headers of this page"}],
             ))
             check.summary = "Not applicable over HTTP"
+            check.tested = 0          # nothing to judge without HTTPS: never "passed" (final verification)
         elif spec["id"] == "xfo" and "frame-ancestors" in csp.lower():
             check.summary = "Covered by CSP frame-ancestors"
         else:
@@ -74,5 +75,7 @@ def check_security_headers(final_url: str, headers: dict) -> list[CheckResult]:
             ))
             check.summary = "Missing"
         check.status = status_from_findings(check.findings)
+        if check.tested == 0:
+            check.status = SKIPPED    # the Info note stays with the check; HTTPS itself is judged by "HTTPS in use"
         checks.append(check)
     return checks
