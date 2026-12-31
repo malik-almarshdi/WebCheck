@@ -40,6 +40,8 @@ CLASS_OF = {
     "page_speed": "performance",
     "browser_console": "other", "browser_network": "other", "responsive_layout": "accessibility",
     "https": "headers", "licences": "other",
+    # QA phase: check ids added to WebCheck after the blind benchmark was scored (the ground truth is unchanged)
+    "sqli_boolean": "sqli", "dom_xss": "xss", "idor": "idor", "login_rate_limit": "rate_limiting",
 }
 # classes whose finding is legitimately reported once for the site (headers on the start page, a library loaded
 # on every page). info_disclosure is NOT site-wide: a version banner must not count as finding an exposed .env

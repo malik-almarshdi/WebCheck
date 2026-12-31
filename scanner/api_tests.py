@@ -248,6 +248,74 @@ def _same_data(anon: bytes | None, authed: bytes | None) -> bool:
     return _shape(ja) == _shape(jb) and has_data(ja)
 
 
+OWNER_KEYS = ("user_id", "userid", "owner", "owner_id", "account_id", "customer_id", "member_id", "created_by",
+              "guest_id", "guest")
+
+
+def _owner(value):
+    """An owner field of a JSON object (top level or under "data"), if there is one."""
+    for obj in (value, value.get("data") if isinstance(value, dict) else None):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if str(k).lower().replace("-", "_") in OWNER_KEYS and isinstance(v, (int, str)):
+                    return f"{k}={v}"
+    return None
+
+
+def _json(res):
+    try:
+        return json.loads((res.body or b"").decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_headers, res, label, site):
+    """The same GET for the neighbouring integer ids, with this credential; a neighbour that answers with data is
+    retried without credentials (public data is not an IDOR). High when both objects name different owners,
+    otherwise a candidate to verify. Read-only: at most two neighbours."""
+    out = []
+    for p in params:
+        schema = resolve(p.get("schema") or {"type": p.get("type")})
+        if p.get("in") != "path" or schema.get("type") != "integer":
+            continue
+        own_url, _ = build_request(base, path, params, resolve, examples)
+        try:
+            own_id = int(dict(examples or {}).get(p.get("name")) or _param_value(p, resolve))
+        except (TypeError, ValueError):
+            continue
+        own = _json(res)
+        for nid in [n for n in (own_id + 1, own_id - 1) if n > 0]:
+            url, _ = build_request(base, path, params, resolve, {**(examples or {}), p.get("name"): str(nid)})
+            if origin_of(url) != site:
+                return out
+            r2, _ = call("get", url, {**extra, **auth_headers})
+            val = _json(r2) if r2.error is None and r2.status_code == 200 else None
+            if val in (None, {}, []) or (isinstance(val, dict) and val.get("data") in ({}, [])):
+                continue
+            anon, _ = call("get", url, extra)
+            if anon.error is None and anon.status_code is not None and anon.status_code < 400:
+                continue                                       # public: readable without any credential
+            mine, theirs = _owner(own), _owner(val)
+            if mine and theirs and mine == theirs:
+                continue
+            if mine and theirs:
+                out.append(Finding("idor", "API returns another user's object (IDOR)", "API", HIGH, url,
+                                   f"{label} with id {nid} answered 200 with an object owned by {theirs}; the "
+                                   f"credential's own object ({own_url}) is owned by {mine}.",
+                                   "Check object ownership on the server for every request by id.",
+                                   evidence=f"own {mine}; id {nid}: {theirs}; anonymous HTTP {anon.status_code}"))
+            else:
+                out.append(Finding("idor", "Neighbouring API object readable (possible IDOR)", "API", MEDIUM, url,
+                                   f"{label} with id {nid} (not the example id) answered 200 with data to this "
+                                   f"credential and {anon.status_code} without one. Whether it belongs to someone "
+                                   "else could not be told from the answer: verify manually.",
+                                   "Check object ownership on the server for every request by id.",
+                                   evidence=f"id {nid}: HTTP 200 (JSON); anonymous HTTP {anon.status_code}"))
+            return out
+        return out
+    return out
+
+
 def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | None = None,
                   allow_unsafe: bool = False, stop=None, anon_client=None,
                   examples: dict | None = None) -> tuple[list[CheckResult], dict]:
@@ -290,6 +358,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
     auth_headers = dict(auth_headers or {})
 
     cors_probes = 0
+    idor_probes = 0
 
     def call(method, url, headers=None, body=None, record=True, forced_anon=False):
         if origin_of(url) != site:                         # never anywhere but the authorised origin (P5R-03)
@@ -423,6 +492,13 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                     "Allow only known origins; never reflect the request's Origin.",
                                     evidence=f"Origin: {CORS_PROBE_ORIGIN} → ACAO {h.get('access-control-allow-origin')}; "
                                              f"credentials {h.get('access-control-allow-credentials', 'absent')}"))
+        # object-level authorisation (QA phase; blind benchmark D10, the shop's private orders): an integer id in the
+        # path, with this credential, for the neighbouring ids; once more without credentials for any that answer
+        if auth_headers and method == "get" and res.status_code == 200 and idor_probes < 6 and \
+                not any(fi.check_id == "idor" and fi.url.startswith(base + path.split("{", 1)[0]) for fi in auth):
+            auth += _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_headers, res, label,
+                                       site)
+            idor_probes += 1
         # malformed parameters: integers given text
         for p in params:
             schema = resolve(p.get("schema") or {"type": p.get("type")})

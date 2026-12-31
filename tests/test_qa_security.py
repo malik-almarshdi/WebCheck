@@ -92,3 +92,14 @@ def test_sec09_pdf_download_keeps_no_copy_on_disk():
 def test_sec11_sandbox_binds_only_the_public_certificates():
     from webcheck.browser.sandbox import ETC_FILES
     assert "ssl" not in ETC_FILES and "ssl/certs" in ETC_FILES
+
+
+def test_brand_suffix_and_tagline_are_settings_off_by_default(tmp_path):
+    from config import load_settings
+    from reporting.context import report_context
+    assert load_settings({}).brand_suffix is None and load_settings({}).brand_tagline is None
+    s = load_settings({"WEBCHECK_BRAND_SUFFIX": "by Example\x07", "WEBCHECK_BRAND_TAGLINE": "Quality platform"})
+    assert (s.brand_suffix, s.brand_tagline) == ("by Example", "Quality platform")
+    result = {"summary": {"severity_counts": {}}, "findings": [], "checks": []}
+    assert report_context(result)["product"] == "WebCheck"
+    assert report_context(result, brand={"suffix": "by Example"})["product"] == "WebCheck by Example"

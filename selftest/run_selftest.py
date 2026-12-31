@@ -32,7 +32,16 @@ import time
 
 import requests
 
-WC = "http://127.0.0.1:5000"
+WC = os.environ.get("WEBCHECK_SELFTEST_URL", "http://127.0.0.1:5000").rstrip("/")
+CA = os.environ.get("WEBCHECK_SELFTEST_CA") or True        # the lab CA when WebCheck serves HTTPS (QA phase)
+COOKIE = "__Host-session" if WC.startswith("https://") else "session"
+
+
+def _session():
+    s = requests.Session()
+    s.trust_env = False
+    s.verify = CA
+    return s
 VULN, FIXED = "http://127.0.0.1:8801", "http://127.0.0.1:8802"
 PW = "Selftest-" + secrets.token_urlsafe(10)
 # one start page per role: four website records of one instance need four addresses (a query string such as
@@ -42,8 +51,7 @@ START = {"owner": "/", "admin": "/overview", "tester": "/websites", "viewer": "/
 
 class Client:
     def __init__(self, email):
-        self.email, self.s = email, requests.Session()
-        self.s.trust_env = False
+        self.email, self.s = email, _session()
         self.s.headers["Origin"] = WC
 
     def csrf(self, path):
@@ -60,7 +68,7 @@ class Client:
     def login(self):
         self.s.post(WC + "/login", data={"csrf_token": self.csrf("/login"), "email": self.email, "password": PW},
                     timeout=30)
-        self.cookie_before = self.s.cookies.get("session")
+        self.cookie_before = self.s.cookies.get(COOKIE)
         return self
 
     def api(self, method, path, expect=None, **kw):
@@ -91,8 +99,7 @@ def script_checks(c, outsider, pid, qpid, qsite):
         out.append({"source": "self-test script", "area": area, "check": name, "passed": bool(ok), "detail": detail})
     # rate limiting on sign-in (a throwaway address; the lockout is per address)
     victim = f"ratelimit-{secrets.token_hex(3)}@example.test"
-    s = requests.Session()
-    s.trust_env = False
+    s = _session()
     codes = []
     for _ in range(14):
         tok = re.search(r'name="csrf_token" value="([^"]+)"', s.get(WC + "/login").text).group(1)
@@ -138,8 +145,7 @@ def script_checks(c, outsider, pid, qpid, qsite):
     rec("Tenant isolation", "Outsider cannot see the self-test project", code == 404, f"HTTP {code}")
     code, _ = outsider.api("PATCH", f"/api/websites/{c['ids']['site_viewer']}", json={"name": "pwned"})
     rec("Tenant isolation", "Outsider cannot rename another project's website", code == 404, f"HTTP {code}")
-    anon = requests.Session()
-    anon.trust_env = False
+    anon = _session()
     r = anon.get(WC + f"/api/projects/{pid}")
     rec("Authentication", "Anonymous API request refused", r.status_code in (401, 302), f"HTTP {r.status_code}")
     # input validation (server side)
@@ -169,7 +175,8 @@ def script_checks(c, outsider, pid, qpid, qsite):
     cookie = t.cookie_before
 
     def replay():
-        r = requests.get(WC + "/api/projects", cookies={"session": cookie}, timeout=30, allow_redirects=False)
+        r = requests.get(WC + "/api/projects", cookies={COOKIE: cookie}, timeout=30, allow_redirects=False,
+                         verify=CA)
         return r.status_code
     before = replay()                                   # the very cookie, replayed on its own, works now …
     t.s.post(WC + "/logout", data={"csrf_token": t.csrf("/overview")}, timeout=30)
@@ -247,8 +254,8 @@ def main(argv=None) -> int:
     api_creds = {}
     for r in ("tester", "viewer"):
         api_client = Client(c[r].email).login()           # a session of its own for the API engine
-        cookie = api_client.s.cookies.get("session") or api_client.s.cookies.get("__Host-session")
-        api_creds[r] = cred(f"WebCheck {r} API session", "cookie", {"origin": WC, "name": "session", "value": cookie})
+        cookie = api_client.s.cookies.get(COOKIE)
+        api_creds[r] = cred(f"WebCheck {r} API session", "cookie", {"origin": WC, "name": COOKIE, "value": cookie})
         sites[f"api_{r}"] = site(f"WebCheck API as {r}", f"{WC}/api/openapi.json?as={r}", {
             "security_probes": False, "credential_id": api_creds[r], "api_spec_url": WC + "/api/openapi.json"})
 
@@ -270,7 +277,9 @@ def main(argv=None) -> int:
         bench[f"{kind}_{label}"] = site(f"Benchmark {kind} ({label})", base + "/", {
             "browser": True, "security_probes": True, "credential_id": cid, "login_url": base + "/login",
             "restricted_paths": ["/admin"] if kind == "shop" else
-            [p for p in os.environ.get("WEBCHECK_BLIND_RESTRICTED", "").split(",") if p]})
+            [p for p in os.environ.get("WEBCHECK_BLIND_RESTRICTED", "").split(",") if p],
+            # the opt-in sign-in rate-limit probe on the blind benchmark (its ground truth lists a missing limit)
+            **({"rate_limit_probe": True} if kind == "blind" else {})})
         tid = cred(f"{kind} {label} API token", "bearer_token", {"origin": base, "token": token})
         bench[f"{kind}_api_{label}"] = site(f"Benchmark {kind} API ({label})", base + "/api/openapi.json", {
             "security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json"})

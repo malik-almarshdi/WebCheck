@@ -193,7 +193,7 @@ def _recommendations(findings: list[dict]) -> list[tuple[str, str, str, int]]:
 
 
 def generate_pdf(result: dict, output_path, *, changes=None, reviews=None, evidence=None, org_name=None,
-                 scan_id=None):
+                 scan_id=None, brand=None):
     """Render ``result`` to a PDF. ``output_path`` may be a file path or a binary file object.
 
     Phase 9: with the scan's comparison, reviews and evidence (all optional) the report adds an executive
@@ -201,19 +201,21 @@ def generate_pdf(result: dict, output_path, *, changes=None, reviews=None, evide
     evidence index and limitations."""
     from reporting.context import report_context
     ctx = report_context(result, changes=changes, reviews=reviews, evidence=evidence, org_name=org_name,
-                         scan_id=scan_id)
+                         scan_id=scan_id, brand=brand)
     if isinstance(output_path, (str, os.PathLike)):
         os.makedirs(os.path.dirname(os.fspath(output_path)) or ".", exist_ok=True)
     s = _styles()
     doc = SimpleDocTemplate(output_path, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
                             topMargin=20 * mm, bottomMargin=18 * mm,
-                            title="WebCheck Website Quality Report", author="WebCheck")
+                            title=f"{ctx['product']} Website Quality Report", author=ctx["product"])
     summary = result["summary"]
     avail = result["availability"]
     story = []
 
     # ---- Cover block ---------------------------------------------------------------
     story.append(Spacer(1, 4 * mm))
+    story.append(Paragraph(escape(ctx["product"]) + (f" · {escape(ctx['tagline'])}" if ctx.get("tagline") else ""),
+                           s["subtitle"]))
     story.append(Paragraph("Website Quality Report", s["title"]))
     story.append(Spacer(1, 3 * mm))
     story.append(_url(result["target_url"], ParagraphStyle("cu", parent=s["subtitle"], fontSize=12,

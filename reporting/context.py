@@ -27,7 +27,8 @@ def risk_rating(counts: dict) -> tuple[str, str]:
     return "Minimal", "No issues above informational were found by the checks that ran."
 
 
-def report_context(result: dict, *, changes=None, reviews=None, evidence=None, org_name=None, scan_id=None) -> dict:
+def report_context(result: dict, *, changes=None, reviews=None, evidence=None, org_name=None, scan_id=None,
+                   brand=None) -> dict:
     from webcheck.store import fingerprint
     reviews = reviews or {}
     counts = result.get("summary", {}).get("severity_counts", {})
@@ -41,7 +42,10 @@ def report_context(result: dict, *, changes=None, reviews=None, evidence=None, o
     top = [f for f in findings if f["severity"] in ("critical", "high")][:8]
     coverage = result.get("coverage") or catalogue.coverage(result.get("checks", []))
     by_auto = {k: sum(1 for c in coverage if c["automation"] == k) for k in ("automated", "partial", "manual")}
-    return {"result": result, "scan_id": scan_id, "org_name": org_name, "rating": rating, "rating_text": rating_text,
+    brand = brand or {}
+    product = "WebCheck" + (f" {brand['suffix']}" if brand.get("suffix") else "")
+    return {"result": result, "scan_id": scan_id, "org_name": org_name, "product": product,
+            "tagline": brand.get("tagline"), "rating": rating, "rating_text": rating_text,
             "counts": counts, "findings": findings, "top": top, "coverage": coverage, "coverage_counts": by_auto,
             "extended": result.get("extended") or {}, "changes": changes, "evidence": evidence or [],
             "methodology": METHODOLOGY, "limitations": LIMITATIONS}

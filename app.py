@@ -297,7 +297,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
     @app.context_processor
     def inject_version():
-        ctx = {"app_version": __version__}
+        ctx = {"app_version": __version__, "brand_suffix": settings.brand_suffix,
+               "brand_tagline": settings.brand_tagline}
         if store is None:                     # the auth blueprint provides these when the platform is on
             ctx.update(platform_enabled=False, current_user=None)
         return ctx
@@ -527,7 +528,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
     def report_extras(scan: dict) -> dict:
         """Comparison, reviews and evidence for a stored website scan (Phase 9); empty without a database."""
-        out = {"org_name": settings.org_name, "scan_id": scan["id"]}
+        out = {"org_name": settings.org_name, "scan_id": scan["id"],
+               "brand": {"suffix": settings.brand_suffix, "tagline": settings.brand_tagline}}
         if store is None or not user_id():
             return out
         try:

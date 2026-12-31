@@ -243,3 +243,54 @@ def test_database_error_probe_uses_a_sample_for_an_empty_value():
         return 200, {}, "application/json", '{"status":"success","data":[]}'
     c = check_db_errors(Fake(answer), [BASE + "/rest/products/search?q="])
     assert [f.check_id for f in c.findings] == ["sqli_indicators"]
+
+
+# ---- API object-level authorisation -------------------------------------------------------------------------------
+def _orders_api(enforces_owner: bool, public: bool = False):
+    import json as _json
+    spec = {"openapi": "3.0.0", "info": {"title": "t", "version": "1"}, "servers": [{"url": BASE}],
+            "security": [{"bearer": []}],
+            "paths": {"/api/orders/{id}": {"get": {"parameters": [
+                {"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}, "example": 7}],
+                "responses": {"200": {"description": "ok"}, "401": {"description": "no"},
+                              "404": {"description": "no"}}}}}}
+    owners = {6: "guest-b", 7: "guest-a", 8: "guest-c"}
+
+    def answer(method, url, body):
+        path = urlsplit(url).path
+        if path == "/openapi.json":
+            return 200, {}, "application/json", _json.dumps(spec)
+        oid = int(path.rsplit("/", 1)[1]) if path.rsplit("/", 1)[1].isdigit() else None
+        if oid not in owners:
+            return 404, {}, "application/json", "{}"
+        authed = answer.headers.get("Authorization") == "Bearer good"
+        if not authed and not public:
+            return 401, {}, "application/json", '{"error": "sign in"}'
+        if enforces_owner and owners[oid] != "guest-a":
+            return 404, {}, "application/json", "{}"
+        return 200, {}, "application/json", _json.dumps({"id": oid, "guest_id": owners[oid]})
+    answer.headers = {}
+    return answer
+
+
+class _HeaderFake(Fake):
+    def api_request(self, url, method="GET", body=None, extra_headers=None, allow_unsafe=False):
+        self.answer.headers = extra_headers or {}
+        return super().api_request(url, method, body, extra_headers, allow_unsafe)
+
+
+def _run_orders(**kw):
+    from scanner.api_tests import run_api_tests
+    fake = _HeaderFake(_orders_api(**kw))
+    checks, _ = run_api_tests(fake, BASE + "/openapi.json", BASE, {"Authorization": "Bearer good"}, anon_client=fake)
+    return [f for c in checks for f in c.findings if f.check_id == "idor"]
+
+
+def test_api_returns_another_users_object():
+    found = _run_orders(enforces_owner=False)
+    assert [(f.issue_type, f.severity) for f in found] == [("API returns another user's object (IDOR)", "high")]
+
+
+def test_api_that_checks_ownership_or_serves_public_data_is_not_reported():
+    assert _run_orders(enforces_owner=True) == []
+    assert _run_orders(enforces_owner=False, public=True) == []

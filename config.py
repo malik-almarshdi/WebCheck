@@ -54,6 +54,10 @@ class Settings:
     vault_current_key: str | None = None   # WEBCHECK_VAULT_CURRENT_KEY (default: the newest key id)
     browser_testing: str = "off"       # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production)
     org_name: str | None = None        # WEBCHECK_ORG_NAME: "Prepared for …" on reports (branding is configurable)
+    # WEBCHECK_BRAND_SUFFIX ("by …") and WEBCHECK_BRAND_TAGLINE: shown beside the WebCheck name in the app and the
+    # reports, off by default. A company name here is a presentation setting, not a statement of adoption.
+    brand_suffix: str | None = None
+    brand_tagline: str | None = None
     extra_ca_file: str | None = None   # WEBCHECK_EXTRA_CA_FILE: one more CA trusted when scanning (never "verify off")
     tls_cert: str | None = None        # WEBCHECK_TLS_CERT / WEBCHECK_TLS_KEY: the development server serves HTTPS
     tls_key: str | None = field(default=None, repr=False)
@@ -276,6 +280,9 @@ def load_settings(environ=None) -> Settings:
         vault_current_key=(environ.get("WEBCHECK_VAULT_CURRENT_KEY") or "").strip() or None,
         browser_testing=browser_testing,
         org_name=(re.sub(r"[\x00-\x1f\x7f]", "", environ.get("WEBCHECK_ORG_NAME") or "").strip()[:100] or None),
+        brand_suffix=(re.sub(r"[\x00-\x1f\x7f]", "", environ.get("WEBCHECK_BRAND_SUFFIX") or "").strip()[:40] or None),
+        brand_tagline=(re.sub(r"[\x00-\x1f\x7f]", "", environ.get("WEBCHECK_BRAND_TAGLINE") or "").strip()[:100]
+                       or None),
         extra_ca_file=extra_ca,
         tls_cert=tls_cert,
         tls_key=tls_key,
