@@ -55,6 +55,23 @@ class CredentialRefused(Exception):
     pass
 
 
+REPORT_OPERATIONS = 200
+
+
+def api_report_meta(exchange: dict, spec_url, unsafe_allowed: bool) -> dict:
+    """What the report shows about the API run. ``operations_not_listed`` here is every documented operation
+    the report does not list (past the first REPORT_OPERATIONS records, or never recorded one by one because the
+    specification was huge); the exchange log's ``operations_unread_not_listed`` counts only the latter."""
+    ops = exchange.get("operations") or []
+    documented = exchange.get("operations_documented", len(ops))
+    return {"spec_url": spec_url, "requests": len(exchange.get("requests") or []),
+            "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": unsafe_allowed,
+            "operations_documented": documented,
+            "operations_executed": sum(1 for o in ops if o.get("executed")),
+            "operations": ops[:REPORT_OPERATIONS],
+            "operations_not_listed": max(0, documented - min(len(ops), REPORT_OPERATIONS))}
+
+
 def credential_refusal(opened: dict, origin: str, settings) -> str | None:
     """Why a credential must not be used on this scan's authorised origin, or None (security review SEC-01/02).
 
@@ -340,13 +357,7 @@ class ExtendedEngine:
                                              anon_client=self.client(), examples=dict(options.api_examples),
                                              standard_account=options.standard_account)
         checks += api_checks
-        ops = exchange.get("operations") or []
-        meta["api"] = {"spec_url": options.api_spec_url, "requests": len(exchange["requests"]),
-                       "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api,
-                       "operations_documented": exchange.get("operations_documented", len(ops)),
-                       "operations_executed": sum(1 for o in ops if o.get("executed")),
-                       "operations": ops[:200],
-                       "operations_not_listed": exchange.get("operations_documented", len(ops)) - min(len(ops), 200)}
+        meta["api"] = api_report_meta(exchange, options.api_spec_url, options.allow_unsafe_api)
         self._add(scan_id, "json", "API requests and responses - no credential values", exchange, secrets)
 
     def _assets(self, scan_id, target, inventories, checks, meta, secrets=()):
