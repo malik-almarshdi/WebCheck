@@ -177,7 +177,8 @@ def test_the_worker_command_refuses_to_start_in_production(db, worker_role_url):
     database = make_url(db.url).database
     _run(db, [f'GRANT TEMPORARY ON DATABASE "{database}" TO "{r}"'])
     try:
-        env = {k: v for k, v in os.environ.items() if k != "WEBCHECK_DEV_ALLOW_HOSTS"}   # not allowed in production
+        env = {k: v for k, v in os.environ.items()                 # neither is allowed in production
+               if k not in ("WEBCHECK_DEV_ALLOW_HOSTS", "WEBCHECK_BROWSER_ALLOW_HOST_ROOT")}
         env |= {"WEBCHECK_ENV": "production", "WEBCHECK_DATABASE_URL": worker_role_url,
                "WEBCHECK_SECRET_KEY": PROD["WEBCHECK_SECRET_KEY"], "WEBCHECK_LOG_LEVEL": "INFO"}
         p = subprocess.run([sys.executable, "-m", "webcheck", "worker", "--threads", "1"], cwd=ROOT, env=env,

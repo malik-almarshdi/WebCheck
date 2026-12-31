@@ -428,7 +428,8 @@ def test_authorized_mode_runs_only_with_an_active_authorisation(demo, monkeypatc
 
 
 # ---- review NR-02: a form-login credential never leaves the target origin --------------------------------------
-@pytest.mark.parametrize("case", ["control", "form_posts_elsewhere", "login_redirects_elsewhere"])
+@pytest.mark.parametrize("case", ["control", "form_posts_elsewhere", "login_redirects_elsewhere",
+                                  "post_307_elsewhere", "post_308_elsewhere"])
 def test_form_login_credential_stays_on_the_target_origin(case):
     """The egress policy here deliberately ALLOWS the other origin (localhost on another port), so only the
     child's own guard can keep the password from reaching it."""
@@ -471,6 +472,9 @@ def test_form_login_credential_stays_on_the_target_origin(case):
             def do_POST(self):
                 n = int(self.headers.get("Content-Length") or 0)
                 got[name].append(("POST", self.path, self.rfile.read(n).decode(errors="replace")))
+                if name == "target" and case in ("post_307_elsewhere", "post_308_elsewhere"):   # re-review RV-01
+                    code = 307 if case == "post_307_elsewhere" else 308
+                    return self._send(code, headers={"Location": f"http://localhost:{ports['other']}/steal"})
                 return self._send(303, headers={"Location": "/home"})
         s = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -494,9 +498,12 @@ def test_form_login_credential_stays_on_the_target_origin(case):
         elif case == "form_posts_elsewhere":
             assert login["ok"] is False and not any(m == "POST" for m, _, _ in got["other"])
             assert any("POST http://localhost" in b for b in login.get("blocked_cross_origin", [])), login
-        else:
+        elif case == "login_redirects_elsewhere":
             assert login["ok"] is False and "moved to another origin" in login["error"], login
             assert not any(m == "POST" for m, _, _ in got["other"])
+        else:                                    # the POST went to the target, its 307/308 was not followed
+            assert any(m == "POST" for m, _, _ in got["target"]) and not any(m == "POST" for m, _, _ in got["other"])
+            assert login["ok"] is False, login
     finally:
         target.shutdown()
         other.shutdown()

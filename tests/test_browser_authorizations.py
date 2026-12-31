@@ -431,3 +431,64 @@ def test_withheld_probes_are_reported_skipped_and_not_sent(site, monkeypatch):
         [c] = [c for c in out["checks"] if c["check_id"] == cid]                  # exactly once: not also run
         assert c["status"] == "skipped" and "owner's authorisation" in c["summary"], cid
     assert ids.count("information_disclosure") == 1                               # the passive checks still run
+
+
+# ---- re-review RV-03: the remaining protections, each with a failing-when-removed test ------------------------
+@pytest.mark.parametrize("withheld", [None, "Not run: needs the owner's authorisation"])
+def test_rate_limit_probe_is_withheld_without_intrusive_authorisation(monkeypatch, withheld):
+    import dataclasses
+
+    import scanner.security_extra as se
+    from webcheck.engines import ExtendedEngine
+    calls = []
+    monkeypatch.setattr(se, "check_login_rate_limit", lambda client, url, **k: calls.append(url) or __import__(
+        "scanner.findings", fromlist=["CheckResult"]).CheckResult("login_rate_limit", "x", "Security", "passed", "ok", []))
+    s = types.SimpleNamespace(browser_testing="authorized", is_production=False, vault_key_dir=None,
+                              vault_current_key=None, extra_ca_file=None)
+    eng = ExtendedEngine(None, s, evidence=types.SimpleNamespace(add=lambda *a, **k: None))
+    eng.client_factory = lambda: types.SimpleNamespace(fetch=lambda u: types.SimpleNamespace(error="x"))
+    result = {"checks": [], "findings": [], "summary": {}, "site_up": True, "final_url": "https://shop.example.com/"}
+    opts = ScanOptions.from_dict({"rate_limit_probe": True, "security_probes": True,
+                                  "login_url": "https://shop.example.com/login",
+                                  "site_url": "https://shop.example.com/"}, extended=True)
+    out = eng.extend("s", dataclasses.replace(opts, probes_withheld=withheld), result)
+    rl = [c for c in out["checks"] if c["check_id"] == "login_rate_limit"]
+    if withheld:
+        assert calls == [] and rl and rl[0]["status"] == "skipped" and "owner's authorisation" in rl[0]["summary"]
+    else:
+        assert calls == ["https://shop.example.com/login"]
+
+
+def test_worker_withholds_probes_when_the_authorisation_check_fails(monkeypatch):
+    from webcheck import browser_authorizations as ba
+    from webcheck import worker as wmod
+    site = types.SimpleNamespace(id="w1", url="https://shop.example.com/", project_id="p1",
+                                 test_profile={"security_probes": True})
+
+    class S:
+        def __enter__(self):
+            return types.SimpleNamespace(get=lambda model, wid: site)
+
+        def __exit__(self, *a):
+            return False
+
+    def broken(*a, **k):
+        raise RuntimeError("database unavailable")
+    monkeypatch.setattr(ba, "intrusive_allowed", broken)
+    w = wmod.WorkerPool.__new__(wmod.WorkerPool)
+    w.db = types.SimpleNamespace(session=lambda: S())
+    w.engine = types.SimpleNamespace(settings=types.SimpleNamespace(browser_testing="authorized"))
+    opts = w._options(types.SimpleNamespace(id="s1", options={}, website_id="w1"))
+    assert opts.probes_withheld is not None                                            # fails closed
+
+
+def test_a_refusal_for_a_missing_website_is_audited(db):
+    from webcheck.browser_authorizations import check_run
+    from webcheck.models import AuditEvent
+    gone = "00000000-0000-4000-8000-0000000000aa"
+    r = check_run(db, gone, "https://shop.example.com/", "scan-x")
+    assert not r.allowed
+    with db.session() as s:
+        row = s.execute(select(AuditEvent.outcome, AuditEvent.target_id, AuditEvent.details)
+                        .where(AuditEvent.action == "browser.run")).one()
+    assert row[0] == "failure" and row[1] == gone and row[2]["scan_id"] == "scan-x"

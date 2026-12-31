@@ -565,6 +565,25 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
                                                    ("document", "xhr", "fetch", "websocket", "eventsource", "other")):
                 blocked.append(f"{request.method} {_origin(request.url)}"[:120])
                 route.abort()
+            elif request.method != "GET":
+                # re-review RV-01: a 307/308 answer makes the browser re-send the POST body (the password) to wherever
+                # it points, and Chromium follows a fulfilled redirect without asking route handlers again. So the
+                # request is sent here without following redirects, body-preserving redirects are followed here only
+                # within the target origin, and one that leaves it is answered with a refusal instead. 301/302/303
+                # are passed on: the browser follows them with a GET without the body
+                from urllib.parse import urljoin
+                url, resp = request.url, route.fetch(max_redirects=0)
+                for _ in range(5):
+                    if resp.status not in (307, 308):
+                        break
+                    nxt = urljoin(url, resp.headers.get("location", ""))
+                    if _origin(nxt) != target:
+                        blocked.append(f"{request.method} {_origin(nxt)} (redirect {resp.status})"[:120])
+                        route.fulfill(status=403, content_type="text/plain",
+                                      body="WebCheck: a redirect that would re-send the sign-in to another origin was blocked.")
+                        return
+                    url, resp = nxt, route.fetch(url=nxt, max_redirects=0)
+                route.fulfill(response=resp)
             else:
                 route.continue_()
         page.route("**/*", same_origin_submit)

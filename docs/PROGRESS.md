@@ -108,7 +108,7 @@ WebCheck scans itself with no finding above Info in the HTTPS lab; 33/33 script 
 (after tuning; 0/11 independent), each detection re-checked by hand against the lab; blind benchmark 27/28 (after
 tuning; 13/28 independent, earlier); shop 22/22 with 0 false positives on its fixed twin. No check is reported
 Passed without having tested something. Independent reviews: PR #9 ready; PR #10 FR-01..FR-09 fixed and
-confirmed (FR-09 and its follow-up N-1/N-2 by a second confirmation); two Info notes left open (QA report §16).
+confirmed (FR-09 and its follow-up N-1/N-2 by a second confirmation); the two Info notes left open then were resolved in PR #11 (`3f9dcdc`).
 
 ## Final integration (2026-12-31, approved by the repository owner)
 
@@ -124,16 +124,41 @@ one chain (single head, applied to an empty database); full suites at `6111239`:
 each 1136 passed, 14 skipped; 3.13 with the browser tests 1168 passed, 14 skipped; 0 failures. `main` is
 unchanged (`4918352`); nothing is deployed.
 
+## Production readiness (PR #11, `feature/production-readiness`, draft, not merged)
+
+Branch from `feature/m1-quality-platform` (`2b76011`). Done:
+
+* Security closure: SEC-03, SEC-04, SEC-05, SEC-10, SEC-12 fixed; SEC-06 partly (the reviewed browser manifest
+  needs a clean image build, see below); independent review FR-01..FR-20 fixed or accepted.
+* Identity: TOTP two-step sign-in, password change and recovery, invitations, OIDC single sign-on, SMTP (migration
+  0024).
+* Real-site browser testing under the owner's conditions, enforced in code (migration 0025,
+  `WEBCHECK_BROWSER_TESTING=authorized`); independent review NR-01..NR-10: two Medium (NR-01 HTTP probes, NR-02
+  form-login origin) and the Lows fixed; Info accepted or documented.
+* Deployment files (`deploy/`), operations and user documentation, production-configuration check (51/51, with
+  the real nginx and gunicorn configuration), backup/restore drill and upgrade/rollback at schema 0025.
+
+What still prevents a production release (outside this workspace or needing the organisation):
+
+1. **Container images were never built** here (Docker Hub is not reachable from this workspace): base, nginx and
+   Prometheus digests are placeholders, and the **reviewed browser manifest (SEC-06, FR-07: Medium, partly fixed)**
+   can only be recorded from a clean image build checked against a second build.
+2. A staging deployment on the target platform (D-2): user-namespace remapping or rootless Docker, AppArmor, cgroup
+   v2, IPv6 egress rules, a live Prometheus and alerting, Kubernetes if chosen; then the drill on staging.
+3. Organisation decisions: D-1 identity provider, D-8 mail server, D-9 use of the Saha name, D-10 company CA,
+   D-12 vulnerability contact, D-13 which websites and who approves browser testing.
+4. Merging PR #11 (the owner's approval), then `feature/m1-quality-platform` into `main` (the owner's decision).
+
 ## Next steps (resume here)
 
 Phases 1–11, the self-testing phase and the QA phase are complete and integrated in
 `feature/m1-quality-platform`. Remaining, each needing a decision or a separate change:
 
-1. Real-target browser testing under the owner's conditions above (authorisation record, enforced in code).
+1. ~~Real-target browser testing under the owner's conditions~~ (done in PR #11, migration 0025).
 2. Merging `feature/m1-quality-platform` into `main` (the owner's decision; not done).
 3. Deployment (D-2) and the pending decisions D-1, D-5, D-7, D-8 in `docs/SECURITY.md`.
 4. Accepted residual risks: `docs/SECURITY.md` (P5-01…05, R3-02/03; Info items), and the QA phase's open items:
    SEC-03 (D-11), SEC-04 (D-8), SEC-05 (accepted), SEC-06 (partly), SEC-10, SEC-12 (accepted); decisions D-9
    (Saha name) and D-10 (company CA).
-5. Before any deployment: a scan of the production configuration (SR-14); independent re-labelling of the
-   Juice Shop findings.
+5. Before any deployment: the production-configuration check exists (PR #11, 51/51 on one machine); a scan of the
+   real production configuration (SR-14) and independent re-labelling of the Juice Shop findings remain.

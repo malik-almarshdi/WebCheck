@@ -341,8 +341,11 @@ def test_permission_table_changes_are_deliberate():
         "environment.view": "viewer", "environment.manage": "admin", "evidence.view": "viewer",
         "evidence.view_authenticated": "tester",
         "project.retention": "owner", "credential.view": "tester", "credential.manage": "admin", "finding.review": "tester",
+        # production readiness (migration 0025, reviewed with it: NR-01..NR-10)
+        "browser_auth.request": "owner", "browser_auth.view": "admin",
     }
-    assert policy.PLATFORM_ACTIONS == {"target.approve", "target.revoke", "user.manage", "audit.view_all"}
+    assert policy.PLATFORM_ACTIONS == {"target.approve", "target.revoke", "user.manage", "audit.view_all",
+                                       "browser_auth.approve", "browser_auth.revoke"}
 
 
 def test_platform_admin_is_granted_only_from_the_command_line_and_audited(app, db, monkeypatch, capsys):
