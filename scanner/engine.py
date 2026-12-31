@@ -51,6 +51,8 @@ class ScanOptions:
     security_probes: bool = False    # extended HTTP security checks + safe probes (test profiles turn it on)
     site_url: str | None = None      # the registered website: the only origin credentials are used on
     api_examples: tuple = ()         # (name, value) pairs for API path/query parameters (e.g. real ids)
+    website_id: str | None = None    # set by the worker from the scan row (never from input): the browser
+                                     # authorisation is looked up for this website when the run starts
 
     @classmethod
     def from_dict(cls, data: dict | None, *, extended: bool = False) -> "ScanOptions":

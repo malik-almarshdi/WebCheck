@@ -88,11 +88,13 @@ The owner allows browser testing of real websites **only** when all of these hol
 
 Saha internal systems remain prohibited until explicit organisational authorisation is obtained.
 
-**State of the code:** real-target browser runs are still refused (`WEBCHECK_BROWSER_TESTING` accepts only
-`off` and `local`). Turning them on needs a small, reviewed change that enforces the conditions in code:
-an authorisation record per website (who authorised, the exact origin and scope, expiry), checked by the worker
-before a browser run; the egress policy scoped to that registered origin; and data-changing API tests still
-requiring their separate confirmation. Until then the safe default stands.
+**State of the code (PR #11, migration 0025):** the conditions are enforced in code by
+`WEBCHECK_BROWSER_TESTING=authorized`: an authorisation record per website (who authorised, contact, where the
+written authorisation is kept, the exact origin and scope, third-party policy, intrusive flag, at most 90 days),
+requested by a project owner and approved by a platform administrator who never belonged to the project; checked
+by the worker when each browser run starts; the egress policy limited to the registered scope with the production
+rules; intrusive browser probes only when separately authorised; data-changing API tests still need their own
+confirmation. Every decision is audited (`browser.run`). See `docs/SECURITY.md`, "Browser testing authorisation".
 
 ## Self-testing (2026-12-30)
 

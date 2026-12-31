@@ -152,6 +152,7 @@ class WorkerPool:
                                                   "api_spec_url", "restricted_paths", "allow_unsafe_api",
                                                   "security_probes", "site_url", "api_examples",
                                                   "rate_limit_probe", "standard_account")}
+        ext["website_id"] = str(row.website_id)          # from the scan row: what the browser authorisation names
         return dataclasses.replace(base, **ext)
 
     def _run(self, row) -> None:

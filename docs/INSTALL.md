@@ -107,9 +107,11 @@ More workers: `docker compose -f deploy/docker-compose.prod.yml up -d --scale wo
    ```
    Browser workers additionally: `sudo mkdir -p /etc/systemd/system/webcheck-worker@.service.d && sudo cp
    /opt/webcheck/app/deploy/systemd/webcheck-worker@.service.d/browser.conf.example
-   /etc/systemd/system/webcheck-worker@.service.d/browser.conf` (staging only today).
-8. nginx on the same host: `deploy/nginx/nginx.conf` with `server 127.0.0.1:8000` in the upstream, `user`/paths for
-   your distribution; `WEBCHECK_TRUST_PROXY=1` and `GUNICORN_FORWARDED_ALLOW_IPS=127.0.0.1` are set in the web unit.
+   /etc/systemd/system/webcheck-worker@.service.d/browser.conf`, and `WEBCHECK_BROWSER_TESTING=authorized` in their
+   environment (real websites only with the owner's approved authorisation, docs/ADMIN_GUIDE.md §4).
+8. nginx on the same host, **version 1.25.1 or later** (the file uses `http2 on;`; Ubuntu 24.04 and Debian 12 ship
+   older versions: use nginx.org's packages): `deploy/nginx/nginx.conf` with `server 127.0.0.1:8000` in the
+   upstream, `user`/paths for your distribution; `WEBCHECK_TRUST_PROXY=1` and `GUNICORN_FORWARDED_ALLOW_IPS=127.0.0.1` are set in the web unit.
 9. Egress: the bridge rules in `deploy/egress/` do not apply on a plain host (there is no `wc-egress0`). The worker
    unit's `IPAddressDeny=`/`IPAddressAllow=` lines are the host-level filter there (cgroup BPF, covering the browser
    sandboxes too); they filter addresses, not ports. Add the database server's address to `IPAddressAllow=` if it

@@ -23,6 +23,20 @@
   <p class="muted small mt-2 mb-0">The requester cannot approve their own request (two-person rule). {{ pending|length }} pending.</p>
 </section>
 
+<section class="card-glass panel mb-4" id="adminBrowserAuth">
+  <div class="section-label">Browser testing authorisations</div>
+  {% if not browser_auths %}<p class="muted mb-0">No requests.</p>{% else %}
+  <div class="table-responsive"><table class="table app-table align-middle small mb-0">
+    <thead><tr><th>Website</th><th>Scope</th><th>Authorised by</th><th>Written authorisation</th><th>Days</th><th>Status</th><th></th></tr></thead>
+    <tbody>{% for a in browser_auths %}<tr>
+      <td class="fw-semibold">{{ a.origin }}{% if a.intrusive_allowed %}<div class="chip small">intrusive probes</div>{% endif %}</td><td>{{ a.scope|join(', ') }} · third-party {{ a.third_party }}</td><td>{{ a.owner_name }}<div class="muted">{{ a.owner_contact }}</div></td><td>{{ a.evidence_ref }}<div class="muted">{{ a.reason }}</div></td><td>{{ a.requested_days }}</td><td><span class="chip">{{ a.status }}</span></td>
+      <td class="text-end text-nowrap">{% if a.status == 'pending' %}
+        <button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/browser-authorizations/{{ a.id }}/approve" data-json='{"note": "approved in the administration page"}' data-confirm="Approve browser testing of {{ a.origin }} for {{ a.requested_days }} day(s)? Check the written authorisation first.">Approve</button>
+        <button class="btn btn-sm btn-outline-danger" data-api="POST /api/admin/browser-authorizations/{{ a.id }}/reject" data-json='{"note": "rejected in the administration page"}'>Reject</button>{% elif a.status == 'approved' %}<button class="btn btn-sm btn-outline-danger" data-api="POST /api/browser-authorizations/{{ a.id }}/revoke" data-confirm="Revoke browser testing of {{ a.origin }}?">Revoke</button>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+  <p class="muted small mt-2 mb-0">Approve only after checking the written authorisation from the website's owner. Members and former members of the project, and the requester, cannot approve.</p>
+</section>
+
 <section class="card-glass panel mb-4" id="adminUsers">
   <div class="section-label">Accounts ({{ users.total }})</div>
   <div class="table-responsive"><table class="table app-table align-middle small mb-0">

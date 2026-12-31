@@ -63,10 +63,15 @@ PERMISSIONS: dict[str, str] = {
     "credential.view": "tester",
     "credential.manage": "admin",
     "finding.review": "tester",
+    # production readiness (0025): the target owner's authorisation for real-site browser testing is recorded
+    # by a project owner and approved by a platform administrator outside the project
+    "browser_auth.request": "owner",
+    "browser_auth.view": "admin",
 }
 
 # actions only a platform administrator may take (no project role grants them)
-PLATFORM_ACTIONS = frozenset({"target.approve", "target.revoke", "user.manage", "audit.view_all"})
+PLATFORM_ACTIONS = frozenset({"target.approve", "target.revoke", "user.manage", "audit.view_all",
+                              "browser_auth.approve", "browser_auth.revoke"})
 
 
 class Forbidden(PermissionError):

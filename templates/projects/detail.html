@@ -128,6 +128,29 @@
       </form>{% endif %}
     </section>
 
+    {% if can['browser_auth.view'] %}
+    <section class="card-glass panel mb-4" id="projectBrowserAuth">
+      <div class="section-label">Browser testing authorisation</div>
+      <p class="muted small">The isolated browser tests a real website only with its owner's authorisation, recorded here by a project owner and approved by a platform administrator outside the project, for a limited time. The browser connects only to the hosts named. Probes that type into the site run only if intrusive testing was separately authorised.{% if browser_mode != 'authorized' %} <b>On this server browser testing of real websites is not turned on</b> (WEBCHECK_BROWSER_TESTING={{ browser_mode or 'off' }}).{% endif %}</p>
+      {% if browser_auths %}<ul class="list-unstyled small">{% for a in browser_auths %}<li class="mb-2"><b>{{ a.origin }}</b> <span class="chip small">{{ a.status }}</span>{% if a.intrusive_allowed %} <span class="chip small">intrusive probes authorised</span>{% endif %}
+        <div class="muted">Scope: {{ a.scope|join(', ') }} · third-party hosts: {{ a.third_party }} · authorised by {{ a.owner_name }} ({{ a.owner_contact }}) · record: {{ a.evidence_ref }}{% if a.expires_at %} · until {{ a.expires_at[:10] }}{% else %} · {{ a.requested_days }} day(s) requested{% endif %}</div>
+        {% if can['browser_auth.request'] and a.status in ('pending', 'approved') %}<button class="btn btn-sm btn-outline-danger mt-1" data-api="POST /api/browser-authorizations/{{ a.id }}/revoke" data-confirm="Revoke browser testing of {{ a.origin }}?">Revoke</button>{% endif %}</li>{% endfor %}</ul>{% endif %}
+      {% if can['browser_auth.request'] and websites %}
+      <form data-api="POST {{ api }}/browser-authorizations" class="row g-2">
+        <div class="col-12"><label class="form-label small" for="baSite">Website</label><select class="form-select form-select-sm" id="baSite" name="website_id">{% for w in websites %}<option value="{{ w.id }}">{{ w.name }} — {{ w.url }}</option>{% endfor %}</select></div>
+        <div class="col-12"><input class="form-control form-control-sm" name="scope" data-type="list" placeholder="shop.example.com, *.cdn.example.com (the website's own host first)" required aria-label="Hosts the browser may connect to"></div>
+        <div class="col-6"><input class="form-control form-control-sm" name="owner_name" maxlength="200" placeholder="Who authorised testing (name, role)" required aria-label="Authorised by"></div>
+        <div class="col-6"><input class="form-control form-control-sm" name="owner_contact" maxlength="254" placeholder="Their contact (e-mail or phone)" required aria-label="Contact"></div>
+        <div class="col-12"><input class="form-control form-control-sm" name="evidence_ref" maxlength="500" placeholder="Where the written authorisation is kept (ticket, signed letter reference)" required aria-label="Written authorisation"></div>
+        <div class="col-12"><input class="form-control form-control-sm" name="reason" placeholder="What will be tested and why" required aria-label="Reason"></div>
+        <div class="col-4"><input class="form-control form-control-sm" name="days" data-type="int" type="number" min="1" max="90" value="30" aria-label="Days"></div>
+        <div class="col-8"><select class="form-select form-select-sm" name="third_party" aria-label="Third-party hosts"><option value="block">Block other hosts</option><option value="public">Allow other public hosts (CDNs, fonts)</option></select></div>
+        <div class="col-12 form-check ms-1"><input class="form-check-input" type="checkbox" id="baIntrusive" name="intrusive_allowed" data-type="bool"><label class="form-check-label small" for="baIntrusive">The owner separately authorised intrusive probes (markers in inputs and search fields, reading neighbouring objects)</label></div>
+        <div class="col-12"><button class="btn btn-sm btn-outline-light w-100" type="submit">Request approval</button></div>
+      </form>{% endif %}
+    </section>
+    {% endif %}
+
     <section class="card-glass panel mb-4" id="projectTargets">
       <div class="section-label">Internal targets</div>
       <p class="muted small">Private addresses are blocked unless a platform administrator approves a request for a limited time (two people: requester and approver).</p>

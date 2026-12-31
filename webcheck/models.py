@@ -442,6 +442,55 @@ class InternalTarget(Base):
     )
 
 
+BROWSER_AUTH_THIRD_PARTY = ("block", "public")
+
+
+class BrowserAuthorization(Base):
+    """The target owner's authorisation to test one website with the isolated browser (production readiness:
+    the owner's conditions for real-site browser testing, enforced in code; migration 0025).
+
+    A project owner records who authorised testing (``owner_name`` and ``owner_contact``, outside WebCheck) and
+    where the written authorisation is kept (``evidence_ref``); a platform administrator who never belonged
+    to the project approves it for a limited time (two-person rule, as for internal targets). The worker checks
+    it when each browser run starts: approved, not expired, not revoked, and ``origin`` equal to the website's
+    current origin. The browser may connect only to ``scope`` (exact host names or ``*.example.com``);
+    ``third_party`` says whether other public hosts may load (CDNs, fonts). Intrusive browser probes run only
+    when ``intrusive_allowed`` is also set (separately authorised); otherwise the run is observation only.
+    """
+    __tablename__ = "browser_authorizations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
+                                          server_default=text("gen_random_uuid()"))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    website_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("websites.id", ondelete="CASCADE"))
+    origin: Mapped[str] = mapped_column(String(300))
+    scope: Mapped[list] = mapped_column(JSONB)               # ["shop.example.com", "*.cdn.example.com"]
+    third_party: Mapped[str] = mapped_column(String(8), server_default="block")
+    intrusive_allowed: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    owner_name: Mapped[str] = mapped_column(String(200))
+    owner_contact: Mapped[str] = mapped_column(String(254))
+    evidence_ref: Mapped[str] = mapped_column(String(500))
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_days: Mapped[int] = mapped_column(SmallInteger)
+
+    __table_args__ = (
+        CheckConstraint(_in("status", TARGET_STATUSES), name="ck_browser_authorizations_status"),
+        CheckConstraint(_in("third_party", BROWSER_AUTH_THIRD_PARTY), name="ck_browser_authorizations_third_party"),
+        CheckConstraint("status <> 'approved' OR (expires_at IS NOT NULL AND decided_by IS NOT NULL)",
+                        name="ck_browser_authorizations_approval"),
+        CheckConstraint("requested_days BETWEEN 1 AND 90", name="ck_browser_authorizations_days"),
+        CheckConstraint("jsonb_typeof(scope) = 'array' AND jsonb_array_length(scope) BETWEEN 1 AND 10",
+                        name="ck_browser_authorizations_scope"),
+        Index("ix_browser_authorizations_website", "website_id", "status"),
+    )
+
+
 class UserSession(Base):
     """A signed-in browser session, kept on the server (P0, finding F-06; webcheck/sessions.py).
 

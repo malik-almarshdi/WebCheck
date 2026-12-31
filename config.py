@@ -52,7 +52,9 @@ class Settings:
     worker_database_url: str | None = field(default=None, repr=False)   # embedded workers' role (RLS system)
     vault_key_dir: str | None = None   # WEBCHECK_VAULT_KEY_DIR: credential vault key files (Phase 4)
     vault_current_key: str | None = None   # WEBCHECK_VAULT_CURRENT_KEY (default: the newest key id)
-    browser_testing: str = "off"       # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production)
+    # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production) | authorized (real websites,
+    # each with an approved authorisation from its owner, checked when every run starts: browser_authorizations)
+    browser_testing: str = "off"
     org_name: str | None = None        # WEBCHECK_ORG_NAME: "Prepared for …" on reports (branding is configurable)
     # WEBCHECK_BRAND_SUFFIX ("by …") and WEBCHECK_BRAND_TAGLINE: shown beside the WebCheck name in the app and the
     # reports, off by default. A company name here is a presentation setting, not a statement of adoption.
@@ -283,10 +285,15 @@ def load_settings(environ=None) -> Settings:
             raise ConfigError("WEBCHECK_VAULT_KEY_DIR must not be inside the application's directory in production "
                               "(keys would travel with the code).")
     browser_testing = (environ.get("WEBCHECK_BROWSER_TESTING") or "off").strip().lower()
-    if browser_testing not in ("off", "local"):
-        raise ConfigError("WEBCHECK_BROWSER_TESTING must be 'off' or 'local'. Real-target browser testing is not "
-                          "available until the repository owner approves it after independent verification of "
-                          "the isolation layer (docs/SECURITY.md, browser isolation).")
+    if browser_testing not in ("off", "local", "authorized"):
+        raise ConfigError("WEBCHECK_BROWSER_TESTING must be 'off', 'local' (local synthetic fixtures, development) "
+                          "or 'authorized' (real websites, each only with an approved authorisation from its "
+                          "owner: docs/SECURITY.md, browser testing authorisation).")
+    if production and (environ.get("WEBCHECK_BROWSER_ALLOW_HOST_ROOT") or "").strip() == "1":
+        # FR-06 with real websites (authorized mode): a sandbox escape must never land on the host's real root
+        raise ConfigError("WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 is refused in production: run browser workers as a "
+                          "non-root user or as root inside a user namespace (Docker userns-remap, rootless Docker, "
+                          "Kubernetes user namespaces; docs/DEPLOYMENT.md, browser worker).")
     if browser_testing == "local" and production:
         raise ConfigError("WEBCHECK_BROWSER_TESTING=local runs against local synthetic fixtures only and is not "
                           "allowed in production.")

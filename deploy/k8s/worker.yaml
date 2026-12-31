@@ -1,4 +1,5 @@
-# Scan workers, HTTP scans only (the browser is refused in production today). Scale with `replicas`.
+# Scan workers, HTTP scans only (no browser here; browser workers need the sandbox settings of
+# deploy/docker-compose.browser.yml and WEBCHECK_BROWSER_TESTING=authorized, docs/DEPLOYMENT.md). Scale with `replicas`.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -1,6 +1,7 @@
-# Override for workers that run the ISOLATED BROWSER (webcheck/browser/sandbox.py). Use it only where browser runs
-# are allowed: today that is a staging or lab deployment with WEBCHECK_ENV=development (production refuses
-# WEBCHECK_BROWSER_TESTING until the browser gate in docs/SECURITY.md is approved).
+# Override for workers that run the ISOLATED BROWSER (webcheck/browser/sandbox.py). In production
+# (WEBCHECK_BROWSER_TESTING=authorized) a browser run starts only for a website with an approved authorisation
+# from its owner, checked when the run starts (docs/SECURITY.md, "Browser testing authorisation"); for a lab,
+# set WEBCHECK_BROWSER_WORKER_ENV=development and WEBCHECK_BROWSER_TESTING=local (loopback fixtures only).
 #
 #   docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.browser.yml up -d worker
 #
@@ -29,10 +30,10 @@ services:
       - systempaths=unconfined
       # - apparmor=webcheck-browser-worker
     environment:
-      WEBCHECK_ENV: development                      # browser runs are refused in production (see above)
+      WEBCHECK_ENV: ${WEBCHECK_BROWSER_WORKER_ENV:-production}
       # FR-06: root here must be remapped (Docker userns-remap or rootless Docker): browser runs refuse the host's
-      # real root. Do not set WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 except to accept that risk knowingly.
-      WEBCHECK_BROWSER_TESTING: local                # loopback fixtures only: exercises the sandbox in this image
+      # real root. WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 is refused in production.
+      WEBCHECK_BROWSER_TESTING: ${WEBCHECK_BROWSER_TESTING:-authorized}   # real websites: approved authorisation only
     # The run directories live in /tmp. The sandbox re-mounts its run directory read-only inside its user namespace
     # without carrying over `noexec`, which the kernel refuses for a mount inherited with noexec (EPERM, verified),
     # so this tmpfs is mounted without noexec (still nosuid, nodev; size-capped).

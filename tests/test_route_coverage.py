@@ -71,6 +71,12 @@ CRED = {"name": "Team login", "kind": "form_login", "fields": {"origin": "https:
 NEW_SECRET = {"fields": {"origin": "https://team.example", "username": "qa@team.example", "password": "pw-654321"}}
 
 
+def bauth(wid):
+    """A browser testing authorisation request for the world's website (127.0.0.1)."""
+    return {"website_id": wid, "scope": ["127.0.0.1"], "owner_name": "Dana Lee", "owner_contact": "dana@team.example",
+            "evidence_ref": "Signed letter SEC-1", "reason": "Browser checks", "days": 7}
+
+
 def test_every_state_changing_route_is_audited(world):
     w = world
     app, db, o, sec, pid, wid, site = w["app"], w["db"], w["owner"], w["sec"], w["pid"], w["wid"], w["site"]
@@ -87,6 +93,9 @@ def test_every_state_changing_route_is_audited(world):
 
     def target():
         return o.post(f"/api/projects/{pid}/targets", json=TARGET).get_json()["target"]["id"]
+
+    def auth():
+        return o.post(f"/api/projects/{pid}/browser-authorizations", json=bauth(wid)).get_json()["authorization"]["id"]
 
     def long_scan():
         import threading
@@ -109,6 +118,11 @@ def test_every_state_changing_route_is_audited(world):
         "projects.api_approve_target": lambda: sec.post(f"/api/admin/targets/{target()}/approve"),
         "projects.api_reject_target": lambda: sec.post(f"/api/admin/targets/{target()}/reject"),
         "projects.api_revoke_target": lambda: o.post(f"/api/targets/{target()}/revoke"),
+        "projects.api_request_browser_auth": lambda: o.post(f"/api/projects/{pid}/browser-authorizations",
+                                                            json=bauth(wid)),
+        "projects.api_approve_browser_auth": lambda: sec.post(f"/api/admin/browser-authorizations/{auth()}/approve"),
+        "projects.api_reject_browser_auth": lambda: sec.post(f"/api/admin/browser-authorizations/{auth()}/reject"),
+        "projects.api_revoke_browser_auth": lambda: o.post(f"/api/browser-authorizations/{auth()}/revoke"),
         "websites.api_create": lambda: o.post("/api/websites", json={"url": site + "/api", "project_id": pid}),
         "websites.api_update": lambda: o.patch(f"/api/websites/{wid}", json={"name": "Renamed"}),
         "websites.api_set_test_profile": lambda: o.put(f"/api/websites/{wid}/test-profile",
@@ -378,6 +392,7 @@ SCOPED_ACTIONS = {
     "projects.api_remove_member": "project.members.manage",
     "projects.api_revoke_invitation": "project.members.manage",
     "projects.api_request_target": "target.request", "projects.api_revoke_target": "target.request",
+    "projects.api_request_browser_auth": "browser_auth.request", "projects.api_revoke_browser_auth": "browser_auth.request",
     "cancel_scan": "scan.cancel",
     # Phase 2 and 4
     "platform.api_create_environment": "environment.manage", "platform.api_update_environment": "environment.manage",
@@ -386,12 +401,14 @@ SCOPED_ACTIONS = {
     "platform.api_create_credential": "credential.manage", "platform.api_rotate_credential": "credential.manage",
     "platform.api_rename_credential": "credential.manage", "platform.api_delete_credential": "credential.manage",
 }
-PLATFORM_ONLY = {"projects.api_approve_target", "projects.api_reject_target"}
+PLATFORM_ONLY = {"projects.api_approve_target", "projects.api_reject_target",
+                 "projects.api_approve_browser_auth", "projects.api_reject_browser_auth"}
 
 
 def test_scoped_action_table_covers_every_project_scoped_route(world):
     scoped = {e for m, r, e in state_changing(world["app"])
-              if any(a in r for a in ("<project_id>", "<website_id>", "<target_id>", "<member_id>", "<scan_id>"))}
+              if any(a in r for a in ("<project_id>", "<website_id>", "<target_id>", "<member_id>", "<scan_id>",
+                                      "<auth_id>"))}
     scoped |= {"websites.api_create", "websites.create_page"}
     assert scoped - PLATFORM_ONLY == set(SCOPED_ACTIONS), sorted(scoped ^ set(SCOPED_ACTIONS))
 
@@ -462,6 +479,11 @@ def test_role_boundaries_for_every_project_scoped_change(db, tmp_path, site, mon
             "projects.api_request_target": lambda: me.post(f"/api/projects/{pid}/targets", json=TARGET),
             "projects.api_revoke_target": lambda: me.post(
                 f"/api/targets/{owner.post(f'/api/projects/{pid}/targets', json=TARGET).get_json()['target']['id']}"
+                "/revoke"),
+            "projects.api_request_browser_auth": lambda: me.post(f"/api/projects/{pid}/browser-authorizations",
+                                                                 json=bauth(wid)),
+            "projects.api_revoke_browser_auth": lambda: me.post(
+                f"/api/browser-authorizations/{owner.post(f'/api/projects/{pid}/browser-authorizations', json=bauth(wid)).get_json()['authorization']['id']}"
                 "/revoke"),
             "cancel_scan": cancel,
             "projects.api_remove_member": lambda: me.delete(f"/api/projects/{pid}/members/{extra}"),

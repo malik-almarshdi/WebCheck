@@ -96,8 +96,11 @@ ENV
 set -a; . "$RUN/prod.env"; set +a
 unset WEBCHECK_DATABASE_URL
 export WEBCHECK_DATABASE_URL_FILE="$RUN/secrets/app_db" WEBCHECK_WORKER_DATABASE_URL_FILE="$RUN/secrets/worker_db"
-$PY -m gunicorn --bind 127.0.0.1:8000 --workers 2 --threads 4 --timeout 120 --forwarded-allow-ips 127.0.0.1 \
-    --access-logfile "$OUT/gunicorn-access.log" --error-logfile "$OUT/gunicorn.log" 'app:create_app()' & pids+=($!)
+# the production gunicorn configuration itself (deploy/gunicorn.conf.py: limits, redacting logger, access format,
+# forwarded-allow list), bound to loopback; only the log destinations are files here instead of stdout/stderr
+GUNICORN_BIND=127.0.0.1:8000 WEB_CONCURRENCY=2 GUNICORN_FORWARDED_ALLOW_IPS=127.0.0.1 \
+$PY -m gunicorn -c deploy/gunicorn.conf.py --access-logfile "$OUT/gunicorn-access.log" \
+    --error-logfile "$OUT/gunicorn.log" 'app:create_app()' & pids+=($!)
 ( unset WEBCHECK_DATABASE_URL_FILE; export WEBCHECK_DATABASE_URL_FILE="$RUN/secrets/worker_db"
   exec $PY -m webcheck worker --threads 2 >"$OUT/worker.log" 2>&1 ) & WORKER=$!; pids+=($WORKER)
 echo "$WORKER" > "$RUN/worker.pid"
@@ -121,3 +124,6 @@ for _ in $(seq 1 40); do curl -sf --cacert "$RUN/tls/ca.pem" https://127.0.0.1:9
 echo "5. driver: workflow, security controls and failure drills"
 WEBCHECK_OWNER_URL="$OWNER_URL/$DB" RUN="$RUN" OUT="$OUT" WORKER_PID="$WORKER" PY="$PY" \
     $PY selftest/production_check/production_check.py | tee "$OUT/production-check.txt"
+echo "6. the production reverse proxy: deploy/nginx/nginx.conf rendered for this machine, nginx -t, its own rules"
+$PY selftest/production_check/proxy_check.py "$RUN" "$OUT" "$RUN/tls" "$RUN/secrets/monitoring_token" \
+    | tee -a "$OUT/production-check.txt"

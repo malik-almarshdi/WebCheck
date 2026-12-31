@@ -16,7 +16,7 @@ from sqlalchemy import text
 
 RLS_TABLES = ("projects", "project_members", "websites", "scans", "findings", "notifications",
               "alerted_issues", "internal_targets", "project_membership_events", "environments", "evidence",
-              "credentials", "finding_reviews", "project_invitations")
+              "credentials", "finding_reviews", "project_invitations", "browser_authorizations")
 PINNED_FUNCTIONS = ("audit_events_append_only", "audit_events_server_fields", "project_membership_events_append_only",
                     "project_membership_record", "webcheck_uid", "webcheck_is_system", "webcheck_is_platform_admin",
                     "webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
@@ -50,6 +50,7 @@ FUNCTION_SHA256 = {                               # sha256(prosrc)[:16]: the sto
 POLICIES = {                                      # (table, name, command); all permissive
     ("alerted_issues", "alerted_issues_member", "ALL"), ("findings", "findings_of_visible_scans", "ALL"),
     ("internal_targets", "internal_targets_member_or_platform_admin", "ALL"), ("notifications", "notifications_own", "ALL"),
+    ("browser_authorizations", "browser_authorizations_member_or_platform_admin", "ALL"),       # 0025
     ("project_members", "project_members_add", "INSERT"), ("project_members", "project_members_change", "UPDATE"),
     ("project_members", "project_members_platform_admin_lock", "UPDATE"), ("project_members", "project_members_read", "SELECT"),
     ("project_members", "project_members_remove", "DELETE"),
@@ -72,11 +73,12 @@ TRIGGER_DEFS = {                                  # (table, trigger) -> (functio
 }
 # Policy expressions are printed by the server, and the printing can differ between major versions: the hash
 # is checked on the version WebCheck is tested on, and reported (not passed) on others.
-POLICY_EXPR_SHA256 = {16: "f527a1a0f35a9ec0"}   # 0024 added project_invitations_member
+POLICY_EXPR_SHA256 = {16: "a3862724e405354b"}   # 0025 added browser_authorizations_member_or_platform_admin
 
 COUNTED = ("users", "projects", "project_members", "websites", "scans", "findings", "audit_events",
            "project_membership_events", "internal_targets", "environments", "evidence", "credentials",
-           "finding_reviews", "project_invitations", "password_resets", "mfa_recovery_codes", "oidc_identities")
+           "finding_reviews", "project_invitations", "password_resets", "mfa_recovery_codes", "oidc_identities",
+           "browser_authorizations")
 
 
 # Review F3-02: has_table_privilege ignores column-level grants; a column INSERT on webcheck_system_roles was

@@ -272,7 +272,7 @@ def test_vault_keygen_command(tmp_path):
 
 def test_configuration_gates():
     base = {"WEBCHECK_ENV": "production", "WEBCHECK_SECRET_KEY": "x" * 48}
-    with pytest.raises(ConfigError, match="Real-target browser testing is not available"):
+    with pytest.raises(ConfigError, match="must be 'off', 'local'"):
         load_settings({"WEBCHECK_BROWSER_TESTING": "on"})
     with pytest.raises(ConfigError, match="not allowed in production"):
         load_settings({**base, "WEBCHECK_BROWSER_TESTING": "local"})

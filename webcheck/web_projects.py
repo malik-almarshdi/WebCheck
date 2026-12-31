@@ -254,3 +254,84 @@ def api_revoke_target(target_id):
     except TargetError as exc:
         return _err(str(exc), 409)
     return jsonify({"ok": True, "target": target_public(t)})
+
+
+# ---- the target owner's authorisation for browser testing (production readiness, migration 0025) -----------
+def _bauth():
+    return current_app.extensions["webcheck_browser_auth"]
+
+
+@bp.get("/api/projects/<project_id>/browser-authorizations")
+@login_required
+def api_browser_auths(project_id):
+    from webcheck.browser_authorizations import authorization_public
+    try:
+        rows = _bauth().for_project(current_user().id, project_id)
+    except LookupError:
+        return _err("Project not found.", 404)
+    return jsonify({"ok": True, "authorizations": [authorization_public(r) for r in rows]})
+
+
+@bp.post("/api/projects/<project_id>/browser-authorizations")
+@login_required
+def api_request_browser_auth(project_id):
+    from webcheck.browser_authorizations import authorization_public
+    data = _json()
+    if data is None:
+        return _err("Send a JSON body with 'website_id', 'scope', 'owner_name', 'owner_contact', 'evidence_ref', "
+                    "'reason' and 'days'.", 400)
+    try:
+        r = _bauth().request(current_user().id, project_id, data.get("website_id"), data.get("scope"),
+                             data.get("third_party", "block"), data.get("intrusive_allowed") is True,
+                             data.get("owner_name"), data.get("owner_contact"), data.get("evidence_ref"),
+                             data.get("reason"), data.get("days"))
+    except LookupError:
+        return _err("Project or website not found.", 404)
+    except TargetError as exc:
+        return _err(str(exc), 400)
+    return jsonify({"ok": True, "authorization": authorization_public(r)}), 201
+
+
+@bp.get("/api/admin/browser-authorizations")
+@login_required
+def api_admin_browser_auths():
+    from webcheck.browser_authorizations import authorization_public
+    rows = _bauth().list_all(current_user(), request.args.get("status") or None)
+    return jsonify({"ok": True, "authorizations": [authorization_public(r) for r in rows]})
+
+
+def _decide_bauth(auth_id, approve: bool):
+    from webcheck.browser_authorizations import authorization_public
+    data = request.get_json(silent=True) or {}
+    try:
+        r = _bauth().decide(current_user(), auth_id, approve, data.get("note", "") if isinstance(data, dict) else "")
+    except LookupError:
+        return _err("Authorisation not found.", 404)
+    except TargetError as exc:
+        return _err(str(exc), 409)
+    return jsonify({"ok": True, "authorization": authorization_public(r)})
+
+
+@bp.post("/api/admin/browser-authorizations/<auth_id>/approve")
+@login_required
+def api_approve_browser_auth(auth_id):
+    return _decide_bauth(auth_id, True)
+
+
+@bp.post("/api/admin/browser-authorizations/<auth_id>/reject")
+@login_required
+def api_reject_browser_auth(auth_id):
+    return _decide_bauth(auth_id, False)
+
+
+@bp.post("/api/browser-authorizations/<auth_id>/revoke")
+@login_required
+def api_revoke_browser_auth(auth_id):
+    from webcheck.browser_authorizations import authorization_public
+    try:
+        r = _bauth().revoke(current_user(), auth_id)
+    except LookupError:
+        return _err("Authorisation not found.", 404)
+    except TargetError as exc:
+        return _err(str(exc), 409)
+    return jsonify({"ok": True, "authorization": authorization_public(r)})

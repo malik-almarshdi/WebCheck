@@ -201,6 +201,19 @@ class WebsiteService:
                         if kept != row.test_profile:
                             changes["test_profile"] = "sign-in and API document URLs cleared (new origin)"
                             row.test_profile = kept
+                from webcheck.browser_authorizations import origin_of_url
+                if origin_of_url(row.url) != origin_of_url(new_url):
+                    # production readiness (0025): the target owner authorised browser testing of the old
+                    # address only; open authorisations end with the move (runs also refuse a mismatch)
+                    from sqlalchemy import update as _update
+
+                    from webcheck.models import BrowserAuthorization
+                    ended = s.execute(_update(BrowserAuthorization).where(
+                        BrowserAuthorization.website_id == row.id,
+                        BrowserAuthorization.status.in_(("pending", "approved")))
+                        .values(status="revoked", decided_by=user_id, decided_at=datetime.now(timezone.utc))).rowcount
+                    if ended:
+                        changes["browser_authorizations"] = f"{ended} revoked (new origin)"
                 row.name, row.url, row.normalized_url = new_name, new_url, normalise_url(new_url)
                 row.updated_at = datetime.now(timezone.utc)
                 if changes:

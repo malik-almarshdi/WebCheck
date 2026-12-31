@@ -233,7 +233,8 @@ owner's database URL on a worker host, then remove the old `.key` everywhere and
 * PostgreSQL must not trust local connections on worker hosts (`trust` in `pg_hba.conf`), and secret files
   there must not be world-readable: defence in depth behind the sandbox's minimal root.
 
-Real-target browser testing stays disabled until approved (docs/SECURITY.md, browser isolation).
+Real websites are browser-tested only with `WEBCHECK_BROWSER_TESTING=authorized` and the website owner's approved
+authorisation (docs/SECURITY.md, "Browser testing authorisation").
 
 **Upgrading from a version before P1 (schema below 0014).** Stop **every** old web app instance before
 running the migration. Old instances keep running their own stale-scan recovery, which marks every

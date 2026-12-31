@@ -5,10 +5,12 @@ restricted paths) → API tests from the OpenAPI document → front-end asset au
 appended and the summary recomputed. Every phase records what it did or why it was skipped, so a report never
 implies a test ran when it did not.
 
-Gates (unchanged from Phase 3):
+Gates:
 * ``WEBCHECK_BROWSER_TESTING=off`` (default): no browser runs; the check is reported as skipped.
 * ``local``: only loopback targets (synthetic local fixtures and the demo app), never in production.
-  Real-target browser testing needs the owner's approval and a new setting; it is not implemented as a switch.
+* ``authorized`` (production readiness): real websites, each only with an approved authorisation from its owner,
+  checked when the run starts (``webcheck/browser_authorizations.py``): exactly the registered scope under the
+  production egress rules, intrusive browser probes only when separately authorised, every decision audited.
 * API tests and safe probes go through the SSRF-safe HTTP client like the rest of the scan; data-changing
   API operations run only if the website's test profile allows them (admin, audited).
 """
@@ -220,12 +222,20 @@ class ExtendedEngine:
     def _browser(self, scan_id, options, result, target, origin, host, opened, secrets, checks, meta) -> list:
         from scanner import browser_checks as bc
         mode = getattr(self.settings, "browser_testing", "off")
-        if mode != "local":
+        auth = None
+        if mode == "authorized":
+            # the target owner's authorisation, checked now (when the run starts), audited either way
+            from webcheck.browser_authorizations import check_run
+            auth = check_run(self.db, options.website_id, options.site_url or origin, scan_id)
+            why = None if auth.allowed else auth.reason
+        elif mode != "local":
             why = "Browser testing is turned off on this server (WEBCHECK_BROWSER_TESTING=off)."
         elif self.settings.is_production or not _loopback(host):
-            why = ("Browser testing is limited to local test targets; real-target browser testing has not been "
-                   "approved by the owner.")
+            why = ("Browser testing is limited to local test targets on this server "
+                   "(WEBCHECK_BROWSER_TESTING=local).")
         else:
+            why = None
+        if why is None:
             problem = self.runner().available()
             why = f"The isolated browser is not available on this worker: {problem}" if problem else None
         if why:
@@ -234,12 +244,24 @@ class ExtendedEngine:
             return []
         from webcheck.browser.proxy import EgressPolicy
         port = urlsplit(origin).port or (443 if origin.startswith("https") else 80)
-        policy = EgressPolicy(scope=(host,), third_party="block", dev_loopback={host: {port}}, production=False)
+        intrusive = bool(options.security_probes)
+        if auth is None:                                # local synthetic fixtures (development)
+            policy = EgressPolicy(scope=(host,), third_party="block", dev_loopback={host: {port}}, production=False)
+        else:
+            # exactly the registered scope, under the production egress rules; private hosts only through an
+            # approved internal target of this project; the loopback allowance only for lab tests outside
+            # production
+            from webcheck.egress import TargetService
+            targets = tuple(TargetService(self.db).approved_for(options.project_id)) if options.project_id else ()
+            lab = (not self.settings.is_production) and _loopback(host)
+            policy = EgressPolicy(scope=auth.scope, third_party=auth.third_party, targets=targets,
+                                  dev_loopback={host: {port}} if lab else {}, production=not lab)
+            intrusive = intrusive and auth.intrusive_allowed      # condition 4: separately authorised
         from scanner.api_tests import origin_of
         pages = [p["url"] for p in result.get("pages", []) if isinstance(p, dict) and p.get("url")
                  and origin_of(p["url"]) == origin_of(origin)][:options.max_pages]      # R2-01
         start = [origin + "/"] + [u for u in pages if u.rstrip("/") != origin]       # signed in, start at home
-        job = {"pages": start, "crawl": True, "responsive": True, "probe_inputs": bool(options.security_probes),
+        job = {"pages": start, "crawl": True, "responsive": True, "probe_inputs": intrusive,
                "max_pages": min(40, max(options.max_pages, 30)), "page_timeout_ms": 15000,
                "total_seconds": 150, "screenshots": True, "html": True, "secrets": [],
                "target_origin": origin, "login_url": options.login_url,
@@ -257,14 +279,18 @@ class ExtendedEngine:
         meta["browser"] = {"ran": True, "ok": rr.ok, "timed_out": rr.timed_out, "seconds": rr.seconds,
                            "pages": len(data.get("pages") or []), "browser": str(data.get("browser", ""))[:40],
                            "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None,
-                           "trusted_ca": str(data.get("trusted_ca"))[:60] if data.get("trusted_ca") else None}
+                           "trusted_ca": str(data.get("trusted_ca"))[:60] if data.get("trusted_ca") else None,
+                           "mode": mode, "intrusive_probes": intrusive}
+        if auth is not None:
+            meta["browser"]["authorization"] = {"id": auth.authorization_id, "scope": list(auth.scope),
+                                                "third_party": auth.third_party, "expires_at": auth.expires_at}
         resp = bc.responsive(data)
         checks += [bc.navigation(data), bc.console(data), bc.network(data), *bc.forms(data),
                    *([resp] if resp else []), *bc.input_probes(data), *bc.script_signals(data),
                    *bc.object_access(data, standard_account=options.standard_account),
                    *bc.authentication(data, origin + "/", opened and opened.get("kind")),
                    *bc.access_control(data, origin + "/", options.login_url)]
-        if options.security_probes:
+        if intrusive:
             checks += self._app_request_probes(data, origin, result)
         self._save_browser_evidence(scan_id, data, rr, secrets)
         return [{**p["inventory"], "_page": str(p.get("url"))[:500]} for p in data.get("pages") or []

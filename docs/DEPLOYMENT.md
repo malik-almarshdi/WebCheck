@@ -121,10 +121,12 @@ had no IPv6, so the IPv6 expectations were skipped.
 
 ## Browser worker
 
-Isolated browser runs are refused in production today (`WEBCHECK_BROWSER_TESTING=local` is refused with
-`WEBCHECK_ENV=production` until the browser gate is approved, docs/SECURITY.md). The default worker therefore runs
-HTTP scans as an unprivileged user with Docker's default seccomp and no capabilities. For staging, labs, and the
-day the gate opens, `deploy/docker-compose.browser.yml` gives the worker what the sandbox needs, and nothing more.
+In production the isolated browser tests a real website only with `WEBCHECK_BROWSER_TESTING=authorized` and an
+approved authorisation from that website's owner, checked by the worker when every run starts (docs/SECURITY.md,
+"Browser testing authorisation"); `local` (loopback fixtures) is refused in production. The default worker runs
+HTTP scans only, as an unprivileged user with Docker's default seccomp and no capabilities. Browser workers use
+`deploy/docker-compose.browser.yml`, which gives the worker what the sandbox needs, and nothing more (production and
+`authorized` by default; a lab sets `WEBCHECK_BROWSER_WORKER_ENV=development` and `WEBCHECK_BROWSER_TESTING=local`).
 
 What the sandbox does (`webcheck/browser/runner.py`, `sandbox.py`): as root it `setpriv`s to `wcbrowser`, then
 `unshare --user --map-root-user --net --mount --pid --fork`, mounts tmpfs/proc/bind mounts inside the new
@@ -180,7 +182,15 @@ six capabilities and `runAsUser: 0`; that violates Pod Security "restricted" and
   20 requests/s per address with burst 100, and 50 connections per address.
 * `/metrics` and everything under `/healthz/` answer 404 at the proxy; public `/healthz` is passed through.
 * Access log without query strings (`$uri`).
-* **Not validated with `nginx -t`** (no nginx binary where written). Before the first start:
+* **Validated** by the production-configuration check (`selftest/production_check/proxy_check.py`): the file is
+  rendered with only the host name, certificate and temp paths, upstream address and ports changed, `nginx -t`
+  passes, and its rules are checked against the running production app: 308 redirect, no handshake for unknown
+  host names, TLS 1.0/1.1 refused (with a control that the client can offer TLS 1.1), TLS 1.2/1.3 accepted, one
+  HSTS header, no version in `Server`, `/metrics` and `/healthz/...` not reachable through the proxy even with the
+  token, `POST /login` rate limited (429), no one-time tokens or query strings in the access log, a client's
+  `X-Forwarded-For`/`X-Real-IP` replaced. Done with nginx 1.24 (where `http2 on;` needs the older
+  `listen ... http2` form; production pins 1.28) and without IPv6 (IPv6 listeners not exercised). **Requires
+  nginx 1.25.1 or later** as written. Before the first start of the real image:
   `docker compose -f deploy/docker-compose.prod.yml run --rm --no-deps proxy nginx -t`.
 
 ## gunicorn
@@ -271,8 +281,9 @@ of the demo shop with the browser enabled in that staging environment (OPERATION
 * No image was built or pulled (Docker Hub unreachable); the base, nginx and Prometheus digests are placeholders.
   The Dockerfiles' steps were exercised separately: the locks install with `--require-hashes --only-binary=:all:`
   on Python 3.12 and 3.13, the manifest write/verify, gunicorn with the production app.
-* `nginx -t`, `promtool check rules`, a live Prometheus, a Kubernetes cluster, AppArmor, userns-remap, IPv6 rules
-  and systemd units under a real systemd: not available where written.
+* `promtool check rules`, a live Prometheus, a Kubernetes cluster, AppArmor, userns-remap, IPv6 rules and systemd
+  units under a real systemd: not available where written. (`nginx -t` and the proxy's rules: verified since, see
+  "nginx" above.)
 
 ## Notes from the independent security review (PR #11)
 

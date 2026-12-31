@@ -26,6 +26,11 @@ only for the invited address.
    allowed for the website.
 4. *Monitoring* runs scans daily or weekly and notifies you of new problems.
 
+Browser checks of a real website run only when the site's owner has authorised them: a project owner records
+the authorisation on the project page and a platform administrator approves it. Without one, the report shows the
+browser checks as skipped and says why. Checks that type into the site's forms run only if the owner authorised
+them separately.
+
 ## Results
 
 * **Health score** (0–100, formula version 3): a weighted summary; one High finding caps it at 74 and a

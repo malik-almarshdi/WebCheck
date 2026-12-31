@@ -359,9 +359,8 @@ service-worker removal the hostile-page test fails.
 explicit approval; nothing Critical or High remains open". Its one Medium (P3-18) and the Low/Info items are
 fixed above; P3-17 is fixed by the worker's orphan sweep (a cgroup is still recommended).
 
-**Still gated:** real-target browser testing stays **off** until the repository owner approves it after
-an independent review of this layer (directive: "do not enable real-target browser testing until
-isolation and egress enforcement have been implemented and independently verified"). Memory and CPU
+**Gate:** real websites are browser-tested only with `WEBCHECK_BROWSER_TESTING=authorized` and the website
+owner's approved authorisation, enforced when every run starts (section "Browser testing authorisation" below). Memory and CPU
 limits need cgroups (a container runtime or systemd slice) in deployment: `RLIMIT_AS` is incompatible
 with Chromium's address-space reservations (docs/OPERATIONS.md, browser workers).
 
@@ -468,7 +467,7 @@ What the extended scan does on top of the HTTP scan, and the controls on each pa
 | Credential to the browser | Sent **once over standard input** to the sandboxed child; `job.json` never holds it (asserted on every run in the e2e test). Header credentials (Basic, bearer, custom header) are added **only to requests for the target origin**; other origins never see them | `tests/e2e/test_engines_browser.py` |
 | Credential in outputs | Screenshots mask password and card fields; a screenshot that shows any credential value as text is withheld. Cookies are recorded by name and flags only. Evidence is redacted with the credential values before storage. The stored result, the evidence rows and the API exchange log are checked for the token in tests | `test_demo_workflow_end_to_end`, e2e test |
 | Embedded workers | The web process never opens credentials in production (embedded workers refuse; only `python -m webcheck worker` loads private keys) | `test_embedded_workers_never_open_credentials_in_production` |
-| Browser gate | Unchanged from Phase 3: `off` by default (reported as skipped with the reason); `local` = loopback targets only, outside production. Real-target browser testing needs the owner's approval and is not a setting | `test_browser_is_skipped_and_recorded…` |
+| Browser gate | `off` by default (reported as skipped with the reason); `local` = loopback targets only, outside production; `authorized` = real websites with the owner's approved authorisation only (migration 0025, below) | `test_browser_is_skipped_and_recorded…` |
 | Non-destructive by default | `SafeHttpClient.fetch` still refuses anything but GET/HEAD; the new `api_request` allows GET/HEAD/OPTIONS, and POST/PUT/PATCH/DELETE only when the profile has `allow_unsafe_api`, which needs `confirm_unsafe: true` in the same request and is audited (`unsafe_api_enabled`). Unsafe methods never follow redirects | `test_client_refuses_data_changing_methods…`, `test_unsafe_api_operations_run_only_when_allowed` |
 | SSRF | Every API and probe request goes through the same validated, pinned client (redirects re-checked). An OpenAPI document cannot redirect testing: its server must be the website's own host, otherwise nothing is called | `test_api_request_keeps_ssrf_rules`, `test_api_server_outside_the_website_is_never_called` |
 | Probes | Reflection uses a random marker with HTML metacharacters (no script); SQL indicators add one quote to existing parameters and look for database errors (no timing, union or stacked payloads). Both are labelled **partial**: a person confirms | `test_security_probes_find_the_planted_flaws` |
@@ -565,7 +564,7 @@ after the fixes (tests in `tests/test_production_identity.py`, `tests/test_deplo
 | FR-03 | Medium | One-time tokens in the nginx and gunicorn access logs | **Fixed:** both redact `/reset/` and `/invitations/` tokens |
 | FR-04 | Medium | Turning on two-step sign-in needed no password | **Fixed:** the current password is required |
 | FR-05 | Medium | `/forgot` timing showed whether an account exists | **Fixed:** the reset mail is sent from a background thread |
-| FR-06 | Medium → Low | Browser worker as the host's root | **Fixed (guard), re-review:** browser runs refuse to start as the host's real root without a user namespace, in every environment; `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` accepts the risk (set only by the test configuration and the loopback lab scripts when they run as root). Low while the browser renders only local fixtures; Medium again once real-site browser testing is approved |
+| FR-06 | Medium → Low | Browser worker as the host's root | **Fixed (guard), re-review:** browser runs refuse to start as the host's real root without a user namespace, in every environment. With real-site browser testing now possible (`authorized`, migration 0025), the override `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` is **refused in production** (configuration error); it remains only for the test configuration and loopback lab scripts in development. Low: the Medium condition (host root behind hostile pages) cannot be configured in production |
 | FR-07 | Medium | The browser manifest vouched for itself | **Partly fixed:** the worker image refuses to build without a committed manifest; the reviewed manifest is not committed yet (SEC-06 partly fixed) |
 | FR-08 | Low | Viewers got signed-in content through the result and reports | **Fixed:** for viewers, signed-in results lose evidence excerpts, snippets, and browser, API and asset detail (counts only); finding descriptions and check summaries stay |
 | FR-09 | Low | `/api/scan/<id>` result reads are not audited | **Open, accepted:** the endpoint is polled during scans; report views and downloads and every evidence download are audited |
@@ -584,6 +583,34 @@ after the fixes (tests in `tests/test_production_identity.py`, `tests/test_deplo
 Migration 0024 was changed in place during the review (new columns and grants). No database outside this
 workspace was ever migrated with an earlier 0024; anyone who did must recreate it or migrate down to 0023 and up
 again.
+
+## Browser testing authorisation (production readiness, migration 0025)
+
+The repository owner's conditions for testing real websites with the isolated browser, and how each is enforced
+(`webcheck/browser_authorizations.py`, `webcheck/engines.py`, tests in `tests/test_browser_authorizations.py` and
+`tests/e2e/test_engines_browser.py`; every rule below was mutation-checked):
+
+| Condition | Enforcement |
+|---|---|
+| The target owner explicitly authorised testing | A project **owner** records who authorised it, their contact and where the written authorisation is kept; a **platform administrator** who is not the requester and never belonged to the project approves it (the internal-target rules, R-04/N-02/R-05), for 1–90 days. WebCheck cannot check a signature: the approver must |
+| The exact target and scope are registered | The record names the website's exact origin (scheme, host, port) and up to 10 host names (the website's own host required). A run is refused unless an approved, unexpired record matches the website's **current** origin and the scan's address is the website's registered address. Moving a website revokes its open records in the same transaction |
+| SSRF and egress protections remain enforced | The run uses the production egress policy with exactly the registered scope: public addresses only, metadata and the other never-allowed ranges always refused, private hosts only through an approved internal target; third-party hosts blocked unless the record allows public ones. Development loopback allowances only outside production |
+| Destructive, load or intrusive testing off unless separately authorised | Without `intrusive_allowed`: no input or search-field probes, no neighbouring-object reads, no re-probing of URLs seen in the browser (the run observes). Data-changing API operations keep their own confirmation (`allow_unsafe_api`); the rate-limit probe stays opt-in |
+| Checked at execution time | The worker checks the record when each browser run starts, not when the scan is queued; every decision (allowed or refused, with the reason) is audited as `browser.run`; requests, approvals, rejections and revocations as `browser_auth.*` |
+| Host root (FR-06) | `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` is refused in production: browser workers run as a non-root user or as root inside a user namespace |
+
+Residual risks (accepted, documented):
+
+* **Authenticity of the authorisation** is a human check: WebCheck records the reference; the approving
+  administrator must verify the written authorisation. Requester and approver are different people only as far
+  as accounts map to people (decision D-1: single sign-on binds accounts to people).
+* **Revocation during a run:** a run that has already started finishes (at most 150 seconds); the next run is refused.
+* **`third_party: public`** lets the browser load other public hosts the site uses (CDNs, fonts, analytics), as a
+  visitor's browser would; scope wildcards (`*.example.com`) cover all subdomains. Both are chosen per record and
+  shown to the approver.
+* **Isolation on the production host** depends on the deployment: user-namespace remapping or rootless Docker,
+  AppArmor and cgroup v2 were not available where this was built (docs/DEPLOYMENT.md, "What was not verified").
+  Verify them on the staging host before approving the first authorisation.
 
 ## Self-testing results
 
@@ -716,8 +743,8 @@ The re-verification at `5ca056f` confirmed P1-R01 to P1-R08 fixed with evidence,
 Real-target use is additionally bound by the owner's conditions (`docs/PROGRESS.md`): explicit authorisation by
 the target's owner, the exact target and scope registered, SSRF and egress protections enforced, destructive,
 load and intrusive testing off unless separately authorised. Saha internal systems remain prohibited until
-explicit organisational authorisation. Until those conditions are enforced in code, real-target browser runs
-stay refused.
+explicit organisational authorisation. **These conditions are now enforced in code** (production readiness,
+migration 0025): section "Browser testing authorisation".
 
 
 All of these, independently reviewed, before any browser automation or internal target is used:

@@ -395,3 +395,33 @@ def test_sr06_signed_in_crawl_caps_kinds_inspects_sign_in_and_probes_inputs():
         assert probes[("/safe", "reflection")] is False and probes[("/safe", "sql")] is False
     finally:
         s.shutdown()
+
+
+# ---- production readiness: WEBCHECK_BROWSER_TESTING=authorized, with the real sandbox ------------------------
+@pytest.mark.parametrize("allowed", [True, False])
+def test_authorized_mode_runs_only_with_an_active_authorisation(demo, monkeypatch, allowed):
+    from webcheck import browser_authorizations as ba
+    from webcheck.engines import ExtendedEngine
+    url, _ = demo
+    seen = []
+    monkeypatch.setattr(ba, "check_run", lambda db, wid, site_url, scan_id=None, now=None: seen.append(wid) or (
+        ba.RunCheck(True, "authorised", "a-e2e", ("127.0.0.1",), "block", False, "2027-01-01T00:00:00+00:00")
+        if allowed else ba.RunCheck(False, "No authorisation from the target's owner is recorded")))
+    settings = types.SimpleNamespace(browser_testing="authorized", is_production=False, vault_key_dir=None,
+                                     vault_current_key=None, extra_ca_file=None)
+    Runner.jobs.clear()
+    eng = ExtendedEngine(None, settings, runner=Runner(), evidence=Evidence())
+    import dataclasses
+    opts = dataclasses.replace(ScanOptions.from_dict({"max_pages": 3, "browser": True, "security_probes": True,
+                                                      "site_url": url + "/", "request_interval": 0}, extended=True),
+                               website_id="w-e2e")
+    out = eng.extend("scan-auth-e2e", opts, run_scan(url + "/", opts))
+    b = out["extended"]["browser"]
+    assert seen == ["w-e2e"]
+    if allowed:
+        assert b["ran"] and b["ok"] and b["authorization"]["id"] == "a-e2e", b
+        assert b["intrusive_probes"] is False                           # not separately authorised
+        assert Runner.jobs and all(json.loads(j)["probe_inputs"] is False for j in Runner.jobs)
+        assert b["egress"]["refused"] == 0
+    else:
+        assert b["ran"] is False and Runner.jobs == [] and "No authorisation" in b["reason"]

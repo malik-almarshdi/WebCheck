@@ -72,6 +72,7 @@ WORKER_TABLE_GRANTS = {
     "project_membership_events": "SELECT",
     "webcheck_system_roles": "SELECT",
     "internal_targets": "SELECT",
+    "browser_authorizations": "SELECT",           # 0025: checked when each browser run starts; never written
     "alembic_version": "SELECT",
     "environments": "SELECT",                     # Phase 2
     "evidence": "SELECT, INSERT, DELETE",         # produced by scans; retention deletes it
