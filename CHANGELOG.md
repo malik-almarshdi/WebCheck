@@ -16,7 +16,7 @@ Self-testing turned into product fixes; full report in `docs/QA_REPORT.md`.
   SPA sign-in and access control).
 - Health score v2: capped at 74 with an open High and 49 with an open Critical finding (stored with the version).
 - Branding: optional `WEBCHECK_BRAND_SUFFIX` / `WEBCHECK_BRAND_TAGLINE`.
-- Benchmarks: OWASP Juice Shop 20.5.0 (independent baseline 1/11 in scope; 7/11 after tuning); blind
+- Benchmarks: OWASP Juice Shop 20.5.0 (independent baseline 0/11 in scope; 6/11 after tuning); blind
   benchmark 27/28 after tuning (13/28 independent, earlier).
 - `demo/presentation.sh`: a clean demonstration environment with synthetic data.
 

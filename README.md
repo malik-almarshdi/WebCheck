@@ -796,8 +796,8 @@ The tests use a local fixture website and cover:
 
 ## Known limitations
 
-- **Detection is measured, not complete.** On OWASP Juice Shop, WebCheck finds 7 of 11 in-scope weaknesses after
-  this phase's changes, and 1 of 11 before them. On the blind benchmark it finds 27 of 28 after tuning, and 13
+- **Detection is measured, not complete.** On OWASP Juice Shop, WebCheck finds 6 of 11 in-scope weaknesses after
+  this phase's changes, and none of the 11 before them. On the blind benchmark it finds 27 of 28 after tuning, and 13
   of 28 on its first, independent scan. Stored XSS is seen only when a stored payload runs on page load.
   Object-level authorisation (IDOR) is checked with neighbouring ids only. The sign-in rate-limit probe covers
   HTML sign-in forms only. Details: `docs/QA_REPORT.md`.

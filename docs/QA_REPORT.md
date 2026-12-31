@@ -1,0 +1,278 @@
+# WebCheck – Self-Testing & Quality Assurance Report
+
+Branch `feature/qa-hardening`, built on `feature/self-testing` (`74d63e9`, PR #9). Final code `dcbfc92`; final
+round **js5**. Dated 2026-12-31. All testing ran on one isolated machine, on loopback addresses, with synthetic
+data only. Nothing was deployed, no Saha system was contacted, and nothing was merged.
+
+Sources are marked throughout: **[WebCheck]** a finding from a WebCheck scan; **[manual]** reading code, results
+or pages by hand; **[tests]** pytest; **[review]** an independent reviewer; **[human]** needs a person to
+confirm.
+
+## 1. Executive summary
+
+- **WebCheck tested on itself:** in the final round, WebCheck's scans of its own interface (four roles) and its
+  own API (two roles) report **no findings above Info** in the HTTPS lab [WebCheck]. In the last HTTP round
+  before this phase they reported "not served over HTTPS" and "password field over HTTP". Those disappeared
+  because the lab now serves HTTPS, not because the checks were relaxed. All 33 script checks pass [tests].
+- **Independent detection, before any change:**
+  - OWASP Juice Shop baseline: **0 of 11** in-scope weaknesses, with 3 false positives (precision 0.40).
+  - Blind benchmark, first scan in an earlier phase: **13 of 28**.
+- **After this phase's changes ("after tuning", not independent):**
+  - Juice Shop: **6 of 11**, with no false positive among 11 judged findings.
+  - Blind benchmark: **27 of 28**, with 0 of 12 hard negatives flagged.
+  - Shop regression baseline: 22 of 22, and 0 false positives on its fixed twin.
+- **Security of WebCheck itself:** an independent review found one High issue (SEC-01): any project admin could
+  have a stored credential sent to a host they control. It is fixed and tested end to end. Five Low/Info items
+  remain open, each with a decision or plan.
+- **Methodology review:** a second independent review checked the code, the method and the figures. It
+  corrected the Juice Shop scores downward (QA-01) and found three probe defects (QA-02/03/04). All High and
+  Medium items were fixed.
+
+## 2. Product overview
+
+WebCheck is a website quality and security testing platform:
+
+- a Flask web app and separate scan workers, over PostgreSQL with row-level security;
+- an encrypted credential vault;
+- an isolated Chromium browser behind an egress proxy;
+- engines for HTTP crawling, safe security probes, signed-in browser checks, API contract and authorisation
+  tests, and front-end assets;
+- HTML and PDF reports with evidence, recommendations and retest comparison.
+
+For the demonstration it can be shown as "WebCheck by Saha – Enterprise Website Quality & Security Testing
+Platform". That wording is a setting that is off by default (`WEBCHECK_BRAND_SUFFIX`, `WEBCHECK_BRAND_TAGLINE`),
+and its use needs Saha's approval (decision D-9).
+
+## 3. Testing methodology
+
+1. Inventory of every earlier finding and review note, classified into WebCheck defects, environment issues,
+   detection gaps, false alarms and report/UX issues (§10).
+2. Fixes, each with a regression test (§11).
+3. Detection gaps studied one by one: why each was missed, where the cause lay, the fix, and its limits (§7).
+4. Benchmarks:
+   - the developer's own shop (a regression baseline only);
+   - the blind benchmark (independent only for its first scan);
+   - OWASP Juice Shop. Its ground truth was committed before the first scan, and its baseline was scanned with
+     the scanner unchanged.
+5. Rounds js0–js5 of the self-test, re-run after fixes.
+6. Two independent reviews by separate agents that did not write the code: security (SEC-01..12), then code,
+   method and results (QA-01..12).
+
+## 4. Test environment
+
+| Component | Detail |
+|---|---|
+| WebCheck | Web app over HTTPS on 127.0.0.1:5000, using a throw-away lab CA created per run and trusted only through `WEBCHECK_EXTRA_CA_FILE` (certificate checking never off), with Secure cookies; one scan worker; PostgreSQL 16 database `webcheck_demo_selftest` |
+| Accounts | Synthetic: owner, admin, tester, viewer, plus an outsider in another tenant |
+| Benchmarks | Shop with planted defects (:8801) and its fixed twin (:8802); blind benchmark (:8803); OWASP Juice Shop 20.5.0 (:3000, official release, SHA-256 recorded, unprivileged user, loopback only) |
+| Python | 3.10, 3.11, 3.12, 3.13 (with the browser tests), 3.14 |
+
+## 5. Self-testing results
+
+| Round | WebCheck findings on itself (above Info) | Script checks |
+|---|---|---|
+| 7 (previous phase, HTTP lab) | Environmental only: HTTPS (Medium) and password over HTTP (High) | 33/33 |
+| js1 (first HTTPS round) | "TLS certificate expires soon" ×4: the lab certificate was valid for 2 days, now 90 [WebCheck] | 33/33 |
+| js2–js5 | **None** (6 scans) [WebCheck] | 33/33 |
+
+The clean result shows that WebCheck's pages, headers, cookies, forms, CSRF protection, role boundaries and API
+contract raise nothing in WebCheck's own checks: about 4 HTTP pages and 17–18 browser pages per role. It does
+**not** show anything about production configuration, POST-body injection, depth beyond these pages, or attacks
+WebCheck does not test. WebCheck was also tuned against its own app in earlier rounds [review].
+
+Each script check is listed in `summary.json`:
+
+- sign-in rate limiting (429 after 10);
+- cross-origin writes refused;
+- SSRF refusals (metadata, private, IPv6, file);
+- role escalation refused;
+- tenant isolation (404 as owner, admin and outsider);
+- input validation (400);
+- no hashes or tokens in API answers;
+- sign-out revokes the session.
+
+## 6. Blind benchmark results
+
+Harbor Rooms: 28 planted defects and 12 hard negatives, written by an agent that did not read WebCheck's code.
+
+| Round | Detected | Hard negatives flagged | Status |
+|---|---|---|---|
+| 4 (earlier phase) | 13 / 28 | 0 / 12 | **Independent** |
+| 7 (end of the previous phase) | 22 / 28 | 0 / 12 | After tuning |
+| js5 (final) | **27 / 28** automatic; D27 also by hand | 0 / 12 | After tuning |
+
+- By class in js5: every class complete except CORS (0/1).
+- D27 was reported on `/api/bookings`, which its description names; the scorer matches only `/api/me`.
+- **Harness knowledge** [review QA-06]:
+  - D10 (IDOR) is found only because the driver gives the scan one of the account's own booking ids, as a
+    tester would;
+  - the rate-limit probe was enabled for this site only;
+  - the scorer maps check ids added later;
+  - the dialog signal was written after reading D04.
+
+## 7. Detection accuracy
+
+### Juice Shop (in-scope weaknesses: 11 of 118 challenges, selected by the developer before scanning)
+
+| Round | Detected | Missed | False positives | Precision |
+|---|---|---|---|---|
+| js0 (**independent**, scanner unchanged) | **0 / 11** | all | 3 | 0.40 |
+| js5 (after tuning) | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
+
+- Detected in js5:
+  - `/ftp` listing with backups (High);
+  - `/metrics` (Medium);
+  - DOM XSS in the search (High);
+  - SQL injection in product search (High);
+  - basket IDOR, another owner's basket (High);
+  - open redirect through a substring allow-list (Medium).
+- The scope follows WebCheck's design (no POST-body injection, no data-changing requests). Recall means "within
+  that reach", not coverage of Juice Shop or of OWASP categories.
+- The first published scores (1/11 and 7/11) were corrected after review QA-01.
+
+### The categories that were missed before
+
+| Category | Why it was missed | Where | What changed | What can be claimed |
+|---|---|---|---|---|
+| XSS in attribute values | `<` `>` encoded, quotes not; WebCheck looked only for a raw tag | Response analysis | A second marker tries to add an attribute; the page is parsed for it (HTTP and browser) | Found on blind D02 and in tests; reflected only |
+| Boolean blind SQLi | Only error messages were looked for | Test generation | True/false AND pairs, twice, on stable pages only; never OR | Found on blind D07; stable pages only; LIKE contexts can hide it |
+| Stored XSS | WebCheck sends no data-changing requests and saw no execution signal | Test generation (by design) | A JavaScript dialog opened by a page on plain load is reported (Medium, to verify) | **Partial:** only payloads that run on load and open a dialog. No write-then-read probe |
+| IDOR | No object probing | Test generation | Neighbouring ids for the app's own numeric-id calls (browser) and API path ids, with an anonymous retry and owner comparison | Found on Juice Shop basket and blind D10 (with an operator-supplied id). High only for accounts marked standard |
+| Sign-in rate limiting | Not tested (only by the script, for WebCheck) | Test generation | Opt-in probe: up to 15 failed sign-ins with a made-up user | **HTML sign-in forms only**; JSON or SPA sign-in not tested; the "limited" outcome has met no real limiter outside unit tests |
+| Vulnerabilities behind sign-in | Single-page apps defeated the sign-in and the crawl | Crawling | SPA sign-in, hash routes, router links, session storage, search fields, probes on the app's own requests | Juice Shop's signed-in pages reached; HTTP re-probes of signed-in URLs are sent without credentials |
+
+## 8. False positives and false negatives
+
+**False positives fixed**, found by WebCheck runs and confirmed by hand [WebCheck, manual]:
+
+- "Sign-in failed" on a single-page app: the selector union picked the search box and the menu button.
+- "Restricted page reachable" on hash routes.
+- Console errors caused by session storage being lost between tabs.
+- `<output>` elements counted as unlabelled fields.
+- Exposed-file probes skipped entirely on catch-all sites, a false negative that is now judged.
+
+Juice Shop findings outside the in-scope list were all labelled by the developer with reasons, and need human
+re-checking [human, review QA-09]:
+
+- missing CSP;
+- JWT cookie readable by scripts;
+- unlabelled rating slider and file input;
+- soft 404.
+
+**Remaining false negatives:**
+
+- Juice Shop JS03, JS05, JS09, JS10 and JS11 (reasons in `docs/JUICE_SHOP.md`);
+- blind D27;
+- the shop's API IDOR (out of scope there).
+
+## 9. Security findings (WebCheck itself)
+
+Independent security review of `d556bf9` [review]:
+
+- **SEC-01 (High):** credentials not bound to an origin. **Fixed.**
+- SEC-02, SEC-07, SEC-08, SEC-09 and SEC-11: **fixed**.
+- SEC-06: **partly fixed**.
+- SEC-03, SEC-04, SEC-05, SEC-10 and SEC-12: **open**, with decisions D-8 and D-11 or plans.
+
+The reviewer judged these sound:
+
+- sessions, CSRF, RBAC and RLS;
+- SSRF and DNS rebinding;
+- the egress proxy;
+- browser isolation;
+- the vault;
+- log and evidence scrubbing.
+
+The full table is in `docs/SECURITY.md`. Areas covered:
+
+- authentication and sessions;
+- authorisation and tenant isolation;
+- CSRF, SSRF and input validation;
+- rate limiting;
+- API security and credential handling;
+- the audit trail;
+- browser isolation and egress;
+- uploads (none exist) and secrets exposure;
+- error handling and dependencies.
+
+Screenshots and reports are checked for secrets: signed-in screenshots black out the user name, and are withheld
+if a secret is visible [tests]. The QA-phase e2e test asserts that the replayed authorisation header is never
+recorded [tests].
+
+## 10. Fixes implemented
+
+| Group | Items |
+|---|---|
+| WebCheck security | SEC-01 origin binding (sealed with the secret; worker refusal; cleared when a website moves); SEC-02 no credential over HTTP except loopback in development; SEC-07/08 lab TLS settings refused in production; SEC-09 no PDF copies on disk; SEC-11 narrower `/etc/ssl`; SEC-06 Playwright pinned |
+| Environment | HTTPS lab: an extra trusted CA for the scanner and the isolated browser (per-run NSS database), TLS for the development server, 90-day lab certificates |
+| Detection | §7 table, plus the API example fallback (a shared example id that gives 404) |
+| Accuracy and UX | Health score v2: capped at 74 while a High finding is reported and at 49 for a Critical (a site with nine Highs had scored 92, "Excellent"); in-page refusals reported, not hidden; IDOR severity tied to the account type |
+| Review QA-01..12 | Rules tightened and every round re-scored; search probe limited to real search fields with writes blocked; anonymous IDOR request from a fresh context; negative tests; wording |
+
+## 11. Regression test evidence
+
+New tests:
+
+- `tests/test_detection_qa.py`: 25 cases, each with a positive and a negative where relevant.
+- `tests/test_qa_security.py`: includes the end-to-end SEC-01 scenario, which fails without the fix.
+- `tests/test_tls_lab.py` and `tests/e2e/test_browser_tls.py`.
+- `tests/e2e/test_child_probes.py`: covers chat boxes, blocked writes, the anonymous IDOR check and header
+  redaction.
+
+Mutation checks: the reviewer's 13, plus 4 more. Each protected test fails when its fix is removed.
+
+Full suites and CI results are given in the PR and in the final summary.
+
+## 12. Remaining limitations
+
+- **Juice Shop** JS03, JS05, JS09, JS10 and JS11 are not detected:
+  - no secret scanning of JavaScript;
+  - no menu-only links;
+  - no order-tracking URL was reached;
+  - no unhandled-error detection beyond the database error.
+- **Stored XSS:** no write-then-read probe; only payloads that execute on load.
+- **IDOR:** needs an own object id (from the app's traffic or the operator); no second-account confirmation.
+- **Rate limiting:** HTML form sign-in only.
+- **Boolean SQLi:** stable pages only, GET only.
+- **Signed-in URLs** re-probed by HTTP are sent without credentials.
+- **Child-side probes** are tested in CI with a small fixture, and end to end only against Juice Shop.
+- **Production configuration** has not been scanned (SR-14).
+- **Juice Shop labels** were self-assigned by the developer.
+
+## 13. Risk assessment
+
+| Risk | Likelihood | Impact | Status |
+|---|---|---|---|
+| Overstating detection | Medium | High (wrong decisions) | Every figure is labelled independent or after tuning; reviewer corrections applied |
+| Probes changing data on a target | Low | Medium | GET only; writes blocked during the search probe; rate-limit probe opt-in (QP-1..5) |
+| Credential misuse by a project admin | Low after the fix | High | SEC-01 fixed; audit of credential opens still missing (SEC-10) |
+| Viewer sees signed-in evidence | Medium | Low–Medium | Decision D-11 |
+| Account lock-out abuse | Medium | Low | Accepted (SEC-05); lasting fix with SSO (D-1) |
+| Brand implies endorsement | — | Reputational | Off by default; decision D-9 |
+| Unpinned browser build | Low | Medium | Playwright pinned; hash-locked worker requirements pending |
+
+## 14. Recommendations and roadmap
+
+1. Decide D-9 (Saha name), D-11 (viewer evidence), D-1 (SSO), D-8 (e-mail for invitations and verification),
+   D-10 (company CA).
+2. A second-account IDOR confirmation; credentialed HTTP re-probes of signed-in URLs.
+3. An opt-in write-then-read stored-XSS probe for disposable environments only.
+4. A JSON/SPA sign-in rate-limit probe; secret scanning of JavaScript.
+5. An audit event for credential opens and evidence downloads (SEC-10); a hash-locked worker requirements file
+   (SEC-06).
+6. Independent re-labelling of the Juice Shop findings; a new blind benchmark written by a person.
+7. A scan of the production configuration before any deployment.
+
+## 15. Final conclusion
+
+The phase turned the self-test into concrete product fixes:
+
+- a High security issue in WebCheck's credential handling is closed;
+- WebCheck now tests itself in an HTTPS lab with no findings;
+- it reaches single-page apps it could not reach before;
+- it detects five weakness classes it missed (attribute XSS, boolean SQLi, IDOR, rate limiting, signed-in SPA
+  flaws), within clearly stated limits.
+
+Measured independently, WebCheck started from 0 of 11 on Juice Shop. After tuning it finds 6 of 11 with no
+false positives judged. These figures describe a limited, developer-selected benchmark scope, not complete
+vulnerability coverage.

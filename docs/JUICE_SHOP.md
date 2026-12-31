@@ -46,19 +46,29 @@ hand in `manual_classification.json`.
 
 ## Results
 
-| Round | Scanner | In scope detected (automatic rule) | By hand | Missed | Findings judged false | Precision* |
-|---|---|---|---|---|---|---|
-| js0 | unchanged (`d556bf9`), **independent** | 1 / 11 | 0 / 11 (the one match, a soft-404, is not the stack-trace weakness) | 10 | 3 (failed sign-in; two "restricted page reachable") | 0.40 |
-| js4 | after this phase (`b632f1f`), **after tuning** | 7 / 11 | 6 / 11 (same caveat for JS03) | JS05, JS09, JS10, JS11 | 0 | 1.00 |
+| Round | Scanner | In scope detected | Missed | Findings judged false | Precision* |
+|---|---|---|---|---|---|
+| js0 | unchanged (`d556bf9`), **independent** | **0 / 11** | all 11 | 3 (failed sign-in; two "restricted page reachable") | 0.40 |
+| js4 | after this phase (`b632f1f`), **after tuning** | **6 / 11** | JS03, JS05, JS09, JS10, JS11 | 0 | 1.00 |
+
+The first published scores were 1/11 and 7/11. The independent review (QA-01) found that the JS03 rule (any
+error-handling finding anywhere) had matched a soft-404 finding, which is not the stack-trace weakness. The rule
+was tightened, its old form is kept in `rule_history`, and every round was re-scored. The JS09 rule was
+tightened as well (QA-08). No rule was loosened.
 
 \* (findings matching a defect + real weaknesses outside the list) / all judged findings; findings that are true
-of the lab (plain HTTP) are left out. Every unmatched finding is labelled in `manual_classification.json`.
+of the lab (plain HTTP) are left out. Every unmatched finding is labelled in `manual_classification.json`, by
+WebCheck's developer and with the reason (4 to 5 of the "good" findings rest on these labels; the reviewer asks
+for them to be re-checked by someone else: QA-09).
+
+The scope rule follows WebCheck's designed reach (no POST-body injection, no data-changing requests), so the
+recall means "within that reach", not coverage of Juice Shop or of the OWASP categories.
 
 | Id | Weakness | js0 | js4 | What changed |
 |---|---|---|---|---|
 | JS01 | `/ftp` directory listing | missed | found (High, lists backups) | exposed-file probes no longer stop on a catch-all site; serve-index listings recognised |
 | JS02 | `/metrics` exposed | missed | found | `/metrics` (Prometheus format) added to the sensitive paths |
-| JS03 | unhandled error / stack trace | matched by the rule, not by hand | same | not improved: the database-error page the SQL probe provoked was reported as SQL injection (JS06); no finding reported the unhandled error itself |
+| JS03 | unhandled error / stack trace | missed | missed | not improved: the database-error page the SQL probe provoked was reported as SQL injection (JS06); no finding reported the unhandled error itself |
 | JS04 | DOM XSS in the search | missed | found (High) | hash-route crawling, SPA sign-in, search-field probe |
 | JS05 | reflected XSS on order tracking | missed | missed | no order-tracking URL was reached in the signed-in crawl, so the parameter was never probed |
 | JS06 | SQL injection in product search | missed | found (High) | the app's own API calls are probed; an empty value gets a sample before the quote |
@@ -69,8 +79,9 @@ of the lab (plain HTTP) are left out. Every unmatched finding is labelled in `ma
 | JS11 | CSRF on `/profile` | missed | missed | `/profile` is only linked from a menu that renders when clicked |
 
 Changes made after the baseline, and whether they are general: hash routes, SPA sign-in, session storage across
-tabs, router links, in-page refusals, search fields, dialogs, neighbouring ids and probes on the app's own
-requests apply to any single-page app. The serve-index title and `/metrics` were added after seeing Juice
+tabs, router links, search fields, neighbouring ids and probes on the app's own requests apply to any
+single-page app. The in-page refusal wording came from Juice Shop's own text, so such refusals are now reported
+(Info) for a person to confirm, never counted silently. The serve-index title and `/metrics` were added after seeing Juice
 Shop; both are common in real deployments, but the JS01/JS02 gains are partly fitted. That is why only js0 is
 called independent.
 

@@ -54,7 +54,7 @@ PYTHON=python3.13 PLAYWRIGHT_BROWSERS_PATH=… selftest/run_selftest.sh ROUND OU
 | --- | --- | --- |
 | `demo/demo_app.py` (shop and fixed twin) | WebCheck's developer | Regression baseline only. It is not evidence of accuracy. |
 | `selftest/blind/` (Harbor Rooms) | An agent that did not read WebCheck's code | Independent only for its first scan (round 4: 13/28). Every later figure is "after tuning". |
-| OWASP Juice Shop 20.5.0 | OWASP | Independent only for its baseline (round js0: 1/11). Every later figure is "after tuning". See `docs/JUICE_SHOP.md` |
+| OWASP Juice Shop 20.5.0 | OWASP | Independent only for its baseline (round js0: 0/11). Every later figure is "after tuning". See `docs/JUICE_SHOP.md` |
 
 Running Juice Shop: `selftest/juiceshop/run_juiceshop.sh RELEASE.tgz DIR [PORT]`. It checks the release hash and
 runs Juice Shop as an unprivileged user on 127.0.0.1 only.

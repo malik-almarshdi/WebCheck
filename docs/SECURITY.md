@@ -543,6 +543,16 @@ reviewer's; none was lowered.
 | SEC-11 | Info | The sandbox mounted all of `/etc/ssl` | **Fixed:** `/etc/ssl/certs` and `openssl.cnf` only |
 | SEC-12 | Info | `/healthz` and the OpenAPI document show version, queue and route list | **Open, accepted** (= SR-11) |
 
+### Risks of the new probes (QA phase, independent review QA-05)
+
+| ID | Risk | Severity | In place | Status |
+| --- | --- | --- | --- | --- |
+| QP-1 | The search-field probe presses Enter in a site's search field while signed in | Low | Real search fields only (type, role, name, label, placeholder or a "search" container), never one inside a POST form; every non-GET request from the page is aborted while it runs (tested end to end) | Accepted |
+| QP-2 | The neighbouring-object probe reads other users' objects with the test credential (up to 2 per kind of URL, 4 kinds) | Low | GET only, bodies never stored, same origin only; the anonymous retry comes from a fresh context | Accepted: this is the test itself. Run on test data with a test account |
+| QP-3 | The opt-in sign-in rate-limit probe can trip the site's per-address or per-IP lock-outs and alarms | Low | Off unless the profile sets `rate_limit_probe`; a made-up user name; 15 attempts at most; runs last | Accepted; operators enable it knowingly |
+| QP-4 | URLs seen only by the signed-in browser are re-probed with GET requests (harmless markers, AND conditions, a quote) without credentials | Low | Same origin, at most 12 URLs, same probes as public pages | Accepted |
+| QP-5 | The browser replays the app's own `Authorization` header for the neighbouring-object probe | Low | Same origin only; values kept in memory and added to the redaction list, never recorded (tested) | Accepted |
+
 ## Self-testing results
 
 `docs/SELFTEST.md`. Accepted: HTTPS findings in the development lab (environmental), SR-11 (Low: `/healthz` and
