@@ -85,7 +85,12 @@ if command -v systemd-analyze >/dev/null; then
     fi
     for u in webcheck-migrate.service webcheck-web.service webcheck-worker@.service; do
         out=$(systemd-analyze verify --man=no "$PWD/deploy/systemd/$u" 2>&1 || true)
-        if [ -n "$out" ]; then echo "$out"; bad "systemd $u"; else echo "$u: ok"; fi
+        # warnings about the host's own units (/usr/lib/systemd/..., /etc/systemd/...) are not about ours: shown as
+        # notes, not counted
+        other=$(printf '%s\n' "$out" | grep -E '^/(usr/lib|lib|etc|run)/systemd/' || true)
+        ours=$(printf '%s\n' "$out" | grep -vE '^/(usr/lib|lib|etc|run)/systemd/' | grep -v '^$' || true)
+        [ -z "$other" ] || printf 'note (host units, not checked): %s\n' "$other"
+        if [ -n "$ours" ]; then echo "$ours"; bad "systemd $u"; else echo "$u: ok"; fi
         systemd-analyze security --offline=true --man=no "$PWD/deploy/systemd/$u" 2>/dev/null | tail -1 || true
     done
     [ -n "$stub" ] && echo "(stub binaries written to $stub for the check)"
