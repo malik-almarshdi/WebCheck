@@ -144,7 +144,9 @@ def _enable_mfa(app, c):
     page = c.get("/account/security").get_data(as_text=True)          # one visit: its key and its form token
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
     secret = re.search(r'<code class="d-block[^"]*">([A-Z2-7]+)</code>', page).group(1)
-    r = c.post("/account/mfa/enable", data={"csrf_token": csrf, "password": PASSWORD, "code": totp_at(secret, int(time.time() // 30))})
+    step = int(time.time() // 30)
+    _enable_mfa.step = step              # the exact step used: a caller must not recompute it (a 30 s boundary may pass)
+    r = c.post("/account/mfa/enable", data={"csrf_token": csrf, "password": PASSWORD, "code": totp_at(secret, step)})
     codes = re.findall(r"\b[0-9a-f]{6}-[0-9a-f]{6}\b", r.get_data(as_text=True))
     assert r.status_code == 200 and len(codes) == 10
     return secret, codes
@@ -160,7 +162,7 @@ def test_mfa_sign_in_needs_a_fresh_code_each_time(app, db):
     r = login(b)
     assert r.status_code == 302 and r.headers["Location"].endswith("/login/mfa")
     assert b.get("/api/projects").status_code in (302, 401)       # not signed in yet
-    step = int(time.time() // 30)
+    step = _enable_mfa.step
     used = totp_at(secret, step)                                  # the step used to turn MFA on: refused
     assert b.post("/login/mfa", data={"csrf_token": token(b, "/login/mfa"), "code": used}).status_code == 401
     good = totp_at(secret, step + 1)
