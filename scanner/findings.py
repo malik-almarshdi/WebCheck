@@ -56,17 +56,33 @@ class CheckResult:
     status: str = PASSED
     summary: str = ""
     findings: list = field(default_factory=list)
+    # how many things the check actually tested (pages, requests, parameters, cookies…); None = not counted.
+    # A check that tested nothing is never "passed" (final verification pass): it is reported as skipped,
+    # "Not tested".
+    tested: int | None = None
+
+    def final_status(self) -> str:
+        if self.tested == 0 and self.status == PASSED and not self.findings:
+            return SKIPPED
+        return self.status
 
     def to_dict(self) -> dict:
-        return {
+        status = self.final_status()
+        summary = self.summary
+        if status == SKIPPED and self.status == PASSED:
+            summary = f"Not tested — {summary}"
+        d = {
             "check_id": self.check_id,
             "name": self.name,
             "category": self.category,
-            "status": self.status,
-            "summary": self.summary,
+            "status": status,
+            "summary": summary,
             "issue_count": len(self.findings),
             "automation": _automation(self.check_id),
         }
+        if self.tested is not None:
+            d["tested"] = self.tested
+        return d
 
 
 def status_from_findings(findings: list[Finding]) -> str:

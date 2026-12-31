@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from scanner import catalogue
 from scanner.findings import CheckResult, append_checks
@@ -49,6 +49,35 @@ def _loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+class CredentialRefused(Exception):
+    pass
+
+
+def credential_refusal(opened: dict, origin: str, settings) -> str | None:
+    """Why a credential must not be used on this scan's authorised origin, or None (security review SEC-01/02).
+
+    The origin sealed with the secret must be the website's origin exactly, so moving a website to another host,
+    or attaching the credential to another website, never sends it there. Over plain HTTP a credential travels in
+    clear text, so it is used only on loopback, outside production."""
+    from webcheck.vault import VaultError, normalize_origin
+    bound = opened.get("origin")
+    if not bound:
+        return ("This credential was stored before credentials were bound to an origin, so it is not used. "
+                "Rotate it (re-enter the secret) with the website's origin.")
+    try:
+        if normalize_origin(str(bound)) != normalize_origin(origin):
+            return (f"This credential is bound to {normalize_origin(str(bound))}, not to this website's origin "
+                    f"({normalize_origin(origin)}), so it was not used.")
+    except VaultError:
+        return "This credential's origin could not be read, so it was not used."
+    host = (urlsplit(origin).hostname or "").lower()
+    loopback = host in ("localhost", "::1") or host.startswith("127.")
+    if origin.lower().startswith("http://") and (getattr(settings, "is_production", False) or not loopback):
+        return ("The website is served over plain HTTP, where a credential would travel in clear text; credentials "
+                "are used over HTTP only on loopback during development.")
+    return None
 
 
 class ExtendedEngine:
@@ -116,7 +145,22 @@ class ExtendedEngine:
                 opened = self.opener().open(options.credential_id, options.project_id)
                 secrets = [str(v) for k, v in opened.items() if k != "kind" and isinstance(v, str) and len(v) >= 4
                            and k in ("password", "token", "value", "username")]
+                refusal = credential_refusal(opened, origin, self.settings)
+                if refusal:
+                    from webcheck.credentials import CredentialOpener as _Opener
+                    _Opener.forget(opened)
+                    opened, secrets = None, []
+                    raise CredentialRefused(refusal)
                 meta["credential"] = {"kind": opened["kind"], "opened": True}
+            except CredentialRefused as exc:
+                meta["credential"] = {"opened": False, "reason": str(exc)}
+                from scanner.findings import HIGH, Finding
+                checks.append(CheckResult("authentication", "Sign-in with the configured credential", "Security",
+                                          "failed", "Credential not used", [Finding(
+                                              "authentication", "Credential not used for this origin", "Security",
+                                              HIGH, target, str(exc),
+                                              "Store the credential for this website's origin (a new credential, or "
+                                              "a rotation that re-enters the secret).")]))
             except Exception as exc:                          # noqa: BLE001 - reported as a failed check
                 meta["credential"] = {"opened": False, "error": exc.__class__.__name__}
                 from scanner.findings import HIGH, Finding
@@ -135,6 +179,12 @@ class ExtendedEngine:
                 self._api(scan_id, options, origin, opened, secrets, checks, meta, stop)
             if not (stop and stop.is_set()):
                 self._assets(scan_id, target, inventories, checks, meta, secrets)
+            login_url = options.login_url or (opened or {}).get("login_url")
+            if options.rate_limit_probe and login_url and not (stop and stop.is_set()):
+                from scanner.api_tests import origin_of
+                from scanner.security_extra import check_login_rate_limit
+                if origin_of(login_url) == origin_of(origin + "/"):      # last: a lock-out must not hurt the rest
+                    checks.append(check_login_rate_limit(self.client, login_url))
         finally:
             if opened is not None:
                 from webcheck.credentials import CredentialOpener
@@ -177,20 +227,68 @@ class ExtendedEngine:
                "total_seconds": 150, "screenshots": True, "html": True, "secrets": [],
                "target_origin": origin, "login_url": options.login_url,
                "restricted_paths": list(options.restricted_paths) if opened else []}
+        extra_ca = getattr(self.settings, "extra_ca_file", None)
+        if extra_ca:                                  # the lab's CA: the browser checks certificates against it too
+            try:
+                with open(extra_ca, encoding="ascii") as f:
+                    job["trusted_ca_pem"] = f.read(20_001)
+            except (OSError, UnicodeDecodeError) as exc:
+                log.warning("extra CA not readable", extra={"event": "extra_ca", "error": exc.__class__.__name__})
         secret_input = {k: str(v) for k, v in opened.items()} if opened else None
         rr = self.runner().run(job, policy, secret_input=secret_input)
         data = rr.data or {}
         meta["browser"] = {"ran": True, "ok": rr.ok, "timed_out": rr.timed_out, "seconds": rr.seconds,
                            "pages": len(data.get("pages") or []), "browser": str(data.get("browser", ""))[:40],
-                           "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None}
+                           "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None,
+                           "trusted_ca": str(data.get("trusted_ca"))[:60] if data.get("trusted_ca") else None}
         resp = bc.responsive(data)
         checks += [bc.navigation(data), bc.console(data), bc.network(data), *bc.forms(data),
-                   *([resp] if resp else []), *bc.input_probes(data),
+                   *([resp] if resp else []), *bc.input_probes(data), *bc.script_signals(data),
+                   *bc.object_access(data, standard_account=options.standard_account),
                    *bc.authentication(data, origin + "/", opened and opened.get("kind")),
                    *bc.access_control(data, origin + "/", options.login_url)]
+        if options.security_probes:
+            checks += self._app_request_probes(data, origin, result)
         self._save_browser_evidence(scan_id, data, rr, secrets)
         return [{**p["inventory"], "_page": str(p.get("url"))[:500]} for p in data.get("pages") or []
                 if isinstance(p, dict) and isinstance(p.get("inventory"), dict)]
+
+    def _app_request_probes(self, data, origin, result) -> list:
+        """The HTTP probes again, on URLs only the browser saw (QA phase): the app's own GET API calls with query
+        parameters and links that appeared once a single-page app had rendered (Juice Shop's product search
+        and its /redirect links; the HTTP crawl saw one page). Requests are sent without credentials."""
+        from scanner.api_tests import origin_of
+        from scanner.security_extra import (check_boolean_sqli, check_db_errors, check_open_redirect,
+                                            check_reflection)
+        crawled = {(u.get("url") if isinstance(u, dict) else u) for u in (result.get("pages") or [])}
+        seen, urls = set(), []
+        candidates = [c.get("url") for c in data.get("api_calls") or [] if isinstance(c, dict) and c.get("method") == "GET"]
+        for p in data.get("pages") or []:
+            if isinstance(p, dict):
+                candidates += [u for u in p.get("links") or [] if isinstance(u, str)]
+        for u in candidates:
+            if not isinstance(u, str) or "?" not in u.split("#", 1)[0] or "/socket.io/" in u:
+                continue
+            u = u.split("#", 1)[0]
+            if origin_of(u) != origin_of(origin + "/") or u in crawled:
+                continue
+            p = urlsplit(u)
+            key = (p.path, tuple(sorted(k for k, _ in parse_qsl(p.query))))
+            if key in seen:
+                continue
+            seen.add(key)
+            urls.append(u)
+            if len(urls) >= 12:
+                break
+        if not urls:
+            return []
+        client = self.client()
+        sql = check_db_errors(client, urls)
+        found = (sql.findings + list(getattr(sql, "extra", []) or []) + check_boolean_sqli(client, urls).findings +
+                 check_reflection(client, urls).findings + check_open_redirect(client, urls).findings)
+        from scanner.findings import status_from_findings
+        return [CheckResult("app_requests", "Probes on the app's own requests", "Security",
+                            status_from_findings(found), f"{len(urls)} URL(s) seen only in the browser probed", found, tested=len(urls))]
 
     def _save_browser_evidence(self, scan_id, data, rr, secrets):
         files = rr.files or {}
@@ -239,10 +337,16 @@ class ExtendedEngine:
                 headers["Cookie"] = f"{opened['name']}={opened['value']}"
         api_checks, exchange = run_api_tests(self.client(), options.api_spec_url, origin, headers,
                                              allow_unsafe=options.allow_unsafe_api, stop=stop,
-                                             anon_client=self.client(), examples=dict(options.api_examples))
+                                             anon_client=self.client(), examples=dict(options.api_examples),
+                                             standard_account=options.standard_account)
         checks += api_checks
+        ops = exchange.get("operations") or []
         meta["api"] = {"spec_url": options.api_spec_url, "requests": len(exchange["requests"]),
-                       "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api}
+                       "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api,
+                       "operations_documented": exchange.get("operations_documented", len(ops)),
+                       "operations_executed": sum(1 for o in ops if o.get("executed")),
+                       "operations": ops[:200],
+                       "operations_not_listed": exchange.get("operations_documented", len(ops)) - min(len(ops), 200)}
         self._add(scan_id, "json", "API requests and responses - no credential values", exchange, secrets)
 
     def _assets(self, scan_id, target, inventories, checks, meta, secrets=()):

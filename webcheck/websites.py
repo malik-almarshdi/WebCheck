@@ -196,7 +196,8 @@ class WebsiteService:
                     # them set again (an old API document must not drive credentialed calls to the new one)
                     from scanner.api_tests import origin_of
                     if origin_of(row.url) != origin_of(new_url):
-                        kept = {k: v for k, v in row.test_profile.items() if k not in ("api_spec_url", "login_url")}
+                        kept = {k: v for k, v in row.test_profile.items() if k not in ("api_spec_url", "login_url",
+                                                                                 "credential_id")}
                         if kept != row.test_profile:
                             changes["test_profile"] = "sign-in and API document URLs cleared (new origin)"
                             row.test_profile = kept

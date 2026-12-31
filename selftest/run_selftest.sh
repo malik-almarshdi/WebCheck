@@ -50,15 +50,32 @@ if [ -f selftest/blind/blind_app.py ]; then      # the independent (blind) bench
   export WEBCHECK_BLIND_USER="$($PY -c "import json; print(json.load(open('selftest/blind/ground_truth.json'))['credentials']['email'])")"
   $PY selftest/blind/blind_app.py --port 8803 >"$RUN/blind.log" 2>&1 & pids+=($!)
 fi
-WEBCHECK_DATABASE_URL="$WEBCHECK_APP_DATABASE_URL" $PY app.py >"$OUT/web-$ROUND.log" 2>&1 & pids+=($!)
+# QA phase: WebCheck serves HTTPS in the lab with a throw-away CA made for this run (never "verify off"): the
+# CA is trusted by the scanner and the isolated browser through WEBCHECK_EXTRA_CA_FILE, and cookies are Secure.
+# SELFTEST_HTTP=1 keeps the old plain-HTTP lab.
+if [ -z "${SELFTEST_HTTP:-}" ]; then
+  mkdir -p "$RUN/tls" && $PY -c "import sys; sys.path.insert(0, '.'); from tests._tls import make_lab_ca; make_lab_ca('$RUN/tls', days=90)"
+  chmod 755 "$RUN/tls"; chmod 644 "$RUN/tls/ca.pem"
+  export WEBCHECK_EXTRA_CA_FILE="$RUN/tls/ca.pem" WEBCHECK_SECURE_COOKIES=1
+  export WEBCHECK_SELFTEST_URL=https://127.0.0.1:5000 WEBCHECK_SELFTEST_CA="$RUN/tls/ca.pem"
+  TLS=(env WEBCHECK_TLS_CERT="$RUN/tls/server.pem" WEBCHECK_TLS_KEY="$RUN/tls/server.key")
+  CURL=(curl -sf --noproxy 127.0.0.1 --cacert "$RUN/tls/ca.pem" https://127.0.0.1:5000/healthz)
+else
+  TLS=(env); CURL=(curl -sf --noproxy 127.0.0.1 http://127.0.0.1:5000/healthz)
+fi
+WEBCHECK_DATABASE_URL="$WEBCHECK_APP_DATABASE_URL" "${TLS[@]}" $PY app.py >"$OUT/web-$ROUND.log" 2>&1 & pids+=($!)
 WEBCHECK_DATABASE_URL="$WEBCHECK_WORKER_DATABASE_URL" $PY -m webcheck worker --threads 2 >"$OUT/worker-$ROUND.log" 2>&1 & pids+=($!)
-for _ in $(seq 1 30); do curl -sf --noproxy '*' http://127.0.0.1:5000/healthz >/dev/null && break; sleep 1; done
+for _ in $(seq 1 30); do "${CURL[@]}" >/dev/null && break; sleep 1; done
 $PY selftest/run_selftest.py --out "$OUT" --round "$ROUND"
 R="$OUT/round$ROUND/results"
 $PY selftest/score.py "$R/shop_vulnerable.json,$R/shop_api_vulnerable.json" "$R/shop_fixed.json,$R/shop_api_fixed.json" \
     --out "$OUT/round$ROUND/benchmark-score.json" >/dev/null
 if [ -f "$R/blind_app.json" ]; then
   $PY selftest/score_blind.py "$R/blind_app.json,$R/blind_api_app.json" --out "$OUT/round$ROUND/blind-score.json" >/dev/null
+fi
+if [ -f "$R/juiceshop.json" ]; then              # OWASP Juice Shop (WEBCHECK_JUICESHOP_URL), scored against its ground truth
+  $PY selftest/juiceshop/score_juice.py "$R/juiceshop.json" selftest/juiceshop/manual_classification.json \
+      > "$OUT/round$ROUND/juiceshop-score.json"
 fi
 echo "Results in $OUT/round$ROUND (benchmark score: benchmark-score.json)."
 if [ -n "${KEEP_RUNNING:-}" ]; then echo "Still running; Ctrl+C stops."; wait; fi

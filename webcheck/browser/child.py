@@ -47,7 +47,8 @@ INVENTORY = """() => {
     inputs: Array.from(f.elements).slice(0, 100).map(e => ({name: (e.name || '').slice(0, 80),
       type: (e.type || e.tagName || '').toLowerCase(), required: !!e.required,
       autocomplete: (e.getAttribute('autocomplete') || '').slice(0, 40),
-      hasLabel: !!(e.labels && e.labels.length) || !!e.getAttribute('aria-label')})),
+      hasLabel: !!(e.labels && e.labels.length) || !!e.getAttribute('aria-label') ||
+                !!e.getAttribute('aria-labelledby')})),
     hidden_names: Array.from(f.querySelectorAll('input[type=hidden]')).map(e => (e.name || '').slice(0, 80)),
     novalidate: f.noValidate}));
   const scripts = Array.from(document.scripts).slice(0, 200).map(s => ({src: s.src || null,
@@ -216,6 +217,8 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
         secrets += [v for k, v in cred.items() if k not in ("kind",) and isinstance(v, str) and len(v) >= 4
                     and k in SECRET_FIELDS]
         IDENTIFIERS[:] = [v for k, v in cred.items() if k == "username" and isinstance(v, str) and len(v) >= 4]
+    if job.get("trusted_ca_pem"):
+        result["trusted_ca"] = _trust_ca(str(job["trusted_ca_pem"]))
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -230,6 +233,9 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
             context.add_init_script(NO_SERVICE_WORKERS)
             context.set_default_timeout(int(job.get("page_timeout_ms", 15000)))
             deadline = time.monotonic() + float(job.get("total_seconds", 120))
+            api_calls: list[dict] = []
+            if job.get("target_origin"):                  # the app's own API calls (names of auth headers only)
+                context.on("request", lambda r: _api_call(api_calls, r, job["target_origin"], secrets))
             if cred and job.get("target_origin"):
                 result["login"] = _authenticate(context, job, cred, out_dir, secrets)
                 cred = {}                                           # not kept for the rest of the run
@@ -255,9 +261,12 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
                         if kinds.get(kind, 0) >= PER_PATTERN:
                             continue
                         kinds[kind] = kinds.get(kind, 0) + 1
-                        queue.append(link.split("#", 1)[0])
+                        queue.append(_page_url(link))
             if job.get("probe_inputs") and job.get("target_origin") and time.monotonic() < deadline:
                 result["input_probes"] = _probe_inputs(context, result["pages"], job, deadline)
+                result["search_probes"] = _probe_search_fields(context, result["pages"], job, deadline)
+                result["object_probes"] = _probe_objects(context, api_calls, job, deadline)
+            result["api_calls"] = [{k: v for k, v in c.items() if k != "auth_value"} for c in api_calls[:200]]
             if job.get("restricted_paths") and job.get("target_origin"):
                 result["restricted"] = [_restricted(context, job, p) for p in job["restricted_paths"][:20]]
             result["cookies"] = [{"name": c["name"][:80], "domain": c["domain"][:200], "path": c["path"][:200],
@@ -284,8 +293,24 @@ SKIP_LINK = re.compile(r"(log-?out|sign-?out|delete|remove|destroy|revoke|deacti
 SKIP_EXT = re.compile(r"\.(pdf|zip|gz|tar|png|jpe?g|gif|svg|webp|ico|css|js|json|xml|txt|csv|xlsx?|docx?)(\?|$)", re.I)
 
 
+def _hash_route(url: str) -> str:
+    """The route of a hash-routed single-page app ("#/search?q=x" → "/search?q=x"), or "" for an ordinary anchor.
+    Juice Shop (QA phase) is all hash routes: without this every page was the same page and the crawl stopped."""
+    frag = url.split("#", 1)[1] if "#" in url else ""
+    frag = frag[1:] if frag.startswith("!") else frag
+    return frag if frag.startswith("/") else ""
+
+
+def _page_url(url: str) -> str:
+    """The URL to visit: the fragment is kept only when it is a route."""
+    base = url.split("#", 1)[0]
+    route = _hash_route(url)
+    return base + "#" + route if route else base
+
+
 def _page_key(url: str) -> str:
-    return url.split("#", 1)[0].rstrip("/")
+    route = _hash_route(url)
+    return url.split("#", 1)[0].rstrip("/") + ("#" + route.rstrip("/") if route else "")
 
 
 _ID_SEGMENT = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|\d+)$", re.I)
@@ -294,18 +319,48 @@ _ID_SEGMENT = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 def _pattern(url: str) -> str:
     """The page's route with ids replaced (/websites/<id>), query names without values: one kind of page."""
     from urllib.parse import parse_qsl, urlsplit
-    p = urlsplit(url)
+    p = urlsplit(url.split("#", 1)[0])
     path = "/".join("{id}" if _ID_SEGMENT.match(seg) else seg for seg in p.path.split("/"))
-    return path + "?" + "&".join(sorted(k for k, _ in parse_qsl(p.query, keep_blank_values=True)))
+    out = path + "?" + "&".join(sorted(k for k, _ in parse_qsl(p.query, keep_blank_values=True)))
+    route = _hash_route(url)
+    if route:
+        r = urlsplit(route)
+        out += "#" + "/".join("{id}" if _ID_SEGMENT.match(seg) else seg for seg in r.path.split("/")) + "?" + \
+            "&".join(sorted(k for k, _ in parse_qsl(r.query, keep_blank_values=True)))
+    return out
 
 
 PER_PATTERN = 2          # pages of one kind visited at most (a list of 50 websites is not 50 kinds of page)
 
 
+_PEM_CERT = re.compile(r"\A(\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+\Z")
+
+
+def _trust_ca(pem: str) -> str:
+    """The operator's extra CA (WEBCHECK_EXTRA_CA_FILE), added to Chromium's certificate database in this run's own
+    HOME (a fresh tmpfs inside the sandbox), as a CA for TLS servers only. Certificate errors are never ignored:
+    a site whose certificate does not chain to a trusted CA still fails. Returns "added" or the reason it was not."""
+    import subprocess
+    if len(pem) > 20_000 or not _PEM_CERT.match(pem):
+        return "refused: not PEM certificates"
+    home = os.environ.get("HOME") or "/tmp"
+    db = os.path.join(home, ".pki", "nssdb")
+    try:
+        os.makedirs(db, mode=0o700, exist_ok=True)
+        ca = os.path.join(home, "webcheck-extra-ca.pem")
+        with open(ca, "w", encoding="ascii") as f:
+            f.write(pem)
+        for args in (["-N", "--empty-password"], ["-A", "-t", "C,,", "-n", "webcheck-extra-ca", "-i", ca]):
+            subprocess.run(["certutil", "-d", f"sql:{db}", *args], check=True, capture_output=True, timeout=30)
+        return "added"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"failed: {exc.__class__.__name__}"
+
+
 def _crawlable(url: str, origin: str) -> bool:
     """Same origin, an HTML-looking page, and nothing that sounds like an action (crawling only reads)."""
     return (_origin(url) == origin.lower() and not SKIP_LINK.search(url) and not SKIP_EXT.search(url.split("#")[0])
-            and url.lower().startswith(("http://", "https://")))
+            and url.lower().startswith(("http://", "https://")) and "/socket.io/" not in url)
 
 
 def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str]) -> dict:
@@ -319,14 +374,20 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
                                                  "error": (r.failure or "")[:200]}))
     page.on("response", lambda r: _bounded(rec["http_errors"], {"url": r.url[:500], "status": r.status})
             if r.status >= 400 else None)
+    page.on("dialog", lambda d: _dialog(rec, d))
     try:
         response = page.goto(url, wait_until="load")
+        _settle(page)
         rec["status"] = response.status if response else None
         if response is not None and response.headers.get("x-webcheck-egress") == "refused":
             rec["egress_refused"] = True                   # the proxy's refusal, not the site's answer
         rec["final_url"] = page.url
         rec["title"] = page.title()[:300]
         rec["links"] = page.eval_on_selector_all("a[href]", "els => els.slice(0, 500).map(e => e.href)")
+        if _hash_route(page.url):                  # hash-routed app: its router links are pages too (Angular)
+            rec["links"] += [rec["final_url"].split("#", 1)[0] + "#" + r for r in page.eval_on_selector_all(
+                "[routerlink]", "els => els.slice(0, 100).map(e => e.getAttribute('routerlink'))") or []
+                if isinstance(r, str) and r.startswith("/")]
         rec["inventory"] = page.evaluate(INVENTORY)
         if job.get("responsive") and i < 15:                 # a phone-sized viewport: wider content overflows
             page.set_viewport_size({"width": 390, "height": 844})
@@ -350,6 +411,51 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
     finally:
         page.close()
     return rec
+
+
+USER_FIELDS = ["input[type=email]", "input[autocomplete=username]", "input[name*=email i]", "input[id*=email i]",
+               "input[name*=user i]", "input[id*=user i]", "input[name*=login i]",
+               "form:has(input[type=password]) input[type=text]", "input[type=text]"]
+SUBMIT_BUTTONS = ["form:has(input[type=password]) [type=submit]", "form:has(input[type=password]) button",
+                  "button[type=submit]", "input[type=submit]", "form button"]
+
+
+def _first_visible(page, selectors: list[str]):
+    """The first visible element of the first selector that has one (selectors are in order of preference)."""
+    for sel in selectors:
+        try:
+            loc = page.locator(sel)
+            for n in range(min(loc.count(), 10)):
+                if loc.nth(n).is_visible():
+                    return loc.nth(n)
+        except Exception:                                     # noqa: BLE001 - an invalid custom selector
+            continue
+    return None
+
+
+def _route_of(url: str) -> str:
+    from urllib.parse import urlsplit
+    route = _hash_route(url)
+    return urlsplit(url).path.rstrip("/") + ("#" + urlsplit(route).path.rstrip("/") if route else "")
+
+
+def _settle(page, ms: int = 2500) -> None:
+    """Give a single-page app time to render after "load" (its links and forms appear later): wait until the
+    network has been quiet, at most ``ms``."""
+    try:
+        page.wait_for_load_state("networkidle", timeout=ms)
+    except Exception:                                         # noqa: BLE001 - polling apps never go quiet
+        pass
+
+
+def _dialog(rec: dict, dialog) -> None:
+    """A JavaScript dialog (alert/confirm/prompt) the page opened without any action of ours: recorded and
+    dismissed. On a page we only loaded, it is a sign of script running from content (stored or DOM XSS)."""
+    try:
+        _bounded(rec.setdefault("dialogs", []), {"type": dialog.type, "message": (dialog.message or "")[:120]})
+        dialog.dismiss()
+    except Exception:                                         # noqa: BLE001
+        pass
 
 
 IDENTIFIERS: list[str] = []      # the sign-in name: blacked out where it shows, unlike a secret it does not withhold
@@ -425,28 +531,45 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     out: dict = {"kind": kind, "url": login_url}
     try:
         page.goto(login_url, wait_until="load")
+        _settle(page, 5000)                      # a single-page app renders its form after "load"
         try:                                     # the sign-in page is checked like any other page (forms)
             out["inventory"] = page.evaluate(INVENTORY)
             out["page_url"] = page.url
         except Exception:                        # noqa: BLE001
             pass
-        user_sel = cred.get("username_selector") or "input[type=email], input[name*=user i], input[name*=email i], input[type=text]"
-        pass_sel = cred.get("password_selector") or "input[type=password]"
-        page.locator(user_sel).first.fill(str(cred.get("username", "")))
-        page.locator(pass_sel).first.fill(str(cred.get("password", "")))
-        submit = cred.get("submit_selector") or "button[type=submit], input[type=submit], form button"
-        with page.expect_navigation(wait_until="load", timeout=int(job.get("page_timeout_ms", 15000))):
-            page.locator(submit).first.click()
+        if page.locator("[role=dialog]:visible, dialog[open]").count():
+            page.keyboard.press("Escape")        # a welcome or notice dialog covering the form (Juice Shop)
+            page.wait_for_timeout(300)
+        # each selector in turn, first visible match: a union picked the first text field in the page, which on
+        # Juice Shop was the search box, and the first submit button, which was the menu (QA phase)
+        user = _first_visible(page, [cred["username_selector"]] if cred.get("username_selector") else USER_FIELDS)
+        pw_field = _first_visible(page, [cred.get("password_selector") or "input[type=password]"])
+        submit = _first_visible(page, [cred["submit_selector"]] if cred.get("submit_selector") else SUBMIT_BUTTONS)
+        if user is None or pw_field is None or submit is None:
+            out.update(ok=False, error="sign-in form not found (no visible user name, password or submit control)")
+            return out
+        user.fill(str(cred.get("username", "")))
+        pw_field.fill(str(cred.get("password", "")))
+        before = page.url
+        submit.click()
+        timeout = int(job.get("page_timeout_ms", 15000))
+        try:                                     # a page load, or a single-page app's route change
+            page.wait_for_url(lambda u: u != before, timeout=timeout)
+        except Exception:                        # noqa: BLE001 - judged below
+            pass
+        _settle(page, 5000)
         out["final_url"] = page.url
         ok_sel = cred.get("success_selector")
         if ok_sel:
             out["ok"] = page.locator(ok_sel).count() > 0
         else:
-            # no success marker: failed only if we are still on the sign-in page with its password field (an account
-            # page may have a "change password" field of its own: blind benchmark, round 4)
-            from urllib.parse import urlsplit as _u
-            still_there = _u(page.url).path.rstrip("/") == _u(login_url).path.rstrip("/")
-            out["ok"] = not (still_there and page.locator("input[type=password]").count() > 0)
+            # no success marker: failed only if we are still on the sign-in page (its route, hash routes included)
+            # with its password field showing (an account page may have a "change password" field of its own:
+            # blind benchmark, round 4)
+            out["ok"] = not (_route_of(page.url) == _route_of(login_url)
+                             and page.locator("input[type=password]:visible").count() > 0)
+        if out.get("ok"):
+            _carry_session_storage(context, page, target)
         out.update(_screenshot(page, 900, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - reported
         out["ok"] = False
@@ -469,7 +592,9 @@ def _probe_targets(pages: list, origin: str) -> list[tuple[str, str]]:
         url = p.get("final_url") or p.get("url") or ""
         if _origin(url) != origin.lower():
             continue
-        for name, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)[:3]:
+        route_query = urlsplit(_hash_route(url)).query
+        for name, _ in (parse_qsl(urlsplit(url).query, keep_blank_values=True)[:3] +
+                        parse_qsl(route_query, keep_blank_values=True)[:3]):
             key = (_pattern(url), name)
             if key not in kinds:
                 kinds.add(key)
@@ -498,15 +623,27 @@ def _probe_inputs(context, pages: list, job: dict, deadline: float) -> list[dict
             if time.monotonic() > deadline:
                 break
             p = urlsplit(url)
-            params = dict(parse_qsl(p.query, keep_blank_values=True))
+            route = urlsplit(_hash_route(url))
+            in_route = name in dict(parse_qsl(route.query, keep_blank_values=True)) and \
+                name not in dict(parse_qsl(p.query, keep_blank_values=True))
+            params = dict(parse_qsl(route.query if in_route else p.query, keep_blank_values=True))
             tok = "wc" + _s.token_hex(4)
-            for kind, value in (("reflection", f'{tok}"><{tok}>'), ("sql", (params.get(name) or "1") + "'")):
-                probe = urlunsplit((p.scheme, p.netloc, p.path or "/", urlencode({**params, name: value}), ""))
+            for kind, value in (("reflection", f'{tok}"><{tok}>'), ("attribute", f'{tok}" data-{tok}="1'),
+                                ("sql", (params.get(name) or "1") + "'")):
+                if in_route:                         # a hash route's parameter: the app reads it in the page
+                    probe = urlunsplit((p.scheme, p.netloc, p.path or "/", p.query,
+                                        route.path + "?" + urlencode({**params, name: value})))
+                else:
+                    probe = urlunsplit((p.scheme, p.netloc, p.path or "/", urlencode({**params, name: value}), ""))
                 rec = {"url": url, "param": name, "kind": kind}
                 try:
                     page.goto(probe, wait_until="load")
+                    if in_route:
+                        _settle(page)
                     if kind == "reflection":
                         rec["hit"] = bool(page.evaluate("(t) => !!document.querySelector(t)", tok))
+                    elif kind == "attribute":          # the quote closed an attribute: a new one appeared
+                        rec["hit"] = bool(page.evaluate("(t) => !!document.querySelector('[data-' + t + ']')", tok))
                     else:
                         m = DB_ERRORS.search(page.content()[:200_000])
                         rec["hit"], rec["evidence"] = bool(m), (m.group(0)[:120] if m else None)
@@ -518,12 +655,207 @@ def _probe_inputs(context, pages: list, job: dict, deadline: float) -> list[dict
     return out
 
 
+AUTH_HEADERS = ("authorization", "x-api-key", "x-auth-token", "x-access-token")
+_NUMERIC_TAIL = re.compile(r"^(.*/)(\d{1,9})/?$")
+
+
+def _api_call(calls: list, request, origin: str, secrets: list) -> None:
+    """The app's own fetch/XHR calls to its origin (QA phase: a single-page app's data lives behind them). Only
+    the names of authentication headers are kept in the results; their value stays in memory for replaying this
+    session's own GET requests to the same origin, and is added to the redaction list."""
+    try:
+        if request.resource_type not in ("xhr", "fetch") or _origin(request.url) != origin.lower() or \
+                "/socket.io/" in request.url or len(calls) >= 400:
+            return
+        hdrs = request.headers
+        auth = {k: v for k, v in hdrs.items() if k.lower() in AUTH_HEADERS}
+        for v in auth.values():
+            if len(v) >= 8 and v not in secrets:
+                secrets.append(v)
+        calls.append({"url": request.url[:500], "method": request.method, "auth_headers": sorted(auth),
+                      "auth_value": auth})
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _carry_session_storage(context, page, origin: str) -> None:
+    """Session storage set at sign-in (Juice Shop keeps the basket id there) is per tab; the crawl opens a tab per
+    page, so it is copied into each new tab of the target origin before the app's scripts run. Without it every
+    page reported the app's own error about a missing basket (QA phase)."""
+    try:
+        data = page.evaluate("() => JSON.stringify(Object.assign({}, window.sessionStorage))") or "{}"
+        if data != "{}" and len(data) < 20_000:
+            context.add_init_script("(() => { if (location.origin !== " + json.dumps(origin.rstrip("/")) + ") return;"
+                                    " const s = " + data + "; for (const k in s) { if (sessionStorage.getItem(k) === "
+                                    "null) sessionStorage.setItem(k, s[k]); } })()")
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+# real search fields only (independent review QA-02: "any text field outside a form" reached chat and comment
+# boxes): by type, role, name, label or placeholder, or a text field inside a container named for search
+SEARCH_FIELD = ("input[type=search], [role=searchbox], input[name*=search i], input[name=q], "
+                "input[aria-label*=search i], input[placeholder*=search i], input[id*=search i], "
+                "[role=search] input[type=text], [class*=search i] input[type=text], [id*=search i] input[type=text]")
+
+
+def _probe_search_fields(context, pages: list, job: dict, deadline: float) -> list[dict]:
+    """A harmless marker typed into the site's search fields (outside any POST form), then Enter: a field whose text
+    becomes markup in the page is DOM-based or reflected XSS. Single-page apps search without a form or a query
+    link, so the URL probes never reach these fields (Juice Shop's search, QA phase). Nothing is submitted to a
+    POST form; at most 4 pages, one field each."""
+    import secrets as _s
+    out, done = [], set()
+    origin = job["target_origin"].lower()
+    for p in pages[:20]:
+        url = p.get("final_url") or p.get("url") or ""
+        if len(out) >= 4 or time.monotonic() > deadline:
+            break
+        if _origin(url) != origin or p.get("error"):
+            continue
+        kind = _pattern(url).split("#", 1)[0]
+        if kind in done:
+            continue
+        page = context.new_page()
+        rec: dict = {"url": url, "blocked_writes": 0}
+        page.on("dialog", lambda d, rec=rec: _dialog(rec, d))
+
+        def no_writes(route, request, rec=rec):         # QA-02: the probe never lets the page send a change
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                rec["blocked_writes"] += 1
+                route.abort()
+            else:
+                route.continue_()
+        page.route("**/*", no_writes)
+        try:
+            page.goto(url, wait_until="load")
+            _settle(page)
+            field = None
+            loc = page.locator(SEARCH_FIELD)
+            for n in range(min(loc.count(), 6)):
+                el = loc.nth(n)
+                inside_post = el.evaluate("e => !!(e.form && (e.form.method || '').toLowerCase() === 'post')")
+                if not inside_post and el.is_enabled() and el.get_attribute("type") not in ("password", "hidden"):
+                    field = el
+                    break
+            if field is None:
+                page.close()
+                continue
+            done.add(kind)
+            tok = "wc" + _s.token_hex(4)
+            if not field.is_visible():               # a search box that opens from an icon (Juice Shop)
+                opener = page.locator("[aria-label*=search i]:not(input), button:has-text('search')")
+                if opener.count():
+                    try:
+                        opener.first.click(timeout=3000)
+                    except Exception:                  # noqa: BLE001
+                        pass
+            field.fill(f'{tok}"><{tok}>', force=True)
+            field.press("Enter")
+            try:                                   # results render after the app's own request: wait for them
+                page.wait_for_function("(t) => !!document.querySelector(t)", arg=tok, timeout=6000)
+            except Exception:                      # noqa: BLE001 - not rendered as markup
+                pass
+            rec.update(field=(field.get_attribute("name") or field.get_attribute("aria-label") or "")[:80],
+                       after=page.url[:500],
+                       hit=bool(page.evaluate("(t) => !!document.querySelector(t)", tok)))
+        except Exception as exc:                       # noqa: BLE001 - recorded
+            rec["error"] = exc.__class__.__name__
+        finally:
+            page.close()
+        out.append(rec)
+    return out
+
+
+OWNER_KEYS = re.compile(r"^(user_?id|userid|owner(_?id)?|account_?id|customer_?id|member_?id|created_?by)$", re.I)
+
+
+def _owner(value):
+    """An owner field of a JSON object (top level or under "data"), if there is one."""
+    for obj in (value, value.get("data") if isinstance(value, dict) else None):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if OWNER_KEYS.match(str(k)) and isinstance(v, (int, str)):
+                    return f"{k}={v}"
+    return None
+
+
+_FETCH = """async ([u, h, anon]) => {
+  try {
+    const r = await fetch(u, anon ? {credentials: 'omit', cache: 'no-store'} : {headers: h, credentials: 'include', cache: 'no-store'});
+    const t = (await r.text()).slice(0, 50000);
+    return [r.status, r.headers.get('content-type') || '', t];
+  } catch (e) { return [0, '', String(e).slice(0, 100)]; }
+}"""
+
+
+def _probe_objects(context, calls: list, job: dict, deadline: float) -> list[dict]:
+    """Object-level authorisation (IDOR) for the app's own GET calls that end in a numeric id (/rest/basket/6):
+    the same request, with this session's own credentials, for the neighbouring ids; and once more without any
+    credentials. A neighbour that answers with JSON to us but not to an anonymous request is a candidate; when
+    both objects name an owner and the owners differ, another user's object was read. GET only, at most 4 kinds
+    of URL and 2 neighbours each; the answers' bodies are not kept."""
+    import json as _json
+    out, kinds = [], set()
+    page = anon = anon_ctx = None
+    try:
+        for c in calls:
+            if len(kinds) >= 4 or time.monotonic() > deadline:
+                break
+            m = _NUMERIC_TAIL.match(c["url"].split("?", 1)[0].split("#", 1)[0])
+            if c["method"] != "GET" or not m or m.group(1) in kinds:
+                continue
+            kinds.add(m.group(1))
+            if page is None:
+                page = context.new_page()
+                page.goto(job["target_origin"].rstrip("/") + "/", wait_until="load")
+                # independent review QA-03: header credentials are added by a route on the signed-in context, so
+                # an "anonymous" fetch there still carried them. A fresh context has no routes and no cookies.
+                anon_ctx = context.browser.new_context(service_workers="block", accept_downloads=False)
+                anon_ctx.add_init_script(NO_SERVICE_WORKERS)
+                anon = anon_ctx.new_page()
+                anon.goto(job["target_origin"].rstrip("/") + "/", wait_until="load")
+            own_id = int(m.group(2))
+            headers = c.get("auth_value") or {}
+            st, ct, body = page.evaluate(_FETCH, [c["url"], headers, False])
+            rec = {"url": c["url"][:300], "own_status": st, "neighbours": []}
+            try:
+                own = _json.loads(body) if "json" in ct else None
+            except ValueError:
+                own = None
+            rec["own_owner"] = _owner(own) if own is not None else None
+            for nid in [n for n in (own_id - 1, own_id + 1, own_id - 2) if n > 0][:2]:
+                url = m.group(1) + str(nid)
+                st2, ct2, body2 = page.evaluate(_FETCH, [url, headers, False])
+                n = {"url": url, "status": st2, "json": "json" in ct2}
+                if st2 == 200 and "json" in ct2:
+                    try:
+                        val = _json.loads(body2)
+                    except ValueError:
+                        val = None
+                    n["owner"] = _owner(val) if val is not None else None
+                    n["empty"] = val in (None, {}, []) or (isinstance(val, dict) and val.get("data") in (None, {}, []))
+                    st3, _, _ = anon.evaluate(_FETCH, [url, {}, True])
+                    n["anonymous_status"] = st3
+                rec["neighbours"].append(n)
+            out.append(rec)
+    except Exception as exc:                                   # noqa: BLE001 - recorded
+        out.append({"error": exc.__class__.__name__})
+    finally:
+        if page is not None:
+            page.close()
+        if anon_ctx is not None:
+            anon_ctx.close()
+    return out
+
+
 def _restricted(context, job: dict, path: str) -> dict:
     """Visit a path this credential must not reach; record what came back (decided by the parent)."""
     url = job["target_origin"].rstrip("/") + path
     page = context.new_page()
     try:
         r = page.goto(url, wait_until="load")
+        _settle(page)                            # a client-side guard redirects after load
         body = (page.evaluate("() => document.body ? document.body.innerText.slice(0, 2000) : ''") or "")
         return {"path": path, "status": r.status if r else None, "final_url": page.url,
                 "password_field": page.locator("input[type=password]").count() > 0, "text": body[:300]}

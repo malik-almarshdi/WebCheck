@@ -99,6 +99,13 @@ requiring their separate confirmation. Until then the safe default stands.
 Branch `feature/self-testing`, draft PR into `feature/m1-quality-platform` (not merged). See `docs/SELFTEST.md`.
 Final round: only environmental findings about WebCheck; 33/33 script checks.
 
+## QA phase (2026-12-31)
+
+Branch `feature/qa-hardening` from `feature/self-testing` (`74d63e9`); draft PR into
+`feature/m1-quality-platform` (not merged; it contains PR #9's commits, so PR #9 should be decided first).
+Report: `docs/QA_REPORT.md`. Final round js4: WebCheck scans itself with no findings in the HTTPS lab; Juice Shop
+6/11 (after tuning; 0/11 independent); blind 27/28 (after tuning).
+
 ## Next steps (resume here)
 
 Phases 1–11 are complete and integrated. Remaining, each needing a decision or a separate change:

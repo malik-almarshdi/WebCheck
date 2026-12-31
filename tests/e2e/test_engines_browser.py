@@ -80,7 +80,7 @@ def test_authenticated_browser_scan_of_the_demo(demo, monkeypatch):
     url, _ = demo
     import webcheck.credentials as creds
     monkeypatch.setattr(creds.CredentialOpener, "forget", staticmethod(lambda opened: None))
-    cred = {"kind": "form_login", "username": "demo@example.test", "password": PASSWORD,
+    cred = {"kind": "form_login", "origin": url, "username": "demo@example.test", "password": PASSWORD,
             "login_url": url + "/login", "success_selector": "#welcome"}
     eng, ev = _engine(cred)
     opts = ScanOptions.from_dict({"max_pages": 8, "browser": True, "credential_id": "c", "project_id": "p",
@@ -109,7 +109,8 @@ def test_wrong_password_is_a_failed_sign_in(demo, monkeypatch):
     url, _ = demo
     import webcheck.credentials as creds
     monkeypatch.setattr(creds.CredentialOpener, "forget", staticmethod(lambda opened: None))
-    eng, _ = _engine({"kind": "form_login", "username": "demo@example.test", "password": "wrong-password-1",
+    eng, _ = _engine({"kind": "form_login", "origin": url, "username": "demo@example.test",
+                      "password": "wrong-password-1",
                       "login_url": url + "/login"})
     opts = ScanOptions.from_dict({"max_pages": 2, "browser": True, "credential_id": "c", "project_id": "p"}, extended=True)
     out = eng.extend("scan-e2e2", opts, run_scan(url + "/", opts))

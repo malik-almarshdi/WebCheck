@@ -37,16 +37,36 @@ Overall score
 
 Grades: 90–100 Excellent, 75–89 Good, 50–74 Needs work, 0–49 Poor.
 
+Cap for open severe findings (version 2, QA phase)
+--------------------------------------------------
+The categories above cover quality checks; the security probes, browser, API and asset checks are not in them.
+Version 1 could therefore call a site with nine High security findings "Excellent" (92/100: the demo shop with
+planted defects). From version 2 the overall score is capped while the scan reports any finding, from any check, at High (at
+most 74, "Needs work", 5 lower for each further High, never below 50) or Critical (at most 49, "Poor", 5 lower
+for each further Critical); the explanation says so. Review statuses (false
+positive, accepted risk) are not taken into account (independent review QA-10). Category scores are unchanged.
+
 The score covers only these checks (by check id). The extended checks (safe probes, browser, API and
 asset audit) appear with their own results and in the report's risk rating, not in the score.
 
 Cancelled or partial scans are not scored. ``SCORE_VERSION`` is stored with
 every score, so a future change of the formula never silently changes the
-meaning of old scores.
+meaning of old scores; history does not compare scores of different versions.
+
+Version 3 (final verification pass): a check that tested nothing (no pages, images, links…) is "Not
+tested", so a category whose checks all had nothing to test is "not measured" instead of scoring 100.
 """
 from __future__ import annotations
 
-SCORE_VERSION = 1
+SCORE_VERSION = 3
+CAPS = {"critical": 49, "high": 74}          # the most the overall score can be with one such finding
+
+
+def cap_for(severity: str, count: int) -> int:
+    """5 points lower for each further finding of that severity, so nine Highs and one High do not look alike
+    (all four demo sites scored 74 with a flat cap): High 74 → 50 at the lowest, Critical 49 → 0."""
+    floor = 50 if severity == "high" else 0
+    return max(floor, CAPS[severity] - 5 * (count - 1))
 SEVERITY_POINTS = {"critical": 40, "high": 25, "medium": 10, "low": 3, "info": 0}
 PER_TYPE_CAP = 2          # an issue type costs at most 2 × its severity's points
 
@@ -120,8 +140,10 @@ def compute(result: dict) -> dict | None:
         cat_findings = [f for f in findings if f_filter(f)]
         lost, rows = _deductions(cat_findings)
         if not measured:
+            nothing = any(c_filter(c) and str(c.get("summary", "")).startswith("Not tested") for c in checks)
             score, why = None, "Not measured: the website was not available, so this was not checked." if not site_up \
-                else "Not measured: this check did not run in this scan."
+                else "Not measured: nothing to measure in this scan (no pages, images or links of this kind)." \
+                if nothing else "Not measured: this check did not run in this scan."
         elif key == "availability" and not site_up:
             score = 0
             why = f"The website was not available during the scan ({availability.get('state_label') or availability.get('state') or 'unknown state'})."
@@ -144,5 +166,13 @@ def compute(result: dict) -> dict | None:
         explanation = f"Weighted average of {len(measured)} measured categor{'y' if len(measured) == 1 else 'ies'}."
         if skipped:
             explanation += f" Not measured: {', '.join(skipped)}."
+        for sev in ("critical", "high"):
+            n = sum(1 for f in findings if f.get("severity") == sev)
+            if n and overall is not None and overall > cap_for(sev, n):
+                overall = cap_for(sev, n)
+                explanation += (f" Capped at {overall}: {n} {sev}-severity finding{'s' if n != 1 else ''} "
+                                "reported in this scan (any check, security included; review statuses are not "
+                                "taken into account).")
+                break
     return {"version": SCORE_VERSION, "score": overall, "grade": grade(overall), "explanation": explanation,
             "categories": categories}

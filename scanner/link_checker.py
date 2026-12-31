@@ -132,4 +132,5 @@ def check_links(client: SafeHttpClient, crawl: CrawlResult, max_links: int = DEF
     check.status = status_from_findings(check.findings)
     checked = len(results)
     check.summary = f"{checked} checked, {broken} broken" + (f", {unverified} rate-limited" if unverified else "")
+    check.tested = checked
     return check, {"checked": checked, "broken": broken, "unverified": unverified, "results": results}

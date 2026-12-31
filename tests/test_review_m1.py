@@ -195,7 +195,8 @@ def test_every_route_with_an_id_refuses_other_users_and_anonymous(app, db, site,
     env_id = ana.post(f"/api/projects/{project['id']}/environments", json={"name": "Ana private site env"}) \
         .get_json()["environment"]["id"]
     cred_id = ana.post(f"/api/projects/{project['id']}/credentials", json={
-        "name": "Ana private site login", "kind": "bearer_token", "fields": {"token": "secret-path-token"}}) \
+        "name": "Ana private site login", "kind": "bearer_token", "fields": {"origin": "https://staging.secret-path.example",
+                                                          "token": "secret-path-token"}}) \
         .get_json()["credential"]["id"]
     from webcheck.evidence import EvidenceWriter
     ev_id = EvidenceWriter(db).add(sid, "text", "secret-path.txt", "Ana private site evidence")

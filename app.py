@@ -36,12 +36,12 @@ log = logging.getLogger("webcheck.app")
 
 
 def _prune_reports(directory: str) -> None:
-    """Delete saved PDF reports older than the retention period."""
-    cutoff = time.time() - REPORT_RETENTION_SECONDS
+    """Delete every saved PDF report: since SEC-09 none is written, so any copy here is left over from an
+    earlier version, outside row-level security and retention (final verification pass: all, not only old)."""
     try:
         for name in os.listdir(directory):
             path = os.path.join(directory, name)
-            if name.endswith(".pdf") and os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+            if name.endswith(".pdf") and os.path.isfile(path):
                 os.remove(path)
     except OSError:
         pass
@@ -74,6 +74,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         WEBCHECK_SETTINGS=settings,
     )
     app.json.sort_keys = False
+    _prune_reports(REPORTS_DIR)        # copies kept by older versions (SEC-09: none are written any more)
 
     if settings.trust_proxy_hops:
         # Behind N trusted reverse proxies: take the client address they append,
@@ -296,7 +297,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
     @app.context_processor
     def inject_version():
-        ctx = {"app_version": __version__}
+        ctx = {"app_version": __version__, "brand_suffix": settings.brand_suffix,
+               "brand_tagline": settings.brand_tagline}
         if store is None:                     # the auth blueprint provides these when the platform is on
             ctx.update(platform_enabled=False, current_user=None)
         return ctx
@@ -518,25 +520,16 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         buf = io.BytesIO()
         generate_pdf(result, buf, **report_extras(scan))
         data = buf.getvalue()
-
-        # Keep a copy in reports/ (written atomically so concurrent downloads never clash).
-        reports_dir = app.config["REPORTS_DIR"]
-        try:
-            os.makedirs(reports_dir, exist_ok=True)
-            _prune_reports(reports_dir)
-            tmp = os.path.join(reports_dir, f".{scan_id}.{uuid.uuid4().hex}.tmp")
-            with open(tmp, "wb") as fh:
-                fh.write(data)
-            os.replace(tmp, os.path.join(reports_dir, f"{scan_id}.pdf"))
-        except OSError:
-            app.logger.warning("Could not save a copy of the PDF report in %s", reports_dir)
+        # No copy is kept on disk any more (security review SEC-09): a file in reports/ sat outside row-level
+        # security, project retention and backups, and outlived a deleted scan. Old copies are pruned at start.
 
         return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=True,
                          download_name=filename, max_age=0)
 
     def report_extras(scan: dict) -> dict:
         """Comparison, reviews and evidence for a stored website scan (Phase 9); empty without a database."""
-        out = {"org_name": settings.org_name, "scan_id": scan["id"]}
+        out = {"org_name": settings.org_name, "scan_id": scan["id"],
+               "brand": {"suffix": settings.brand_suffix, "tagline": settings.brand_tagline}}
         if store is None or not user_id():
             return out
         try:
@@ -643,6 +636,8 @@ def _quiet_dev_server() -> None:
 if __name__ == "__main__":
     _quiet_dev_server()
     _settings: Settings = app.config["WEBCHECK_SETTINGS"]
-    log.info(f"WebCheck {__version__} running on http://{_settings.host}:{_settings.port}/",
+    _scheme = "https" if _settings.tls_cert else "http"
+    log.info(f"WebCheck {__version__} running on {_scheme}://{_settings.host}:{_settings.port}/",
              extra={"event": "startup", "env": _settings.env, "version": __version__})
-    app.run(host=_settings.host, port=_settings.port, debug=_settings.debug, threaded=True)
+    app.run(host=_settings.host, port=_settings.port, debug=_settings.debug, threaded=True,
+            ssl_context=(_settings.tls_cert, _settings.tls_key) if _settings.tls_cert else None)

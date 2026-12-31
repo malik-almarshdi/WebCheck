@@ -1,0 +1,2635 @@
+{
+ "pages": [
+  {
+   "url": "http://127.0.0.1:3000/",
+   "depth": 0,
+   "error": null,
+   "title": "OWASP Juice Shop",
+   "images": 0,
+   "final_url": "http://127.0.0.1:3000/",
+   "elapsed_ms": 7.0,
+   "redirected": false,
+   "status_code": 200,
+   "content_type": "text/html; charset=UTF-8",
+   "external_links": 0,
+   "internal_links": 0
+  }
+ ],
+ "checks": [
+  {
+   "name": "Website availability",
+   "status": "passed",
+   "summary": "Website available \u2013 HTTP 200",
+   "category": "Availability",
+   "check_id": "availability",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Response time",
+   "status": "passed",
+   "summary": "7 ms",
+   "category": "Availability",
+   "check_id": "response_time",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "HTTPS in use",
+   "status": "failed",
+   "summary": "Served over HTTP",
+   "category": "Security",
+   "check_id": "https",
+   "automation": "automated",
+   "issue_count": 1
+  },
+  {
+   "name": "Broken internal links",
+   "status": "passed",
+   "summary": "0 checked, 0 broken",
+   "category": "Links",
+   "check_id": "broken_links",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Broken images",
+   "status": "passed",
+   "summary": "0 checked, 0 broken",
+   "category": "Images",
+   "check_id": "broken_images",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Page titles",
+   "status": "passed",
+   "summary": "1/1 pages have a title",
+   "category": "SEO",
+   "check_id": "page_title",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Meta descriptions",
+   "status": "passed",
+   "summary": "1/1 pages have a meta description",
+   "category": "SEO",
+   "check_id": "meta_description",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Image alt text",
+   "status": "passed",
+   "summary": "0/0 images have an alt attribute",
+   "category": "Accessibility",
+   "check_id": "alt_text",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Server-rendered content",
+   "status": "passed",
+   "summary": "Content is present in the server HTML",
+   "category": "SEO",
+   "check_id": "js_rendering",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Content-Security-Policy",
+   "status": "warning",
+   "summary": "Missing",
+   "category": "Security",
+   "check_id": "header_csp",
+   "automation": "automated",
+   "issue_count": 1
+  },
+  {
+   "name": "Strict-Transport-Security (HSTS)",
+   "status": "passed",
+   "summary": "Not applicable over HTTP",
+   "category": "Security",
+   "check_id": "header_hsts",
+   "automation": "automated",
+   "issue_count": 1
+  },
+  {
+   "name": "X-Content-Type-Options",
+   "status": "passed",
+   "summary": "Present: nosniff",
+   "category": "Security",
+   "check_id": "header_xcto",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "X-Frame-Options",
+   "status": "passed",
+   "summary": "Present: SAMEORIGIN",
+   "category": "Security",
+   "check_id": "header_xfo",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Cookie attributes",
+   "status": "passed",
+   "summary": "0 cookie(s) checked",
+   "category": "Security",
+   "check_id": "cookie_attributes",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Transport security (TLS)",
+   "status": "skipped",
+   "summary": "Plain HTTP: see the 'HTTPS in use' check",
+   "category": "Security",
+   "check_id": "transport_security",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Information disclosure",
+   "status": "passed",
+   "summary": "Headers and page content",
+   "category": "Security",
+   "check_id": "information_disclosure",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Cross-origin resource sharing",
+   "status": "passed",
+   "summary": "Probed with a foreign Origin",
+   "category": "Security",
+   "check_id": "cors",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Error pages and missing pages",
+   "status": "warning",
+   "summary": "Unknown path answered 200",
+   "category": "Security",
+   "check_id": "error_handling",
+   "automation": "automated",
+   "issue_count": 1
+  },
+  {
+   "name": "Exposed sensitive files",
+   "status": "skipped",
+   "summary": "Missing pages answer success here, so file probes cannot be judged",
+   "category": "Security",
+   "check_id": "exposed_files",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Open redirect",
+   "status": "passed",
+   "summary": "0 redirect-like parameter(s) probed",
+   "category": "Security",
+   "check_id": "open_redirect",
+   "automation": "partial",
+   "issue_count": 0
+  },
+  {
+   "name": "Reflected input (XSS indicators)",
+   "status": "passed",
+   "summary": "1 page(s) probed with a harmless marker",
+   "category": "Security",
+   "check_id": "xss_indicators",
+   "automation": "partial",
+   "issue_count": 0
+  },
+  {
+   "name": "Database error disclosure (SQL injection indicators)",
+   "status": "passed",
+   "summary": "0 probe(s)",
+   "category": "Security",
+   "check_id": "sqli_indicators",
+   "automation": "partial",
+   "issue_count": 0
+  },
+  {
+   "name": "Slow pages",
+   "status": "passed",
+   "summary": "1 page(s) timed",
+   "category": "Performance",
+   "check_id": "page_speed",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Navigation and page load",
+   "status": "passed",
+   "summary": "2 page(s) loaded in an isolated browser",
+   "category": "Functional",
+   "check_id": "browser_navigation",
+   "automation": "automated",
+   "issue_count": 1
+  },
+  {
+   "name": "Browser console errors",
+   "status": "passed",
+   "summary": "Console and uncaught errors",
+   "category": "Functional",
+   "check_id": "browser_console",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Failed and broken page resources",
+   "status": "passed",
+   "summary": "Requests made by the pages; 1 request(s) to other hosts not loaded (outside the test scope)",
+   "category": "Functional",
+   "check_id": "browser_network",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Forms and validation",
+   "status": "failed",
+   "summary": "1 distinct form(s) inspected",
+   "category": "Functional",
+   "check_id": "forms",
+   "automation": "partial",
+   "issue_count": 1
+  },
+  {
+   "name": "CSRF protection indicators",
+   "status": "passed",
+   "summary": "POST forms checked for anti-CSRF tokens (needs confirmation)",
+   "category": "Security",
+   "check_id": "csrf_indicators",
+   "automation": "partial",
+   "issue_count": 0
+  },
+  {
+   "name": "Responsive layout (phone width)",
+   "status": "passed",
+   "summary": "1 page(s) checked at 390 px",
+   "category": "Functional",
+   "check_id": "responsive_layout",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Reflected input on signed-in pages",
+   "status": "passed",
+   "summary": "1 parameter(s) probed in the browser",
+   "category": "Security",
+   "check_id": "xss_signed_in",
+   "automation": "partial",
+   "issue_count": 0
+  },
+  {
+   "name": "Database errors on signed-in pages",
+   "status": "passed",
+   "summary": "0 parameter(s) probed in the browser",
+   "category": "Security",
+   "check_id": "sqli_signed_in",
+   "automation": "partial",
+   "issue_count": 0
+  },
+  {
+   "name": "Sign-in with the configured credential",
+   "status": "failed",
+   "summary": "Sign-in failed",
+   "category": "Security",
+   "check_id": "authentication",
+   "automation": "automated",
+   "issue_count": 1
+  },
+  {
+   "name": "Session cookie security",
+   "status": "passed",
+   "summary": "Cookies after sign-in (names and flags only)",
+   "category": "Security",
+   "check_id": "session_security",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Role-specific access",
+   "status": "failed",
+   "summary": "2 of 2 restricted path(s) decided with this credential",
+   "category": "Security",
+   "check_id": "access_control",
+   "automation": "automated",
+   "issue_count": 2
+  },
+  {
+   "name": "Third-party resources",
+   "status": "passed",
+   "summary": "3 script(s), 1 stylesheet(s), 0 third-party host(s)",
+   "category": "Assets",
+   "check_id": "third_party_assets",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Known-vulnerable front-end components",
+   "status": "passed",
+   "summary": "0 component(s) identified; checked against WebCheck's curated advisory list",
+   "category": "Assets",
+   "check_id": "vulnerable_components",
+   "automation": "automated",
+   "issue_count": 0
+  },
+  {
+   "name": "Front-end component licences",
+   "status": "passed",
+   "summary": "0 component(s)",
+   "category": "Assets",
+   "check_id": "licences",
+   "automation": "automated",
+   "issue_count": 0
+  }
+ ],
+ "options": {
+  "browser": true,
+  "site_url": "http://127.0.0.1:3000/",
+  "login_url": "http://127.0.0.1:3000/#/login",
+  "max_depth": 3,
+  "max_links": 300,
+  "max_pages": 20,
+  "max_images": 300,
+  "project_id": "2aff87e2-c245-459e-8588-8bab600253ef",
+  "api_examples": [],
+  "api_spec_url": null,
+  "max_duration": 300.0,
+  "credential_id": "2940e3c5-1882-4367-bd2c-a41e01851f70",
+  "security_probes": true,
+  "allow_unsafe_api": false,
+  "request_interval": 0.2,
+  "restricted_paths": [
+   "/#/administration",
+   "/#/accounting"
+  ],
+  "check_external_images": false
+ },
+ "site_up": true,
+ "summary": {
+  "broken_links": 0,
+  "total_issues": 7,
+  "broken_images": 0,
+  "failed_checks": 4,
+  "informational": 2,
+  "links_checked": 0,
+  "pages_scanned": 1,
+  "passed_checks": 29,
+  "requests_made": 5,
+  "images_checked": 0,
+  "skipped_checks": 2,
+  "warning_checks": 2,
+  "severity_counts": {
+   "low": 2,
+   "high": 4,
+   "info": 2,
+   "medium": 1,
+   "critical": 0
+  }
+ },
+ "coverage": [
+  {
+   "asvs": "",
+   "name": "Website availability",
+   "status": "passed",
+   "summary": "Website available \u2013 HTTP 200",
+   "category": "Availability",
+   "check_id": "availability",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Response time",
+   "status": "passed",
+   "summary": "7 ms",
+   "category": "Performance",
+   "check_id": "response_time",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "V9.1",
+   "name": "HTTPS in use",
+   "status": "failed",
+   "summary": "Served over HTTP",
+   "category": "Security",
+   "check_id": "https",
+   "automation": "automated",
+   "owasp_top10": "A02 Cryptographic Failures"
+  },
+  {
+   "asvs": "",
+   "name": "Broken internal links",
+   "status": "passed",
+   "summary": "0 checked, 0 broken",
+   "category": "Links",
+   "check_id": "broken_links",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Broken images",
+   "status": "passed",
+   "summary": "0 checked, 0 broken",
+   "category": "Images",
+   "check_id": "broken_images",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Page titles",
+   "status": "passed",
+   "summary": "1/1 pages have a title",
+   "category": "SEO",
+   "check_id": "page_title",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Meta descriptions",
+   "status": "passed",
+   "summary": "1/1 pages have a meta description",
+   "category": "SEO",
+   "check_id": "meta_description",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Image alt text",
+   "status": "passed",
+   "summary": "0/0 images have an alt attribute",
+   "category": "Accessibility",
+   "check_id": "alt_text",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Server-rendered content",
+   "status": "passed",
+   "summary": "Content is present in the server HTML",
+   "category": "SEO",
+   "check_id": "js_rendering",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "V14.4",
+   "name": "Content-Security-Policy",
+   "status": "warning",
+   "summary": "Missing",
+   "category": "Security",
+   "check_id": "header_csp",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V14.4",
+   "name": "Strict-Transport-Security",
+   "status": "passed",
+   "summary": "Not applicable over HTTP",
+   "category": "Security",
+   "check_id": "header_hsts",
+   "automation": "automated",
+   "owasp_top10": "A02 Cryptographic Failures"
+  },
+  {
+   "asvs": "V14.4",
+   "name": "X-Content-Type-Options",
+   "status": "passed",
+   "summary": "Present: nosniff",
+   "category": "Security",
+   "check_id": "header_xcto",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V14.4",
+   "name": "Clickjacking protection (X-Frame-Options)",
+   "status": "passed",
+   "summary": "Present: SAMEORIGIN",
+   "category": "Security",
+   "check_id": "header_xfo",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V3.4",
+   "name": "Cookie attributes",
+   "status": "passed",
+   "summary": "0 cookie(s) checked",
+   "category": "Security",
+   "check_id": "cookie_attributes",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V9.1",
+   "name": "Transport security (TLS)",
+   "status": "skipped",
+   "summary": "Plain HTTP: see the 'HTTPS in use' check",
+   "category": "Security",
+   "check_id": "transport_security",
+   "automation": "automated",
+   "owasp_top10": "A02 Cryptographic Failures"
+  },
+  {
+   "asvs": "V14.3",
+   "name": "Information disclosure",
+   "status": "passed",
+   "summary": "Headers and page content",
+   "category": "Security",
+   "check_id": "information_disclosure",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V14.5",
+   "name": "Cross-origin resource sharing",
+   "status": "passed",
+   "summary": "Probed with a foreign Origin",
+   "category": "Security",
+   "check_id": "cors",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V7.4",
+   "name": "Error pages and missing pages",
+   "status": "warning",
+   "summary": "Unknown path answered 200",
+   "category": "Security",
+   "check_id": "error_handling",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V14.3",
+   "name": "Exposed sensitive files",
+   "status": "skipped",
+   "summary": "Missing pages answer success here, so file probes cannot be judged",
+   "category": "Security",
+   "check_id": "exposed_files",
+   "automation": "automated",
+   "owasp_top10": "A05 Security Misconfiguration"
+  },
+  {
+   "asvs": "V5.1.5",
+   "name": "Open redirect",
+   "status": "passed",
+   "summary": "0 redirect-like parameter(s) probed",
+   "category": "Security",
+   "check_id": "open_redirect",
+   "automation": "partial",
+   "owasp_top10": "A01 Broken Access Control"
+  },
+  {
+   "asvs": "V5.3",
+   "name": "Reflected input (XSS indicators)",
+   "status": "passed",
+   "summary": "1 page(s) probed with a harmless marker",
+   "category": "Security",
+   "check_id": "xss_indicators",
+   "automation": "partial",
+   "owasp_top10": "A03 Injection"
+  },
+  {
+   "asvs": "V5.3",
+   "name": "Database error disclosure (SQL injection indicators)",
+   "status": "passed",
+   "summary": "0 probe(s)",
+   "category": "Security",
+   "check_id": "sqli_indicators",
+   "automation": "partial",
+   "owasp_top10": "A03 Injection"
+  },
+  {
+   "asvs": "",
+   "name": "Slow pages",
+   "status": "passed",
+   "summary": "1 page(s) timed",
+   "category": "Performance",
+   "check_id": "page_speed",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Navigation and page load",
+   "status": "passed",
+   "summary": "2 page(s) loaded in an isolated browser",
+   "category": "Functional",
+   "check_id": "browser_navigation",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Browser console errors",
+   "status": "passed",
+   "summary": "Console and uncaught errors",
+   "category": "Functional",
+   "check_id": "browser_console",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "",
+   "name": "Failed and broken page resources",
+   "status": "passed",
+   "summary": "Requests made by the pages; 1 request(s) to other hosts not loaded (outside the test scope)",
+   "category": "Functional",
+   "check_id": "browser_network",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "V5.1",
+   "name": "Forms and validation",
+   "status": "failed",
+   "summary": "1 distinct form(s) inspected",
+   "category": "Functional",
+   "check_id": "forms",
+   "automation": "partial",
+   "owasp_top10": "A04 Insecure Design"
+  },
+  {
+   "asvs": "V4.2.2",
+   "name": "CSRF protection indicators",
+   "status": "passed",
+   "summary": "POST forms checked for anti-CSRF tokens (needs confirmation)",
+   "category": "Security",
+   "check_id": "csrf_indicators",
+   "automation": "partial",
+   "owasp_top10": "A01 Broken Access Control"
+  },
+  {
+   "asvs": "",
+   "name": "Responsive layout (phone width)",
+   "status": "passed",
+   "summary": "1 page(s) checked at 390 px",
+   "category": "Functional",
+   "check_id": "responsive_layout",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "V5.3",
+   "name": "Reflected input on signed-in pages",
+   "status": "passed",
+   "summary": "1 parameter(s) probed in the browser",
+   "category": "Security",
+   "check_id": "xss_signed_in",
+   "automation": "partial",
+   "owasp_top10": "A03 Injection"
+  },
+  {
+   "asvs": "V5.3",
+   "name": "Database errors on signed-in pages",
+   "status": "passed",
+   "summary": "0 parameter(s) probed in the browser",
+   "category": "Security",
+   "check_id": "sqli_signed_in",
+   "automation": "partial",
+   "owasp_top10": "A03 Injection"
+  },
+  {
+   "asvs": "V2",
+   "name": "Sign-in with the configured credential",
+   "status": "failed",
+   "summary": "Sign-in failed",
+   "category": "Security",
+   "check_id": "authentication",
+   "automation": "automated",
+   "owasp_top10": "A07 Identification and Authentication Failures"
+  },
+  {
+   "asvs": "V3",
+   "name": "Session cookie security",
+   "status": "passed",
+   "summary": "Cookies after sign-in (names and flags only)",
+   "category": "Security",
+   "check_id": "session_security",
+   "automation": "automated",
+   "owasp_top10": "A07 Identification and Authentication Failures"
+  },
+  {
+   "asvs": "V4.1",
+   "name": "Role-specific access",
+   "status": "failed",
+   "summary": "2 of 2 restricted path(s) decided with this credential",
+   "category": "Security",
+   "check_id": "access_control",
+   "automation": "automated",
+   "owasp_top10": "A01 Broken Access Control"
+  },
+  {
+   "asvs": "V14.2",
+   "name": "Third-party resources",
+   "status": "passed",
+   "summary": "3 script(s), 1 stylesheet(s), 0 third-party host(s)",
+   "category": "Assets",
+   "check_id": "third_party_assets",
+   "automation": "automated",
+   "owasp_top10": "A08 Software and Data Integrity Failures"
+  },
+  {
+   "asvs": "V14.2",
+   "name": "Known-vulnerable front-end components",
+   "status": "passed",
+   "summary": "0 component(s) identified; checked against WebCheck's curated advisory list",
+   "category": "Assets",
+   "check_id": "vulnerable_components",
+   "automation": "automated",
+   "owasp_top10": "A06 Vulnerable and Outdated Components"
+  },
+  {
+   "asvs": "",
+   "name": "Front-end component licences",
+   "status": "passed",
+   "summary": "0 component(s)",
+   "category": "Assets",
+   "check_id": "licences",
+   "automation": "automated",
+   "owasp_top10": ""
+  },
+  {
+   "asvs": "V12.1",
+   "name": "File upload validation",
+   "status": "manual",
+   "summary": "Needs a person: not decided automatically.",
+   "category": "Security",
+   "check_id": "file_upload",
+   "automation": "manual",
+   "owasp_top10": "A04 Insecure Design"
+  }
+ ],
+ "extended": {
+  "api": null,
+  "assets": {
+   "scripts": 3,
+   "libraries": {},
+   "stylesheets": 1,
+   "third_party_hosts": {}
+  },
+  "browser": {
+   "ok": true,
+   "ran": true,
+   "error": null,
+   "pages": 2,
+   "egress": {
+    "bytes": 914367,
+    "events": [
+     {
+      "at": 1798677657.357,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.381,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.382,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.384,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.385,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.385,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.386,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.392,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.401,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.657,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.668,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.704,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.709,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.71,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.717,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.717,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.767,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.792,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.813,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.825,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.833,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.844,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.852,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.854,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "CONNECT",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.896,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.924,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677657.974,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677658.0,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677658.19,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.218,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.231,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.242,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.242,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.246,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.246,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.246,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.246,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.249,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.383,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.391,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.42,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.421,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.423,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.424,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.439,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.527,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.528,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.529,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.548,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.579,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "CONNECT",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.584,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.602,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.621,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.622,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.66,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.681,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.686,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.809,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677673.95,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.042,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.042,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.043,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.043,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.045,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.063,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.066,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.068,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.08,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.08,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.081,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.081,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.081,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.091,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.093,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.256,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.297,
+      "host": "github.com",
+      "kind": "blocked",
+      "port": 443,
+      "method": "CONNECT",
+      "reason": "outside the authorised scope",
+      "allowed": false,
+      "addresses": [
+       "140.82.114.4"
+      ]
+     },
+     {
+      "at": 1798677674.373,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.442,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.462,
+      "host": "github.com",
+      "kind": "blocked",
+      "port": 443,
+      "method": "CONNECT",
+      "reason": "outside the authorised scope",
+      "allowed": false,
+      "addresses": [
+       "140.82.114.4"
+      ]
+     },
+     {
+      "at": 1798677674.519,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.529,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.54,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.541,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.541,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.543,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.544,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.545,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.552,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.644,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.655,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.698,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.702,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.71,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.71,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.714,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.714,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.744,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.796,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.811,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.819,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.821,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.842,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.842,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "CONNECT",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.869,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.936,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.949,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.949,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677674.949,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.065,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.11,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.137,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.138,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.138,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.141,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.148,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.153,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.191,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.192,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.302,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.31,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.346,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.346,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.351,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.353,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.355,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.371,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.402,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.415,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.428,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.431,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.439,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.458,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "POST",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.458,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "CONNECT",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.468,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.544,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.559,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     },
+     {
+      "at": 1798677675.65,
+      "host": "127.0.0.1",
+      "kind": "dev_loopback",
+      "port": 3000,
+      "method": "GET",
+      "reason": "test fixture on loopback",
+      "allowed": true,
+      "addresses": [
+       "127.0.0.1"
+      ]
+     }
+    ],
+    "allowed": 135,
+    "refused": 2,
+    "requests": 137
+   },
+   "browser": "158.0.8127.88",
+   "seconds": 19.27,
+   "timed_out": false,
+   "trusted_ca": null
+  },
+  "credential": {
+   "kind": "form_login",
+   "opened": true
+  },
+  "authorised_origin": "http://127.0.0.1:3000"
+ },
+ "findings": [
+  {
+   "url": "http://127.0.0.1:3000/",
+   "impact": "",
+   "category": "Security",
+   "check_id": "authentication",
+   "evidence": "",
+   "severity": "high",
+   "solution": "Check the credential and the sign-in selectors on the website's test profile.",
+   "locations": [],
+   "issue_type": "Sign-in with the configured credential failed",
+   "description": "The form_login sign-in did not succeed: TimeoutError: Locator.click: Timeout 15000ms exceeded.",
+   "source_page": null,
+   "severity_label": "High"
+  },
+  {
+   "url": "http://127.0.0.1:3000/#/accounting",
+   "impact": "",
+   "category": "Security",
+   "check_id": "access_control",
+   "evidence": "HTTP 200; text starts: 'This website uses fruit cookies to ensure you get the juiciest tracking experience. But me wait!\\nMe want it!\\nmenu\\nOWASP '",
+   "severity": "high",
+   "solution": "Enforce the role check on the server for this page.",
+   "locations": [],
+   "issue_type": "Restricted page reachable with this role",
+   "description": "/#/accounting is listed as off-limits for this credential but answered 200 with content.",
+   "source_page": null,
+   "severity_label": "High"
+  },
+  {
+   "url": "http://127.0.0.1:3000/#/administration",
+   "impact": "",
+   "category": "Security",
+   "check_id": "access_control",
+   "evidence": "HTTP 200; text starts: 'This website uses fruit cookies to ensure you get the juiciest tracking experience. But me wait!\\nMe want it!\\nmenu\\nOWASP '",
+   "severity": "high",
+   "solution": "Enforce the role check on the server for this page.",
+   "locations": [],
+   "issue_type": "Restricted page reachable with this role",
+   "description": "/#/administration is listed as off-limits for this credential but answered 200 with content.",
+   "source_page": null,
+   "severity_label": "High"
+  },
+  {
+   "url": "http://127.0.0.1:3000/#/login",
+   "impact": "",
+   "category": "Security",
+   "check_id": "forms",
+   "evidence": null,
+   "severity": "high",
+   "solution": "Serve sign-in pages over HTTPS only.",
+   "locations": [
+    {
+     "page": "http://127.0.0.1:3000/#/login",
+     "where": "<form method=get action=http://127.0.0.1:3000/#/login>"
+    }
+   ],
+   "issue_type": "Password field on a page without HTTPS",
+   "description": "A password is typed into a page that is not served over HTTPS.",
+   "source_page": null,
+   "severity_label": "High"
+  },
+  {
+   "url": "http://127.0.0.1:3000/",
+   "impact": "Traffic can be read or changed in transit, and browsers label the site 'Not secure'.",
+   "category": "Security",
+   "check_id": "https",
+   "evidence": null,
+   "severity": "medium",
+   "solution": "Install a TLS certificate (for example a free one from Let's Encrypt) and redirect all HTTP traffic to HTTPS.",
+   "locations": [
+    {
+     "page": "http://127.0.0.1:3000/",
+     "where": "URL scheme"
+    }
+   ],
+   "issue_type": "Site not served over HTTPS",
+   "description": "The site is delivered over plain HTTP, so traffic can be read or modified in transit.",
+   "source_page": null,
+   "severity_label": "Medium"
+  },
+  {
+   "url": "http://127.0.0.1:3000/webcheck-missing-ad3c6c66",
+   "impact": "",
+   "category": "Functional",
+   "check_id": "error_handling",
+   "evidence": "HTTP 200",
+   "severity": "low",
+   "solution": "Answer 404 for unknown paths.",
+   "locations": [],
+   "issue_type": "Missing pages answer success (soft 404)",
+   "description": "A page that does not exist answered 200, so broken links and typos look like working pages to users and search engines.",
+   "source_page": null,
+   "severity_label": "Low"
+  },
+  {
+   "url": "http://127.0.0.1:3000/",
+   "impact": "A Content-Security-Policy limits the damage of cross-site scripting (XSS) by controlling which scripts may run.",
+   "category": "Security",
+   "check_id": "header_csp",
+   "evidence": "Header not present in response",
+   "severity": "low",
+   "solution": "Start with a report-only policy, e.g. Content-Security-Policy-Report-Only: default-src 'self', review the reports, then enforce it.",
+   "locations": [
+    {
+     "page": "http://127.0.0.1:3000/",
+     "where": "HTTP response headers of this page"
+    }
+   ],
+   "issue_type": "Missing Content-Security-Policy header",
+   "description": "Without a CSP, the browser has no extra layer limiting which scripts and resources may load, which reduces protection against cross-site scripting (XSS). (Hardening recommendation \u2014 not a confirmed vulnerability.)",
+   "source_page": null,
+   "severity_label": "Low"
+  },
+  {
+   "url": "http://127.0.0.1:3000/redirect?to=https://github.com/juice-shop/juice-shop",
+   "impact": "",
+   "category": "Functional",
+   "check_id": "browser_navigation",
+   "evidence": "Error: Page.goto: net::ERR_TUNNEL_CONNECTION_FAILED at http://127.0.0.1:3000/redirect?to=https://github.com/juice-shop/juice-shop",
+   "severity": "info",
+   "solution": "Nothing to fix if the redirect is intended; see the open-redirect check otherwise.",
+   "locations": [],
+   "issue_type": "Page left the authorised scope",
+   "description": "Loading this page led outside the website being tested (for example a redirect to another site), so the browser was not allowed to follow it.",
+   "source_page": null,
+   "severity_label": "Informational"
+  },
+  {
+   "url": "http://127.0.0.1:3000/",
+   "impact": "HSTS makes browsers always use HTTPS, preventing downgrade and cookie-theft attacks on public Wi-Fi.",
+   "category": "Security",
+   "check_id": "header_hsts",
+   "evidence": null,
+   "severity": "info",
+   "solution": "Enable HTTPS first, then add the Strict-Transport-Security header.",
+   "locations": [
+    {
+     "page": "http://127.0.0.1:3000/",
+     "where": "HTTP response headers of this page"
+    }
+   ],
+   "issue_type": "HSTS not applicable (no HTTPS)",
+   "description": "HSTS only takes effect over HTTPS, and this site is served over HTTP.",
+   "source_page": null,
+   "severity_label": "Informational"
+  }
+ ],
+ "cancelled": false,
+ "final_url": "http://127.0.0.1:3000/",
+ "timed_out": false,
+ "duration_s": 0.81,
+ "started_at": "2026-12-31T00:40:55.674565+00:00",
+ "target_url": "http://127.0.0.1:3000/",
+ "finished_at": "2026-12-31T00:40:56.483296+00:00",
+ "methodology": "Testing practices aligned with ISTQB principles and OWASP security guidance. WebCheck is not certified by ISTQB or OWASP.",
+ "availability": {
+  "error": null,
+  "state": "available",
+  "server": null,
+  "attempts": [
+   {
+    "at_s": 0.0,
+    "error": null,
+    "signal": null,
+    "status": 200,
+    "attempt": 1,
+    "evidence": null,
+    "elapsed_ms": 7.0,
+    "error_kind": null
+   }
+  ],
+  "redirects": [],
+  "state_label": "Website available",
+  "status_code": 200,
+  "wake_wait_s": 0.0,
+  "hosting_signal": null,
+  "response_time_ms": 7.0
+ },
+ "site_reachable": true
+}

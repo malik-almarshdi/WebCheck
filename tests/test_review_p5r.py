@@ -97,7 +97,8 @@ def test_p5r01_anonymous_scan_cannot_use_another_projects_credential(db, tmp_pat
         pid = ana.post("/api/projects", json={"name": "Victim"}).get_json()["project"]["id"]
         ana.post("/api/websites", json={"url": victim.url + "/", "project_id": pid})
         cid = ana.post(f"/api/projects/{pid}/credentials", json={
-            "name": "t", "kind": "bearer_token", "fields": {"token": SECRET}}).get_json()["credential"]["id"]
+            "name": "t", "kind": "bearer_token", "fields": {"origin": victim.url, "token": SECRET}}
+        ).get_json()["credential"]["id"]
         for client in (app.test_client(), ana):                    # anonymous, and even the owner herself
             r = client.post("/api/scan", json={"url": attacker.url + "/", "options": {
                 "credential_id": cid, "project_id": pid, "api_spec_url": attacker.url + "/spec.json",
@@ -179,7 +180,8 @@ def test_p5r06_result_is_redacted_with_the_credential_values():
     from webcheck.engines import ExtendedEngine
     s = types.SimpleNamespace(browser_testing="off", is_production=False, vault_key_dir=None, vault_current_key=None)
     eng = ExtendedEngine(None, s, evidence=types.SimpleNamespace(add=lambda *a, **k: None))
-    eng.opener = lambda: types.SimpleNamespace(open=lambda c, p: {"kind": "bearer_token", "token": SECRET})
+    eng.opener = lambda: types.SimpleNamespace(open=lambda c, p: {"kind": "bearer_token", "token": SECRET,
+                                                                   "origin": "https://shop.example"})
     eng.client_factory = lambda: types.SimpleNamespace(
         fetch=lambda u: types.SimpleNamespace(error="x"))
     result = {"checks": [], "summary": {}, "site_up": True, "final_url": "https://shop.example/",
@@ -221,7 +223,8 @@ def test_r201_redirect_to_another_origin_never_gets_the_credential(db, tmp_path,
         pid = ana.post("/api/projects", json={"name": "P"}).get_json()["project"]["id"]
         wid = ana.post("/api/websites", json={"url": site.url + "/", "project_id": pid}).get_json()["website"]["id"]
         cid = ana.post(f"/api/projects/{pid}/credentials", json={
-            "name": "t", "kind": "bearer_token", "fields": {"token": SECRET}}).get_json()["credential"]["id"]
+            "name": "t", "kind": "bearer_token", "fields": {"origin": site.url, "token": SECRET}}
+        ).get_json()["credential"]["id"]
         assert ana.put(f"/api/websites/{wid}/test-profile", json={
             "credential_id": cid, "api_spec_url": site.url + "/openapi.json"}).status_code == 200
         r = ana.post(f"/api/websites/{wid}/scan")
@@ -251,7 +254,7 @@ def test_r202_metadata_and_asset_evidence_are_redacted():
     eng = ExtendedEngine(None, s, runner=runner, evidence=types.SimpleNamespace(
         add=lambda scan, kind, name, d, secrets=(): saved.append(json.dumps(d))))
     eng.opener = lambda: types.SimpleNamespace(open=lambda c, p: {"kind": "form_login", "username": "u@example.test",
-                                                                  "password": pw})
+                                                                  "password": pw, "origin": "http://127.0.0.1:9"})
     import webcheck.credentials as creds
     orig = creds.CredentialOpener.forget
     creds.CredentialOpener.forget = staticmethod(lambda o: None)

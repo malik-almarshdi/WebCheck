@@ -331,7 +331,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 934 tests, all passing
+### Automated tests: 1168 tests, all passing (final verification pass, `da914e2`)
 
 ```bash
 python -m pytest -q
@@ -566,6 +566,9 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_HOST` / `WEBCHECK_PORT` | `127.0.0.1` / `5000` | Address the development server listens on |
 | `WEBCHECK_SECRET_KEY` | random at each start (development) | Session signing key. **Required in production** (32+ characters). Without it, sessions reset when the app restarts. Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. |
 | `WEBCHECK_SECURE_COOKIES` | off; **always on in production** | Marks the session cookie Secure (HTTPS only) and sends `Strict-Transport-Security`. Setting it to `0` is **refused in production**: serve WebCheck over HTTPS, for example behind a TLS-terminating proxy. |
+| `WEBCHECK_EXTRA_CA_FILE` | empty; **refused in production** | One more certificate authority (PEM) trusted by scans and the isolated browser: the private CA of an isolated test lab. Certificate checking is never turned off. |
+| `WEBCHECK_TLS_CERT` / `WEBCHECK_TLS_KEY` | empty; **refused in production** | The development server serves HTTPS with this certificate and key (the self-test and presentation labs). Production terminates TLS at its web server or proxy. |
+| `WEBCHECK_BRAND_SUFFIX` / `WEBCHECK_BRAND_TAGLINE` | empty | Optional text beside the WebCheck name in the app and the reports (for example a company name in a demonstration). A presentation setting, not a statement of adoption. |
 | `WEBCHECK_TRUST_PROXY` | `0` | How many trusted reverse proxies sit in front of the app (`1` = one proxy, as in v1.0; up to `5`). Client IPs are then taken from `X-Forwarded-For` through Werkzeug `ProxyFix`, ignoring spoofed values. |
 | `WEBCHECK_SCANS_PER_10_MIN` | `20` | Scans each client IP may start per 10 minutes |
 | `WEBCHECK_MAX_QUEUED_SCANS` | `10` | Scans that may wait for one of the 3 workers, server-wide (1–100). Beyond that, new starts get HTTP 503. |
@@ -793,6 +796,12 @@ The tests use a local fixture website and cover:
 
 ## Known limitations
 
+- **Detection is measured, not complete.** On OWASP Juice Shop, WebCheck finds 6 of 11 in-scope weaknesses after
+  this phase's changes, and none of the 11 before them. On the blind benchmark it finds 27 of 28 after tuning, and 13
+  of 28 on its first, independent scan. Stored XSS is seen only when a stored payload runs on page load.
+  Object-level authorisation (IDOR) is checked with neighbouring ids only. The sign-in rate-limit probe covers
+  HTML sign-in forms only. Details: `docs/QA_REPORT.md`.
+
 - **JavaScript isn't executed by the HTTP scan.** The isolated browser checks run pages in Chromium, but only for local test targets until real-target browser testing is approved. The HTTP scan analyses the HTML the server returns, as most crawlers and link previews do. For single-page apps (React, Vue and so on) that build their links and content in the browser, only the initial HTML shell is analysed, so fewer pages, links and images are found. WebCheck **detects** this situation and explains it with an informational "JavaScript-rendered page" finding.
 - Line numbers refer to the HTML as the server sent it (what Ctrl+U shows), not to template or source files in your project.
 - **External links aren't checked** (by design in this version). External images are checked only when you enable the option.
@@ -810,6 +819,13 @@ The tests use a local fixture website and cover:
 ---
 
 ## Live demo checklist (for presentations)
+
+**Presentation environment (QA phase):** `demo/presentation.sh` builds a clean demonstration over HTTPS with
+synthetic data only: four accounts (owner, admin, tester, viewer), the project "Northwind Market
+(demonstration)", the demo shop with planted defects, its fixed build, and a copy that is scanned, fixed and
+retested. It also includes reviewed findings and reports. WebCheck and every demo shop are served over HTTPS
+with a per-run lab CA, on loopback only; nothing connects to a Saha system. The accounts are written to
+`accounts.txt` (mode 600). See `docs/TESTING.md` §4.
 
 **Full platform demo (database, vault, isolated browser, API, reports):** see `docs/OPERATIONS.md` §8. It runs the synthetic demo shop (`demo/demo_app.py`) and drives the whole workflow with `demo/walkthrough.py`.
 

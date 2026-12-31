@@ -146,9 +146,14 @@ def _param_value(p: dict, resolve):
     return example_for(p.get("schema") or {"type": p.get("type", "string")}, resolve)
 
 
+MAX_PATHS = 500                      # paths read from a specification; the rest are listed as not read (FR-09)
+MAX_UNREAD_LISTED = 3500             # unread operations listed one by one (500 paths × 7 methods); the rest only
+                                     # counted, so a huge specification cannot make the API log too big to keep (N-1)
+
+
 def operations(doc: dict):
     resolve = Resolver(doc)
-    for path, item in list(doc["paths"].items())[:500]:
+    for path, item in list(doc["paths"].items())[:MAX_PATHS]:
         if not isinstance(item, dict):
             continue
         shared = item.get("parameters") or []
@@ -248,9 +253,79 @@ def _same_data(anon: bytes | None, authed: bytes | None) -> bool:
     return _shape(ja) == _shape(jb) and has_data(ja)
 
 
+OWNER_KEYS = ("user_id", "userid", "owner", "owner_id", "account_id", "customer_id", "member_id", "created_by",
+              "guest_id", "guest")
+
+
+def _owner(value):
+    """An owner field of a JSON object (top level or under "data"), if there is one."""
+    for obj in (value, value.get("data") if isinstance(value, dict) else None):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if str(k).lower().replace("-", "_") in OWNER_KEYS and isinstance(v, (int, str)):
+                    return f"{k}={v}"
+    return None
+
+
+def _json(res):
+    try:
+        return json.loads((res.body or b"").decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _neighbour_objects(call, base, path, params, resolve, examples, extra, auth_headers, res, label, site,
+                       standard_account=False):
+    """The same GET for the neighbouring integer ids, with this credential; a neighbour that answers with data is
+    retried without credentials (public data is not an IDOR). High when both objects name different owners,
+    otherwise a candidate to verify. Read-only: at most two neighbours."""
+    out = []
+    for p in params:
+        schema = resolve(p.get("schema") or {"type": p.get("type")})
+        if p.get("in") != "path" or schema.get("type") != "integer":
+            continue
+        own_url, _ = build_request(base, path, params, resolve, examples)
+        try:
+            own_id = int(dict(examples or {}).get(p.get("name")) or _param_value(p, resolve))
+        except (TypeError, ValueError):
+            continue
+        own = _json(res)
+        for nid in [n for n in (own_id + 1, own_id - 1) if n > 0]:
+            url, _ = build_request(base, path, params, resolve, {**(examples or {}), p.get("name"): str(nid)})
+            if origin_of(url) != site:
+                return out
+            r2, _ = call("get", url, {**extra, **auth_headers})
+            val = _json(r2) if r2.error is None and r2.status_code == 200 else None
+            if val in (None, {}, []) or (isinstance(val, dict) and val.get("data") in ({}, [])):
+                continue
+            anon, _ = call("get", url, extra)
+            if anon.error is None and anon.status_code is not None and anon.status_code < 400:
+                continue                                       # public: readable without any credential
+            mine, theirs = _owner(own), _owner(val)
+            if mine and theirs and mine == theirs:
+                continue
+            if mine and theirs:
+                out.append(Finding("idor", "API returns another user's object (IDOR)", "API",
+                                   HIGH if standard_account else MEDIUM, url,
+                                   f"{label} with id {nid} answered 200 with an object owned by {theirs}; the "
+                                   f"credential's own object ({own_url}) is owned by {mine}.",
+                                   "Check object ownership on the server for every request by id.",
+                                   evidence=f"own {mine}; id {nid}: {theirs}; anonymous HTTP {anon.status_code}"))
+            else:
+                out.append(Finding("idor", "Neighbouring API object readable (possible IDOR)", "API", MEDIUM, url,
+                                   f"{label} with id {nid} (not the example id) answered 200 with data to this "
+                                   f"credential and {anon.status_code} without one. Whether it belongs to someone "
+                                   "else could not be told from the answer: verify manually.",
+                                   "Check object ownership on the server for every request by id.",
+                                   evidence=f"id {nid}: HTTP 200 (JSON); anonymous HTTP {anon.status_code}"))
+            return out
+        return out
+    return out
+
+
 def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | None = None,
                   allow_unsafe: bool = False, stop=None, anon_client=None,
-                  examples: dict | None = None) -> tuple[list[CheckResult], dict]:
+                  examples: dict | None = None, standard_account: bool = False) -> tuple[list[CheckResult], dict]:
     """Returns the checks and an exchange log (for evidence; header values of auth are never recorded).
 
     ``site_origin`` is the authorised website's origin (scheme, host and port): every request's final URL must
@@ -260,7 +335,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         from .http_client import SafeHttpClient
         anon_client = SafeHttpClient()
     site = origin_of(site_origin)
-    log: dict = {"spec_url": spec_url, "requests": []}
+    log: dict = {"spec_url": spec_url, "requests": [], "operations": []}
     spec_check = CheckResult("api_spec", "API specification", "API", "passed", "", [])
     try:
         doc = load_spec(client, spec_url)
@@ -280,16 +355,32 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         return [spec_check], log
     resolve = Resolver(doc)
     ops = list(operations(doc))
-    spec_check.summary = f"{len(ops)} operation(s) in {doc.get('info', {}).get('title', 'the API')!s:.80}"
-    if not ops:
+    # operations under paths beyond the first MAX_PATHS are not read; they are counted and listed as not executed
+    # instead of disappearing from the report (independent review FR-09)
+    unread = [(path, m) for path, item in list(doc["paths"].items())[MAX_PATHS:] if isinstance(item, dict)
+              for m in (*SAFE, *UNSAFE) if isinstance(item.get(m), dict)]
+    documented = len(ops) + len(unread)
+    spec_check.summary = f"{documented} operation(s) in {doc.get('info', {}).get('title', 'the API')!s:.80}" + \
+        (f"; {len(unread)} under paths beyond the first {MAX_PATHS} not read" if unread else "")
+    if not ops and not unread:
         spec_check.findings.append(Finding("api_spec", "Specification has no operations", "API", LOW, spec_url,
                                            "No operations were found under 'paths'.", "Document the API's operations."))
+    # the status follows the findings (FR-09: a Low "no operations" finding had left the check "passed")
+    spec_check.status = status_from_findings(spec_check.findings)
     global_security = doc.get("security") or []
     contract, auth, errors, perf = ([] for _ in range(4))
     timings, called, skipped_unsafe = [], 0, 0
     auth_headers = dict(auth_headers or {})
 
     cors_probes = 0
+    idor_probes = 0
+    auth_probes = error_probes = 0
+
+    def op_record(path, method, executed, status=None, reason=None):
+        """Every documented operation, executed or not, with the reason when not (final verification pass:
+        a report must tell tested endpoints from operations that were never called)."""
+        log["operations"].append({"operation": f"{method.upper()} {path}"[:200], "executed": executed,
+                                  "status": status, "reason": reason})
 
     def call(method, url, headers=None, body=None, record=True, forced_anon=False):
         if origin_of(url) != site:                         # never anywhere but the authorised origin (P5R-03)
@@ -309,19 +400,24 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                     "authenticated": authed})
         return res, ms
 
-    for path, method, op, params in ops[:MAX_OPERATIONS]:
+    for n_op, (path, method, op, params) in enumerate(ops[:MAX_OPERATIONS]):
         if stop is not None and stop.is_set():
+            for p2, m2, _o, _q in ops[n_op:MAX_OPERATIONS]:
+                op_record(p2, m2, False, reason="the scan was stopped")
             break
         if method in UNSAFE and not allow_unsafe:
             skipped_unsafe += 1
+            op_record(path, method, False, reason="data-changing; not authorised for this website")
             continue
         if not safe_path(path):
             contract.append(Finding("api_contract", "Unsafe path in the specification", "API", LOW, spec_url,
                                     f"The path {path[:120]!r} could change the request's host; it was not called.",
                                     "Use paths that start with '/' and contain no '//', '@' or '\\'."))
+            op_record(path, method, False, reason="unsafe path in the specification")
             continue
         url, extra = build_request(base, path, params, resolve, examples)
         if origin_of(url) != site:
+            op_record(path, method, False, reason="would leave the website's origin")
             continue
         body = None
         if method in UNSAFE:
@@ -330,7 +426,21 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
             body = example_for(schema, resolve) if schema else None
         res, ms = call(method, url, {**extra, **auth_headers}, body)
         called += 1
+        # examples are given per parameter name; one meant for another operation's "id" can name an object this
+        # operation does not have (the blind API's booking id on /rooms/{id}, QA round js3). On a 404 the
+        # operation is tried once more with its own documented example.
+        used = {p.get("name") for p in params if p.get("in") == "path"} & set(examples or {})
+        effective = dict(examples or {})
+        if used and method in SAFE and res.error is None and res.status_code == 404:
+            effective = {k: v for k, v in (examples or {}).items() if k not in used}
+            url2, extra2 = build_request(base, path, params, resolve, effective)
+            if origin_of(url2) == site and url2 != url:
+                res, ms = call(method, url2, {**extra2, **auth_headers}, body)
+                url, extra = url2, extra2
         label = f"{method.upper()} {path}"
+        # a request that got no answer was attempted, not tested
+        op_record(path, method, res.error is None, res.status_code,
+                  f"attempted, no response: {res.error}"[:120] if res.error else None)
         if res.error:
             contract.append(Finding("api_contract", "API request failed", "API", MEDIUM, url,
                                     f"{label} could not be completed: {res.error}", "Check that the API is reachable."))
@@ -374,6 +484,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         optional = isinstance(secured, list) and any(s == {} for s in secured)     # "{}" = anonymous allowed
         if secured and not optional and method in SAFE and res.status_code < 400:
             anon, _ = call(method, url, extra)
+            auth_probes += anon.error is None and anon.status_code is not None
             if anon.error is None and anon.status_code is not None and anon.status_code < 400:
                 same = _same_data(anon.body, res.body)
                 if same:
@@ -400,6 +511,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                          else "session=webcheck-invalid" if k.lower() == "cookie" else "webcheck-invalid-credential")
                      for k, v in auth_headers.items()}
             bad, _ = call(method, url, {**extra, **wrong}, record=True, forced_anon=True)
+            auth_probes += bad.error is None and bad.status_code is not None
             if bad.error is None and bad.status_code is not None and bad.status_code < 400 and \
                     _same_data(bad.body, res.body):
                 auth.append(Finding("api_auth", "Protected operation accepts an invalid credential", "API", HIGH, url,
@@ -412,6 +524,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
             cors_probes += 1
             from .security_extra import CORS_PROBE_ORIGIN
             cr, _ = call(method, url, {**extra, **auth_headers, "Origin": CORS_PROBE_ORIGIN})
+            auth_probes += cr.error is None and cr.status_code is not None
             h = {k.lower(): v for k, v in (cr.headers or {}).items()} if cr.error is None else {}
             if h.get("access-control-allow-origin") == CORS_PROBE_ORIGIN:
                 creds = h.get("access-control-allow-credentials", "").lower() == "true"
@@ -423,6 +536,13 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                     "Allow only known origins; never reflect the request's Origin.",
                                     evidence=f"Origin: {CORS_PROBE_ORIGIN} → ACAO {h.get('access-control-allow-origin')}; "
                                              f"credentials {h.get('access-control-allow-credentials', 'absent')}"))
+        # object-level authorisation (QA phase; blind benchmark D10, the shop's private orders): an integer id in the
+        # path, with this credential, for the neighbouring ids; once more without credentials for any that answer
+        if auth_headers and method == "get" and res.status_code == 200 and idor_probes < 6 and \
+                not any(fi.check_id == "idor" and fi.url.startswith(base + path.split("{", 1)[0]) for fi in auth):
+            auth += _neighbour_objects(call, base, path, params, resolve, effective, extra, auth_headers, res, label,
+                                       site, standard_account)
+            idor_probes += 1
         # malformed parameters: integers given text
         for p in params:
             schema = resolve(p.get("schema") or {"type": p.get("type")})
@@ -431,6 +551,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                 if origin_of(bad) != site:
                     break
                 r2, _ = call(method, bad, {**extra, **auth_headers})
+                error_probes += r2.error is None and r2.status_code is not None
                 if r2.error is None and r2.status_code is not None and r2.status_code >= 500:
                     errors.append(Finding("api_errors", "Malformed input causes a server error", "API", MEDIUM, bad,
                                           f"{label}: parameter '{p.get('name')}' given text instead of a number "
@@ -438,10 +559,18 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                           "Validate input and answer 400 with a clear message.",
                                           evidence=f"HTTP {r2.status_code}"))
                 break
+    for path, method, _op, _p in ops[MAX_OPERATIONS:]:           # after the ones that ran, in specification order
+        op_record(path, method, False, reason=f"over the limit of {MAX_OPERATIONS} operations per scan")
+    for path, method in unread[:MAX_UNREAD_LISTED]:
+        op_record(path, method, False, reason=f"under a path beyond the first {MAX_PATHS} of the specification; "
+                                              "not read")
+    log["operations_documented"] = documented
+    log["operations_not_listed"] = max(0, len(unread) - MAX_UNREAD_LISTED)       # counted, not listed
     # unknown path
     probe = f"{base}/webcheck-nonexistent-{secrets.token_hex(4)}"
     r404, _ = call("get", probe, auth_headers)
     if r404.error is None:
+        error_probes += 1
         text = (r404.body or b"")[:100_000].decode("utf-8", "replace")
         if r404.status_code is not None and r404.status_code >= 500:
             errors.append(Finding("api_errors", "Unknown API path causes a server error", "API", MEDIUM, probe,
@@ -457,17 +586,21 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                   "An error response contains a stack trace or debug output.",
                                   "Return generic error bodies; log details server-side.", evidence=m.group(0)[:120]))
     log["skipped_unsafe"] = skipped_unsafe
-    note = f"{called} operation(s) called" + (f"; {skipped_unsafe} data-changing operation(s) not run (not authorised)"
-                                               if skipped_unsafe else "")
+    not_run = sum(1 for o in log["operations"] if not o["executed"]) + log["operations_not_listed"]
+    other = not_run - skipped_unsafe                     # includes requests that got no answer
+    executed = sum(1 for o in log["operations"] if o["executed"])
+    note = f"{executed} of {documented} documented operation(s) called" + \
+        (f"; {skipped_unsafe} data-changing operation(s) not run (not authorised)" if skipped_unsafe else "") + \
+        (f"; {other} other operation(s) not executed (see the API log)" if other else "")
     avg = round(sum(timings) / len(timings)) if timings else 0
     checks = [spec_check,
               CheckResult("api_contract", "API status codes and response schemas", "API",
-                          status_from_findings(contract), note, contract),
+                          status_from_findings(contract), note, contract, tested=executed),
               CheckResult("api_auth", "API authentication and authorisation", "API", status_from_findings(auth),
-                          "Protected operations retried without credentials", auth),
+                          "Protected operations retried without credentials", auth, tested=auth_probes),
               CheckResult("api_errors", "API error handling and input validation", "API",
-                          status_from_findings(errors), "Unknown paths and malformed parameters", errors),
+                          status_from_findings(errors), "Unknown paths and malformed parameters", errors, tested=error_probes),
               CheckResult("api_performance", "API response times", "API", status_from_findings(perf),
-                          f"Average {avg} ms over {len(timings)} call(s)" if timings else "No timings", perf)]
+                          f"Average {avg} ms over {len(timings)} call(s)" if timings else "No timings", perf, tested=len(timings))]
     return checks, log
 

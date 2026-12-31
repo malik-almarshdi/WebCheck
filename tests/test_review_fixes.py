@@ -173,7 +173,9 @@ def _wait(client, scan_id):
     raise AssertionError("scan did not finish")
 
 
-def test_pdf_saved_copy_and_concurrent_downloads(client, site, tmp_path):
+def test_pdf_concurrent_downloads_keep_no_copy_on_disk(client, site, tmp_path):
+    """Concurrent downloads all succeed. Since the QA phase no copy is written (security review SEC-09: a file in
+    reports/ sat outside row-level security, retention and backups); this test used to require one."""
     client.application.config["REPORTS_DIR"] = str(tmp_path)
     scan_id = client.post("/api/scan", json={"url": site + "/",
                                              "options": {"max_pages": 3}}).get_json()["scan"]["id"]
@@ -187,21 +189,21 @@ def test_pdf_saved_copy_and_concurrent_downloads(client, site, tmp_path):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert all(r.status_code == 200 and r.data[:5] == b"%PDF-" for r in out)
-    saved = tmp_path / f"{scan_id}.pdf"
-    assert saved.exists() and saved.read_bytes()[:5] == b"%PDF-"
-    assert not [p for p in os.listdir(tmp_path) if p.endswith(".tmp")]
+    assert os.listdir(tmp_path) == []
 
 
-def test_old_reports_are_pruned(tmp_path):
-    from app import REPORT_RETENTION_SECONDS, _prune_reports
+def test_leftover_reports_are_all_pruned(tmp_path):
+    """SEC-09: no PDF copy is written any more, so every copy found at start is a leftover, old or new (FR-08)."""
+    from app import _prune_reports
     old = tmp_path / "old.pdf"
     new = tmp_path / "new.pdf"
-    old.write_bytes(b"%PDF-")
-    new.write_bytes(b"%PDF-")
-    past = time.time() - REPORT_RETENTION_SECONDS - 60
+    keep = tmp_path / "notes.txt"
+    for f in (old, new, keep):
+        f.write_bytes(b"%PDF-")
+    past = time.time() - 2 * 24 * 3600
     os.utime(old, (past, past))
     _prune_reports(str(tmp_path))
-    assert not old.exists() and new.exists()
+    assert not old.exists() and not new.exists() and keep.exists()
 
 
 # ---------------------------------------------------------------- PDF content

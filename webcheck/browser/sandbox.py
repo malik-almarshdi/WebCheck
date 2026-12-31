@@ -39,7 +39,8 @@ OUT_MOUNT = "/run/webcheck-out"            # the child's only writable output: a
 OUT_SIZE, OUT_INODES = 64 * 1024 * 1024, 1024
 _OUT_FILE = __import__("re").compile(r"^(page|shot)-\d{1,4}\.(html|png)$")
 ETC_FILES = ("passwd", "group", "nsswitch.conf", "hosts", "localtime", "ld.so.cache", "ld.so.conf",
-             "ld.so.conf.d", "fonts", "ssl", "ca-certificates", "alternatives", "mime.types", "os-release")
+             # /etc/ssl/certs only, never /etc/ssl/private (security review SEC-11)
+             "ld.so.conf.d", "fonts", "ssl/certs", "ssl/openssl.cnf", "ca-certificates", "alternatives", "mime.types", "os-release")
 DEV_NODES = ("null", "zero", "full", "random", "urandom")
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_REMOUNT, MS_BIND, MS_REC, MS_PRIVATE = 0x1, 0x2, 0x4, 0x20, 0x1000, 0x4000, 0x40000
 MNT_DETACH = 2

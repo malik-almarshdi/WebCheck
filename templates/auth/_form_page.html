@@ -3,6 +3,7 @@
 {% block content %}
 <div class="auth-wrap mx-auto">
   <section class="card-glass auth-card">
+    {% if brand_tagline %}<div class="small text-secondary mb-2">{{ brand_tagline }}</div>{% endif %}
     <span class="eyebrow"><i class="bi {{ icon }}"></i> {{ eyebrow }}</span>
     <h1 class="h3 fw-bold mt-3 mb-1">{{ heading }}</h1>
     <p class="text-secondary mb-4">{{ intro }}</p>

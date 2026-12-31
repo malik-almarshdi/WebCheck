@@ -38,14 +38,17 @@ KEY_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,31}$")
 MAX_SECRET_BYTES = 16 * 1024
 
 # credential kinds and the fields each holds (secret fields are sealed; nothing is stored in the clear)
+# Every credential is bound to one origin (scheme, host, port), sealed with its secret (security review SEC-01):
+# a project admin who moves a website to another host, or attaches the credential to a new website, cannot make a
+# worker send it there, and re-binding needs the secret itself (a rotation).
 KINDS = {
-    "form_login": {"required": ("username", "password"),
+    "form_login": {"required": ("origin", "username", "password"),
                    "optional": ("login_url", "username_selector", "password_selector", "submit_selector",
                                 "success_selector")},
-    "http_basic": {"required": ("username", "password"), "optional": ()},
-    "bearer_token": {"required": ("token",), "optional": ()},
-    "header": {"required": ("name", "value"), "optional": ()},
-    "cookie": {"required": ("name", "value"), "optional": ("domain", "path")},
+    "http_basic": {"required": ("origin", "username", "password"), "optional": ()},
+    "bearer_token": {"required": ("origin", "token",), "optional": ()},
+    "header": {"required": ("origin", "name", "value"), "optional": ()},
+    "cookie": {"required": ("origin", "name", "value"), "optional": ("domain", "path")},
 }
 SECRET_FIELDS = {"password", "token", "value"}       # always treated as secret (also usernames, for redaction)
 
@@ -185,6 +188,22 @@ def generate_key(key_dir: str, key_id: str | None = None, dev: bool = False) -> 
 
 
 # ---- payloads ----------------------------------------------------------------------------------------------
+def normalize_origin(value: str) -> str:
+    """scheme://host[:port] in lower case, the default port dropped; a URL's path, query and fragment are ignored."""
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(str(value).strip())
+        port = p.port
+    except ValueError:
+        raise VaultError("origin must be an http(s) URL such as https://app.example.com.") from None
+    if p.scheme.lower() not in ("http", "https") or not p.hostname or p.username or p.password:
+        raise VaultError("origin must be an http(s) URL such as https://app.example.com.")
+    host = p.hostname.lower()
+    host = f"[{host}]" if ":" in host else host
+    default = {"http": 80, "https": 443}[p.scheme.lower()]
+    return f"{p.scheme.lower()}://{host}" + (f":{port}" if port and port != default else "")
+
+
 def validate_payload(kind: str, fields: dict) -> dict:
     spec = KINDS.get(kind)
     if spec is None:
@@ -195,6 +214,9 @@ def validate_payload(kind: str, fields: dict) -> dict:
     unknown = set(fields) - allowed
     if unknown:
         raise VaultError(f"Unknown field(s) for {kind}: {', '.join(sorted(unknown))}.")
+    fields = dict(fields)
+    if kind == "form_login" and not fields.get("origin") and isinstance(fields.get("login_url"), str):
+        fields["origin"] = fields["login_url"]           # the sign-in page's origin, when that is all that is given
     out = {}
     for name in allowed:
         value = fields.get(name)
@@ -205,6 +227,10 @@ def validate_payload(kind: str, fields: dict) -> dict:
         if not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
             raise VaultError(f"'{name}' must be text of at most 4096 characters.")
         out[name] = value
+    if "origin" in out:
+        out["origin"] = normalize_origin(out["origin"])
+        if kind == "form_login" and out.get("login_url") and normalize_origin(out["login_url"]) != out["origin"]:
+            raise VaultError("login_url must be on the credential's origin.")
     if kind == "header" and not re.match(r"^[A-Za-z0-9-]{1,64}$", out["name"]):
         raise VaultError("A header name may contain letters, digits and dashes only.")
     if kind == "form_login" and out.get("login_url") and not out["login_url"].lower().startswith(("http://", "https://")):

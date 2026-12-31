@@ -1,5 +1,33 @@
 # Changelog
 
+## QA phase (`feature/qa-hardening`, 2026-12-31)
+
+Self-testing turned into product fixes; full report in `docs/QA_REPORT.md`.
+- Security (independent review SEC-01..12): credentials bound to an origin sealed with the secret and refused
+  elsewhere (High); no credential over plain HTTP outside loopback; lab TLS settings refused in production; no
+  PDF copies on disk; sandbox sees `/etc/ssl/certs` only; Playwright pinned. **Upgrade note:** existing
+  credentials have no origin and are not used until rotated with one.
+- HTTPS test lab: `WEBCHECK_EXTRA_CA_FILE` (one extra trusted CA, never "verify off"), `WEBCHECK_TLS_CERT/KEY`
+  for the development server; the self-test and the presentation run over HTTPS.
+- Detection: single-page apps (hash routes, sign-in, session storage, router links, in-page refusals), search
+  fields rendered as markup, dialogs on load, IDOR by neighbouring ids (browser and API), probes on the app's
+  own requests, attribute-context XSS, boolean-based SQL injection (AND only), soft-404-aware exposed files,
+  allow-list redirect variant, opt-in sign-in rate-limit probe. Fewer false positives (`<output>` labels,
+  SPA sign-in and access control).
+- Health score v3 (final verification pass): categories with nothing to measure are not measured; history does
+  not compare scores of different versions. v2: capped while High or Critical findings are reported (74 for one High, 5 lower per further High, never below 50; 49 for a Critical), stored with its version.
+- Branding: optional `WEBCHECK_BRAND_SUFFIX` / `WEBCHECK_BRAND_TAGLINE`.
+- Benchmarks: OWASP Juice Shop 20.5.0 (independent baseline 0/11 in scope; 6/11 after tuning); blind
+  benchmark 27/28 after tuning (13/28 independent, earlier).
+- `demo/presentation.sh`: a clean demonstration environment with synthetic data; WebCheck and the demo shops
+  are served over HTTPS with the lab CA.
+- Final verification pass: a check that tested nothing (zero pages, requests, parameters, cookies or
+  components, or probes none of which got an answer; HSTS over HTTP) is reported "Not tested" (skipped) and is never Passed or
+  counted as passed; each check records how many items it tested (`tested`). The API report lists every
+  documented operation as tested (with its HTTP status) or not executed (with the reason), in HTML and PDF,
+  including operations under paths beyond the first 500, which are not read; an empty specification is a
+  warning, not Passed.
+
 ## Self-testing (`feature/self-testing`, 2026-12-30)
 
 WebCheck scanned itself in six rounds; method, results and limits in `docs/SELFTEST.md`.

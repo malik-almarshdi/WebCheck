@@ -103,22 +103,51 @@ _SYSTEM_TRUST_CONTEXT = None
 _SYSTEM_TRUST_LOCK = threading.Lock()
 
 
+def extra_ca_file() -> str | None:
+    """WEBCHECK_EXTRA_CA_FILE: one more certificate authority to trust (a PEM file), for example the private CA of
+    an isolated test lab or a company's internal CA. It is added to the normal trust store; certificate checking is
+    never turned off (config.py validates the file at start-up)."""
+    import os
+    return (os.environ.get("WEBCHECK_EXTRA_CA_FILE") or "").strip() or None
+
+
 def system_trust_context():
     """An SSL context that verifies certificates with the operating system's
     trust store (Windows certificate store, macOS keychain, Linux CA bundle) –
-    the same store Chrome and curl.exe use – via the ``truststore`` package.
-    Returns None when truststore is unavailable (requests then uses certifi)."""
+    the same store Chrome and curl.exe use – via the ``truststore`` package,
+    plus the operator's extra CA if one is configured.
+    Returns None when neither is available (requests then uses certifi)."""
     global _SYSTEM_TRUST_CONTEXT
     with _SYSTEM_TRUST_LOCK:
         if _SYSTEM_TRUST_CONTEXT is None:
+            import ssl
+            ctx = None
             try:
-                import ssl
-
                 import truststore
-                _SYSTEM_TRUST_CONTEXT = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             except Exception:
-                _SYSTEM_TRUST_CONTEXT = False
+                ctx = None
+            extra = extra_ca_file()
+            if extra:
+                if ctx is None:
+                    import certifi
+                    ctx = ssl.create_default_context(cafile=certifi.where())
+                ctx.load_verify_locations(cafile=extra)       # an unreadable file fails loudly, never silently
+            _SYSTEM_TRUST_CONTEXT = ctx if ctx is not None else False
         return _SYSTEM_TRUST_CONTEXT or None
+
+
+def verifying_context():
+    """A context for direct TLS connections (certificate expiry probe): the same trust as scanning requests."""
+    import ssl
+    return system_trust_context() or ssl.create_default_context()
+
+
+def reset_trust_context() -> None:
+    """Forget the cached context (tests change WEBCHECK_EXTRA_CA_FILE)."""
+    global _SYSTEM_TRUST_CONTEXT
+    with _SYSTEM_TRUST_LOCK:
+        _SYSTEM_TRUST_CONTEXT = None
 
 
 class PinnedHTTPAdapter(HTTPAdapter):

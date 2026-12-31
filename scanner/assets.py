@@ -148,11 +148,11 @@ def audit(site_url: str, inventories: list[dict]) -> tuple[list[CheckResult], di
     data = {"libraries": libs, "third_party_hosts": hosts, "scripts": len(scripts), "stylesheets": len(styles)}
     checks = [CheckResult("third_party_assets", "Third-party resources", "Assets", status_from_findings(third),
                           f"{len(scripts)} script(s), {len(styles)} stylesheet(s), {len(hosts)} third-party host(s)",
-                          third),
+                          third, tested=len(scripts) + len(styles)),
               CheckResult("vulnerable_components", "Known-vulnerable front-end components", "Assets",
                           status_from_findings(vuln),
                           f"{len(libs)} component(s) identified; checked against WebCheck's curated advisory list",
-                          vuln),
+                          vuln, tested=len(libs)),
               CheckResult("licences", "Front-end component licences", "Assets", "passed",
-                          f"{len(libs)} component(s)", lic)]
+                          f"{len(libs)} component(s)", lic, tested=len(libs))]
     return checks, data

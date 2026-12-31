@@ -181,7 +181,8 @@ def test_st06_project_page_fits_a_phone(db, tmp_path):
         c = client_for(app, "ana@example.com")
         pid = c.post("/api/projects", json={"name": "P"}).get_json()["project"]["id"]
         c.post(f"/api/projects/{pid}/credentials", json={"name": "a long credential name for the table",
-                                                        "kind": "bearer_token", "fields": {"token": "abcdefgh"}})
+                                                        "kind": "bearer_token", "fields": {"origin": "https://a.example",
+                                                                                       "token": "abcdefgh"}})
         html = c.get(f"/projects/{pid}").get_data(as_text=True)
         for table_id in ("credentialsTable",):
             i = html.index(f'id="{table_id}"')

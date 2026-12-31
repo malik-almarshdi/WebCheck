@@ -150,7 +150,8 @@ class WorkerPool:
             return base
         ext = {k: getattr(profiled, k) for k in ("project_id", "browser", "credential_id", "login_url",
                                                   "api_spec_url", "restricted_paths", "allow_unsafe_api",
-                                                  "security_probes", "site_url", "api_examples")}
+                                                  "security_probes", "site_url", "api_examples",
+                                                  "rate_limit_probe", "standard_account")}
         return dataclasses.replace(base, **ext)
 
     def _run(self, row) -> None:

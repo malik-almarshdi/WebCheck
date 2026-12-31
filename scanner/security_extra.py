@@ -18,8 +18,8 @@ from __future__ import annotations
 import re
 import secrets
 import socket
-import ssl
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .findings import HIGH, LOW, MEDIUM, CheckResult, Finding, status_from_findings
@@ -72,7 +72,7 @@ def check_cookies(url: str, headers: dict) -> CheckResult:
                 evidence=f"Set-Cookie: {name}=…; {'; '.join(k for k in attrs)}",
                 locations=[{"page": url, "where": f"Set-Cookie header for '{name}' (value not recorded)"}]))
     return CheckResult("cookie_attributes", "Cookie attributes", "Security", status_from_findings(findings),
-                       f"{len(_cookie_list(headers))} cookie(s) checked", findings)
+                       f"{len(_cookie_list(headers))} cookie(s) checked", findings, tested=len(_cookie_list(headers)))
 
 
 def check_cors(client, url: str) -> CheckResult:
@@ -96,7 +96,8 @@ def check_cors(client, url: str) -> CheckResult:
                                     "Access-Control-Allow-Origin is '*' together with Allow-Credentials: true.",
                                     "Use explicit origins when credentials are allowed.", evidence=f"ACAO: {acao}"))
     return CheckResult("cors", "Cross-origin resource sharing", "Security", status_from_findings(findings),
-                       "Probed with a foreign Origin", findings)
+                       "Probed with a foreign Origin" if res.error is None else f"Probe failed: {str(res.error)[:120]}",
+                       findings, tested=1 if res.error is None else 0)
 
 
 def check_transport(client, url: str, first) -> CheckResult:
@@ -114,8 +115,8 @@ def check_transport(client, url: str, first) -> CheckResult:
                                 evidence=f"{days} day(s) left"))
     return CheckResult("transport_security", "Transport security (TLS)", "Security",
                        status_from_findings(findings),
-                       f"Certificate valid for {days} more day(s)" if days is not None else "Certificate not checked",
-                       findings)
+                       f"Certificate valid for {days} more day(s)" if days is not None
+                       else "Certificate could not be read", findings, tested=0 if days is None else 1)
 
 
 def _certificate_days_left(host, port, first):
@@ -125,7 +126,8 @@ def _certificate_days_left(host, port, first):
         safe = validate_url(f"https://{host}:{port}/", resolve=True)
         if not safe.addresses:
             return None
-        ctx = ssl.create_default_context()
+        from .pinned_connection import verifying_context
+        ctx = verifying_context()
         with socket.create_connection((safe.addresses[0], port), timeout=10) as raw:
             with ctx.wrap_socket(raw, server_hostname=host) as tls:
                 not_after = tls.getpeercert().get("notAfter")
@@ -177,15 +179,53 @@ def _probe_targets(pages: list[str]) -> list[tuple[str, str]]:
 SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)</script>", re.I | re.S)
 
 
+class _AttrNames(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.names: set[str] = set()
+
+    def handle_starttag(self, tag, attrs):
+        self.names.update(a for a, _ in attrs)
+
+    handle_startendtag = handle_starttag
+
+
+_IN_TAG = "<[a-zA-Z][^<>]*{}"
+
+
+def _breaks_attribute(client, page: str, name: str, body: str, token: str) -> bool:
+    """The first marker came back inside a tag (QA phase, blind benchmark D02: "<" and ">" were encoded, quotes
+    were not, so it was missed). A second marker with each quote then tries to add an attribute of its own: if the
+    parsed page has it, the quote closed the attribute. Two more requests at most, only for such parameters."""
+    if not re.search(_IN_TAG.format(re.escape(token)), body):
+        return False
+    for q in ('"', "'"):
+        t2 = "wc" + secrets.token_hex(4)
+        res = client.fetch(_with_param(page, name, f"{t2}{q} data-{t2}={q}1"))
+        if res.error or not res.is_html:
+            continue
+        parser = _AttrNames()
+        try:
+            parser.feed(res.body.decode("utf-8", "replace")[:500_000])
+        except Exception:                                     # noqa: BLE001 - malformed markup
+            continue
+        if f"data-{t2}" in parser.names:
+            return True
+    return False
+
+
 def check_reflection(client, pages: list[str]) -> CheckResult:
     findings = []
     token = "wc" + secrets.token_hex(4)
     marker = f'{token}\'"><wc{token}>'
-    tried = 0
+    tried = answered = 0                                 # answered: probes that got a response (final verification)
     for page, name in _probe_targets(pages)[:30]:
         res = client.fetch(_with_param(page, name, marker))
         tried += 1
-        if res.error or not res.is_html:
+        if res.error or res.status_code is None:
+            continue
+        answered += 1
+        if not res.is_html:
             continue
         body = res.body.decode("utf-8", "replace")
         scripts = " ".join(SCRIPT_BLOCK.findall(body))
@@ -197,6 +237,15 @@ def check_reflection(client, pages: list[str]) -> CheckResult:
                 "Encode values for JavaScript (or pass them as data attributes / JSON) before putting them in a script.",
                 evidence=f"Sent {name}={marker!r}; found {token}' unescaped inside <script>",
                 locations=[{"page": page, "where": f"query parameter {name} (script context)"}]))
+        elif _breaks_attribute(client, page, name, body, token):
+            findings.append(Finding(
+                "xss_indicators", "Input breaks out of an HTML attribute", "Security", HIGH, page,
+                "A query parameter is placed inside an HTML attribute with its quote characters intact (angle "
+                "brackets are encoded, quotes are not), so it can close the attribute and add an event handler. "
+                "No script was executed; confirm manually.",
+                "Encode quotes in attribute values (HTML-attribute encoding), or never place input in attributes.",
+                evidence=f"Sent {name}=<marker>\" data-<marker>=\"1; the page gained the attribute data-<marker>",
+                locations=[{"page": page, "where": f"query parameter {name} (attribute value)"}]))
         elif f"<wc{token}>" in body:
             findings.append(Finding(
                 "xss_indicators", "Input reflected without HTML encoding", "Security", HIGH, page,
@@ -208,12 +257,14 @@ def check_reflection(client, pages: list[str]) -> CheckResult:
         if len(findings) >= 6:
             break
     return CheckResult("xss_indicators", "Reflected input (XSS indicators)", "Security",
-                       status_from_findings(findings), f"{tried} page(s) probed with a harmless marker", findings)
+                       status_from_findings(findings), f"{answered} page(s) probed with a harmless marker"
+                       + (f" ({tried - answered} probe(s) got no response)" if tried > answered else ""),
+                       findings, tested=answered)
 
 
 def check_db_errors(client, pages: list[str]) -> CheckResult:
     findings, leaks = [], []
-    tried = 0
+    tried = answered = 0
     seen = set()
     for page in [p for p in pages if urlsplit(p).query][:10]:
         if (urlsplit(page).path, tuple(sorted(k for k, _ in parse_qsl(urlsplit(page).query)))) in seen:
@@ -222,9 +273,14 @@ def check_db_errors(client, pages: list[str]) -> CheckResult:
         p = urlsplit(page)
         params = parse_qsl(p.query, keep_blank_values=True)
         for i, (k, v) in enumerate(params[:3]):
-            mutated = params[:i] + [(k, v + "'")] + params[i + 1:]
+            # an empty value gets a sample first ("1'"): a lone quote can still make valid SQL (LIKE '%'%'), as in
+            # Juice Shop's product search, where the empty-valued link was the app's own (QA phase)
+            mutated = params[:i] + [(k, (v or "1") + "'")] + params[i + 1:]
             res = client.fetch(urlunsplit((p.scheme, p.netloc, p.path, urlencode(mutated), "")))
             tried += 1
+            if res.error or res.status_code is None:
+                continue
+            answered += 1
             body = (res.body or b"")[:200_000].decode("utf-8", "replace")
             m = DB_ERRORS.search(body)
             t = STACK_TRACE.search(body)
@@ -244,9 +300,188 @@ def check_db_errors(client, pages: list[str]) -> CheckResult:
                     evidence=m.group(0)[:120], locations=[{"page": page, "where": f"parameter {k}"}]))
                 break
     out = CheckResult("sqli_indicators", "Database error disclosure (SQL injection indicators)", "Security",
-                      status_from_findings(findings), f"{tried} probe(s)", findings)
+                      status_from_findings(findings),
+                      f"{answered} probe(s)" + (f" ({tried - answered} got no response)" if tried > answered else ""),
+                      findings, tested=answered)
     out.extra = leaks                                    # reported under information disclosure
     return out
+
+
+def _text_without(body: bytes, sent: str) -> str:
+    """The page's visible text with the value we sent removed (pages often echo it back)."""
+    import html as _html
+    text = body[:300_000].decode("utf-8", "replace")
+    text = SCRIPT_BLOCK.sub(" ", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = _html.unescape(text)
+    if sent:
+        text = text.replace(sent, " ")
+    return " ".join(text.split())
+
+
+BOOLEAN_PAIRS = {"text": (("' AND '7'='7", "' AND '7'='8"), ("' AND '3'='3", "' AND '3'='4")),
+                 "number": ((" AND 7=7", " AND 7=8"), (" AND 3=3", " AND 3=4"))}
+
+
+def check_boolean_sqli(client, pages: list[str], limit: int = 6) -> CheckResult:
+    """Boolean-based SQL injection (QA phase; blind benchmark D07 was missed: no error message is shown).
+
+    For a parameter with a value, the page is fetched twice (it must be stable), then with an always-true and an
+    always-false condition appended, twice with different numbers. Injection is indicated when the true condition
+    gives exactly the original page and the false one a different page, both times. Only AND is used, which can
+    only narrow a query, never OR (which could widen an UPDATE or DELETE); GET requests only."""
+    findings, tried, skipped, failed, seen = [], 0, 0, 0, set()
+    for page in [p for p in pages if urlsplit(p).query]:
+        if len(seen) >= limit or len(findings) >= 3:
+            break
+        p = urlsplit(page)
+        params = parse_qsl(p.query, keep_blank_values=True)
+        for i, (k, v) in enumerate(params[:2]):
+            if (p.path, k) in seen or not v or len(seen) >= limit:
+                continue
+            seen.add((p.path, k))
+
+            def get(value, i=i, k=k, params=params, p=p):
+                q = params[:i] + [(k, value)] + params[i + 1:]
+                res = client.fetch(urlunsplit((p.scheme, p.netloc, p.path, urlencode(q), "")))
+                if res.error or res.status_code is None:
+                    return None
+                return res.status_code, _text_without(res.body or b"", value)
+            base, again = get(v), get(v)
+            tried += 2
+            if base is None or again is None:
+                failed += 1                              # no response: not judged
+                continue
+            if base != again:
+                skipped += 1                             # the page changes by itself: not judged
+                continue
+            kinds = ["number", "text"] if v.isdigit() else ["text"]
+            for kind in kinds:
+                evidence, ok = [], True
+                for true, false in BOOLEAN_PAIRS[kind]:
+                    t, f = get(v + true), get(v + false)
+                    tried += 2
+                    if not (t == base and f is not None and f != base):
+                        ok = False
+                        break
+                    evidence.append(f"{k}={v}{true} → same page; {k}={v}{false} → HTTP {f[0]}, different page")
+                if ok:
+                    findings.append(Finding(
+                        "sqli_boolean", "Page changes with a true or false SQL condition (boolean-based SQL "
+                        "injection)", "Security", HIGH, page,
+                        f"Appending an always-true condition to the '{k}' parameter left the page unchanged, and an "
+                        "always-false one changed it, twice with different values: the value is very likely placed "
+                        "in an SQL query. Only harmless AND conditions were sent; confirm manually.",
+                        "Use parameterised queries for every value.", evidence="; ".join(evidence)[:400],
+                        locations=[{"page": page, "where": f"parameter {k} ({kind} context)"}]))
+                    break
+    judged = len(seen) - skipped - failed
+    summary = f"{judged} of {len(seen)} parameter(s) tested with true/false conditions ({tried} requests)" + \
+        (f"; {skipped} skipped because the page changes on every load" if skipped else "") + \
+        (f"; {failed} not judged because the page did not answer" if failed else "")
+    return CheckResult("sqli_boolean", "Boolean-based SQL injection", "Security", status_from_findings(findings),
+                       summary, findings, tested=judged)
+
+
+LIMIT_WORDS = re.compile(r"too many|rate.?limit|try again (later|in)|temporarily (locked|blocked)|account (is )?locked|"
+                         r"captcha|slow down|wait \d+ (seconds|minutes)", re.I)
+
+
+class _Forms(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.forms: list[dict] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form":
+            self.forms.append({"action": a.get("action") or "", "method": (a.get("method") or "get").lower(),
+                               "inputs": []})
+        elif tag == "input" and self.forms:
+            self.forms[-1]["inputs"].append({"name": a.get("name") or "", "type": (a.get("type") or "text").lower(),
+                                             "value": a.get("value") or ""})
+
+
+def check_login_rate_limit(client_factory, login_url: str, attempts: int = 15) -> CheckResult:
+    """Sign-in rate limiting (opt-in probe, QA phase; blind benchmark D28 was out of reach).
+
+    Up to ``attempts`` failed sign-ins on the sign-in form, with a user name that cannot exist
+    (``wc-ratelimit-<random>@invalid.example``), so no real account is locked; the form is fetched again before
+    each attempt for a fresh anti-CSRF token. Limiting is seen as a 429, a Retry-After header, lock-out or CAPTCHA
+    wording, or answers that slow down markedly. Nothing else is posted anywhere."""
+    import time as _time
+    name = "login_rate_limit"
+    client = client_factory()
+    res = client.fetch(login_url)
+    if res.error or not res.is_html:
+        return CheckResult(name, "Sign-in rate limiting", "Security", "skipped", "Sign-in page not reachable", [])
+    form = next((f for f in _parse_forms(res.body) if any(i["type"] == "password" for i in f["inputs"])), None)
+    if form is None or form["method"] != "post":
+        return CheckResult(name, "Sign-in rate limiting", "Security", "skipped",
+                           "No HTML sign-in form (POST with a password field) on the sign-in page", [])
+    action = urljoin(res.final_url or login_url, form["action"] or (res.final_url or login_url))
+    if urlsplit(action).netloc != urlsplit(login_url).netloc:
+        return CheckResult(name, "Sign-in rate limiting", "Security", "skipped",
+                           "The sign-in form posts to another host; not probed", [])
+    user = f"wc-ratelimit-{secrets.token_hex(4)}@invalid.example"
+    origin = f"{urlsplit(login_url).scheme}://{urlsplit(login_url).netloc}"
+    times, statuses, limited = [], [], None
+    for n in range(attempts):
+        page = client.fetch(login_url) if n else res
+        f = next((f for f in _parse_forms(page.body or b"") if any(i["type"] == "password" for i in f["inputs"])),
+                 form) if page.error is None else form
+        data = []
+        user_field = next((i["name"] for i in f["inputs"] if i["type"] in ("email", "text") and i["name"]), None)
+        for i in f["inputs"]:
+            if not i["name"]:
+                continue
+            if i["type"] == "password":
+                data.append((i["name"], "wc-" + secrets.token_hex(6)))
+            elif i["name"] == user_field:
+                data.append((i["name"], user))
+            elif i["type"] in ("hidden", "text", "email"):
+                data.append((i["name"], i["value"]))
+        started = _time.perf_counter()
+        r = client.api_request(action, "POST", body=urlencode(data).encode(),
+                               extra_headers={"Content-Type": "application/x-www-form-urlencoded",
+                                              "Origin": origin, "Referer": login_url}, allow_unsafe=True)
+        times.append(_time.perf_counter() - started)
+        if r.error:
+            limited = f"attempt {n + 1}: the connection was refused or failed ({r.error_kind})"
+            break
+        statuses.append(r.status_code)
+        body = (r.body or b"")[:100_000].decode("utf-8", "replace")
+        retry = (r.headers or {}).get("Retry-After")
+        if n == 0 and r.status_code in (400, 403, 415, 422):
+            return CheckResult(name, "Sign-in rate limiting", "Security", "warning",
+                               f"The form refused the probe itself (HTTP {r.status_code}); not judged", [])
+        if r.status_code == 429 or retry or LIMIT_WORDS.search(body):
+            limited = f"attempt {n + 1}: HTTP {r.status_code}" + (f", Retry-After {retry}" if retry else "") + \
+                (", limit wording in the page" if LIMIT_WORDS.search(body) else "")
+            break
+    if limited is None and len(times) >= 6 and min(times[-3:]) > max(1.0, 3 * (sorted(times[:3])[1])):
+        limited = "answers slowed down markedly"
+    if limited:
+        return CheckResult(name, "Sign-in rate limiting", "Security", "passed",
+                           f"Failed sign-ins are limited ({limited})", [])
+    finding = Finding(name, "No sign-in rate limiting observed", "Security", MEDIUM, login_url,
+                      f"{len(statuses)} failed sign-ins in {sum(times):.1f} s were all answered "
+                      f"({', '.join(sorted({str(s) for s in statuses}))}) with no 429, Retry-After, lock-out or "
+                      "CAPTCHA, and no slow-down, so passwords can be guessed quickly. A limit could start later or "
+                      "apply per account; confirm manually.",
+                      "Limit failed sign-ins per account and per address (with back-off), and alert on bursts.",
+                      evidence=f"{len(statuses)} POSTs to {action[:120]} with a non-existent user name")
+    return CheckResult(name, "Sign-in rate limiting", "Security", "failed",
+                       f"{len(statuses)} failed sign-in(s) not limited", [finding])
+
+
+def _parse_forms(body: bytes) -> list[dict]:
+    p = _Forms()
+    try:
+        p.feed(body[:500_000].decode("utf-8", "replace"))
+    except Exception:                                         # noqa: BLE001
+        pass
+    return p.forms
 
 
 SENSITIVE_PATHS = (
@@ -258,8 +493,11 @@ SENSITIVE_PATHS = (
     ("/.DS_Store", re.compile(r"Bud1"), "macOS folder index exposed", LOW),
     ("/server-status", re.compile(r"Apache Server Status", re.I), "Server status page exposed", MEDIUM),
     ("/phpinfo.php", re.compile(r"phpinfo\(\)|PHP Version", re.I), "PHP information page exposed", MEDIUM),
+    # QA phase (added after the Juice Shop baseline): Prometheus metrics, a common unauthenticated exposure
+    ("/metrics", re.compile(r"^# (HELP|TYPE) [a-zA-Z_:][a-zA-Z0-9_:]* ", re.M), "Metrics endpoint exposed", MEDIUM),
 )
-LISTING = re.compile(r"<title>\s*Index of|<h1>\s*Index of /", re.I)
+# "Index of" (Apache, nginx) and "listing directory" (Node serve-index, added after the Juice Shop baseline)
+LISTING = re.compile(r"<title>\s*(Index of|listing directory) /|<h1>\s*Index of /", re.I)
 BACKUP = re.compile(r"\.(bak|sql|sql\.gz|dump|old|orig|swp|zip|tar\.gz)$", re.I)
 
 
@@ -269,10 +507,12 @@ def check_exposed_files(client, url: str) -> CheckResult:
     p = urlsplit(url)
     root = urlunsplit((p.scheme, p.netloc, "/", "", ""))
     missing = client.fetch(urlunsplit((p.scheme, p.netloc, f"/webcheck-missing-{secrets.token_hex(4)}", "", "")))
-    findings, tried = [], 0
-    if missing.error is None and missing.status_code is not None and missing.status_code < 400:
-        return CheckResult("exposed_files", "Exposed sensitive files", "Security", "skipped",
-                           "Missing pages answer success here, so file probes cannot be judged", [])
+    findings, tried, answered = [], 0, 0
+    # a site that answers success for every path (a single-page app's catch-all) is still judged: an answer that
+    # is the same as the missing page's is ignored, anything else is looked at (QA phase: Juice Shop's /ftp
+    # listing and /metrics were never examined, because the check stopped here)
+    soft = missing.error is None and missing.status_code is not None and missing.status_code < 400
+    soft_body = (missing.body or b"")[:200_000] if soft else b""
     targets = list(SENSITIVE_PATHS)
     robots = client.fetch(urljoin(root, "/robots.txt"))
     if robots.error is None and robots.status_code == 200:
@@ -284,8 +524,13 @@ def check_exposed_files(client, url: str) -> CheckResult:
         target = urljoin(root, path)
         res = client.fetch(target)
         tried += 1
-        if res.error or res.status_code != 200:
+        if res.error or res.status_code is None:
             continue
+        answered += 1
+        if res.status_code != 200:
+            continue
+        if soft and _same_page((res.body or b"")[:200_000], soft_body):
+            continue                                    # the catch-all page, not the file
         body = (res.body or b"")[:200_000].decode("utf-8", "replace")
         if LISTING.search(body):
             title, sev = "Directory listing", MEDIUM
@@ -302,7 +547,20 @@ def check_exposed_files(client, url: str) -> CheckResult:
                                 "Remove the file or directory from the web root, or block it in the server.",
                                 evidence=body[:120].replace("\n", " ")))
     return CheckResult("exposed_files", "Exposed sensitive files", "Security", status_from_findings(findings),
-                       f"{tried} well-known path(s) checked", findings)
+                       f"{answered} well-known path(s) checked"
+                       + (f" ({tried - answered} got no response)" if tried > answered else "") + ("; missing pages answer success, so answers equal to "
+                                                               "the missing page were ignored" if soft else ""),
+                       findings, tested=answered)
+
+
+def _same_page(a: bytes, b: bytes) -> bool:
+    """Two answers are the same page if equal, or near-equal in length and text (a catch-all with a nonce)."""
+    if a == b:
+        return True
+    if not a or not b or abs(len(a) - len(b)) > 0.05 * max(len(a), len(b)):
+        return False
+    import difflib
+    return difflib.SequenceMatcher(None, a[:20_000], b[:20_000]).quick_ratio() > 0.97
 
 
 REDIRECT_PARAMS = re.compile(r"^(url|next|redirect|redirect_to|redirect_uri|return|return_to|returnurl|to|dest|"
@@ -313,23 +571,35 @@ REDIRECT_PROBE = "https://webcheck-redirect-probe.invalid/"
 def check_open_redirect(client, pages: list[str]) -> CheckResult:
     """Parameters that look like redirect targets get an outside address; a Location pointing there is reported.
     The redirect is never followed (the probe host does not exist by design)."""
-    findings, tried = [], 0
+    findings, tried, answered = [], 0, 0
     candidates = [(page, name) for page, name in _probe_targets(pages)
                   if REDIRECT_PARAMS.match(name) or dict(parse_qsl(urlsplit(page).query)).get(name, "").startswith(
                       ("http://", "https://", "/"))]       # chosen first, then capped (round 5: none were reached)
     for page, name in candidates[:10]:
-        res = client.api_request(_with_param(page, name, REDIRECT_PROBE), "GET")
-        tried += 1
-        loc = (res.headers or {}).get("Location", "") if res.error is None else ""
+        original = dict(parse_qsl(urlsplit(page).query)).get(name, "")
+        # the probe address alone; then, if the link carried an allowed absolute URL, the probe address with that
+        # URL inside it: an allow-list that only checks "contains an allowed URL" follows it (QA phase)
+        variants = [REDIRECT_PROBE] + ([f"{REDIRECT_PROBE}?u={original}"] if original.startswith(("http://", "https://"))
+                                       else [])
+        for value in variants:
+            res = client.api_request(_with_param(page, name, value), "GET")
+            tried += 1
+            if res.error is None and res.status_code is not None:
+                answered += 1
+            loc = (res.headers or {}).get("Location", "") if res.error is None else ""
+            if res.status_code in (301, 302, 303, 307, 308) and \
+                    urlsplit(loc).hostname == "webcheck-redirect-probe.invalid":
+                break
         if res.status_code in (301, 302, 303, 307, 308) and urlsplit(loc).hostname == "webcheck-redirect-probe.invalid":
             findings.append(Finding("open_redirect", "Open redirect", "Security", MEDIUM, page,
                                     f"The '{name}' parameter sends visitors to any address given, which phishing "
                                     "pages can use to borrow this site's name. Confirm manually.",
                                     "Allow only relative paths or a list of known destinations.",
-                                    evidence=f"{name}={REDIRECT_PROBE} → {res.status_code} Location: {loc[:120]}",
+                                    evidence=f"{name}={value[:150]} → {res.status_code} Location: {loc[:120]}",
                                     locations=[{"page": page, "where": f"query parameter {name}"}]))
     return CheckResult("open_redirect", "Open redirect", "Security", status_from_findings(findings),
-                       f"{tried} redirect-like parameter(s) probed", findings)
+                       f"{answered} redirect probe(s) answered" + (f" of {tried} sent" if tried > answered else ""),
+                       findings, tested=answered)
 
 
 def check_error_handling(client, url: str) -> CheckResult:
@@ -355,7 +625,8 @@ def check_error_handling(client, url: str) -> CheckResult:
                                     "The error page for a missing page contains a stack trace or debug output.",
                                     "Disable debug mode and use generic error pages.", evidence=m.group(0)[:120]))
     return CheckResult("error_handling", "Error pages and missing pages", "Security", status_from_findings(findings),
-                       f"Unknown path answered {res.status_code}" if res.status_code else "Not checked", findings)
+                       f"Unknown path answered {res.status_code}" if res.status_code else "Not checked", findings,
+                       tested=1 if res.error is None and res.status_code is not None else 0)
 
 
 def run_security_checks(client, url: str, first, pages: list[str], probes: bool = True) -> list[CheckResult]:
@@ -365,7 +636,7 @@ def run_security_checks(client, url: str, first, pages: list[str], probes: bool 
         sqli = check_db_errors(client, pages or [url])
         checks += [check_cors(client, first.final_url or url), check_error_handling(client, first.final_url or url),
                    check_exposed_files(client, first.final_url or url), check_open_redirect(client, pages or [url]),
-                   check_reflection(client, pages or [url]), sqli]
+                   check_reflection(client, pages or [url]), sqli, check_boolean_sqli(client, pages or [url])]
         if getattr(sqli, "extra", None):
             disclosure = next(c for c in checks if c.check_id == "information_disclosure")
             disclosure.findings += sqli.extra
