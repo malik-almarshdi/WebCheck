@@ -28,5 +28,25 @@
   "label": "tp",
   "why": "Juice Shop sends no Content-Security-Policy; a real weakness outside the in-scope list.",
   "round": "js0"
+ },
+ "session_security|Session cookie readable by scripts|http://127.0.0.1:3000/": {
+  "label": "tp",
+  "why": "Juice Shop's 'token' cookie (the JWT) is set without HttpOnly; checked in the browser.",
+  "round": "js1"
+ },
+ "forms|Form fields without labels|http://127.0.0.1:3000/#/contact": {
+  "label": "tp",
+  "why": "Checked by hand: the rating slider (input type=range) and the search box have no label or aria-label.",
+  "round": "js1"
+ },
+ "forms|Form fields without labels|http://127.0.0.1:3000/#/complain": {
+  "label": "fp",
+  "why": "The only unlabelled element is an <output> (the upload progress value), not a field a user fills in. A WebCheck false positive: <output> should not be counted.",
+  "round": "js1"
+ },
+ "forms|Form fields without labels|http://127.0.0.1:3000/#/photo-wall": {
+  "label": "tp",
+  "why": "Checked by hand while signed in: the file input has no label, aria-label or aria-labelledby.",
+  "round": "js1"
  }
 }

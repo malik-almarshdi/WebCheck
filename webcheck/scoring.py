@@ -37,6 +37,14 @@ Overall score
 
 Grades: 90–100 Excellent, 75–89 Good, 50–74 Needs work, 0–49 Poor.
 
+Cap for open severe findings (version 2, QA phase)
+--------------------------------------------------
+The categories above cover quality checks; the security probes, browser, API and asset checks are not in them.
+Version 1 could therefore call a site with nine High security findings "Excellent" (92/100: the demo shop with
+planted defects). From version 2 the overall score is capped while any finding of the scan, from any check, is
+open at High (at most 74, "Needs work") or Critical (at most 49, "Poor"); the explanation says so. The category
+scores are unchanged.
+
 The score covers only these checks (by check id). The extended checks (safe probes, browser, API and
 asset audit) appear with their own results and in the report's risk rating, not in the score.
 
@@ -46,7 +54,8 @@ meaning of old scores.
 """
 from __future__ import annotations
 
-SCORE_VERSION = 1
+SCORE_VERSION = 2
+CAPS = {"critical": 49, "high": 74}          # the most the overall score can be while such a finding is open
 SEVERITY_POINTS = {"critical": 40, "high": 25, "medium": 10, "low": 3, "info": 0}
 PER_TYPE_CAP = 2          # an issue type costs at most 2 × its severity's points
 
@@ -144,5 +153,12 @@ def compute(result: dict) -> dict | None:
         explanation = f"Weighted average of {len(measured)} measured categor{'y' if len(measured) == 1 else 'ies'}."
         if skipped:
             explanation += f" Not measured: {', '.join(skipped)}."
+        for sev in ("critical", "high"):
+            n = sum(1 for f in findings if f.get("severity") == sev)
+            if n and overall is not None and overall > CAPS[sev]:
+                overall = CAPS[sev]
+                explanation += (f" Capped at {CAPS[sev]}: {n} {sev}-severity finding{'s' if n != 1 else ''} open "
+                                "(from any check, security included).")
+                break
     return {"version": SCORE_VERSION, "score": overall, "grade": grade(overall), "explanation": explanation,
             "categories": categories}

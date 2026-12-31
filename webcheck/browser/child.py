@@ -47,7 +47,8 @@ INVENTORY = """() => {
     inputs: Array.from(f.elements).slice(0, 100).map(e => ({name: (e.name || '').slice(0, 80),
       type: (e.type || e.tagName || '').toLowerCase(), required: !!e.required,
       autocomplete: (e.getAttribute('autocomplete') || '').slice(0, 40),
-      hasLabel: !!(e.labels && e.labels.length) || !!e.getAttribute('aria-label')})),
+      hasLabel: !!(e.labels && e.labels.length) || !!e.getAttribute('aria-label') ||
+                !!e.getAttribute('aria-labelledby')})),
     hidden_names: Array.from(f.querySelectorAll('input[type=hidden]')).map(e => (e.name || '').slice(0, 80)),
     novalidate: f.noValidate}));
   const scripts = Array.from(document.scripts).slice(0, 200).map(s => ({src: s.src || null,

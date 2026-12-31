@@ -154,8 +154,11 @@ def forms(data: dict) -> tuple[CheckResult, CheckResult]:
                 f.append(Finding("forms", "Form submits to another host", "Functional", LOW, url,
                                  f"The form posts to {_host(action)}.", "Confirm the destination is intended.",
                                  evidence=action, locations=where))
+            # <output> and <object> are form elements but not fields anyone fills in (Juice Shop's upload
+            # progress <output> was reported: QA phase)
             unlabeled = [i for i in inputs if i.get("type") not in ("hidden", "submit", "button", "reset", "image",
-                                                                    "fieldset") and not i.get("hasLabel")]
+                                                                    "fieldset", "output", "object")
+                         and not i.get("hasLabel")]
             if unlabeled:
                 f.append(Finding("forms", "Form fields without labels", "Accessibility", LOW, url,
                                  f"{len(unlabeled)} field(s) have no label or aria-label: "

@@ -281,8 +281,17 @@ def main(argv=None) -> int:
             # the opt-in sign-in rate-limit probe on the blind benchmark (its ground truth lists a missing limit)
             **({"rate_limit_probe": True} if kind == "blind" else {})})
         tid = cred(f"{kind} {label} API token", "bearer_token", {"origin": base, "token": token})
-        bench[f"{kind}_api_{label}"] = site(f"Benchmark {kind} API ({label})", base + "/api/openapi.json", {
-            "security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json"})
+        api_profile = {"security_probes": False, "credential_id": tid, "api_spec_url": base + "/api/openapi.json"}
+        if kind == "blind":
+            # as a tester would: one id of this account's own bookings, read from the API with its own token, so
+            # requests by id start from a real object (QA phase; the API engine's own example, 1, does not exist)
+            r = requests.get(base + "/api/bookings", headers={"Authorization": f"Bearer {token}"}, timeout=30,
+                             proxies={"http": None, "https": None})
+            own = r.json() if r.status_code == 200 else []
+            own = own.get("bookings") or own.get("data") or [] if isinstance(own, dict) else own
+            if own and isinstance(own[0], dict) and own[0].get("id") is not None:
+                api_profile["api_examples"] = {"id": str(own[0]["id"])}
+        bench[f"{kind}_api_{label}"] = site(f"Benchmark {kind} API ({label})", base + "/api/openapi.json", api_profile)
 
     if os.environ.get("WEBCHECK_JUICESHOP_URL"):         # OWASP Juice Shop, the independent benchmark
         js = os.environ["WEBCHECK_JUICESHOP_URL"].rstrip("/")

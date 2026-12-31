@@ -89,7 +89,7 @@ def test_score_is_stored_with_each_completed_scan(ana, db, site, script):
     sid = run(ana, db, wid, script, [TITLE])
     with db.session() as s:
         row = s.get(Scan, sid)
-    assert row.health_score == round((85 * 100 + 15 * 90) / 100) and row.score_version == 1
+    assert row.health_score == round((85 * 100 + 15 * 90) / 100) and row.score_version == 2
     assert row.score_breakdown["grade"] == "Excellent"
     assert ana.get(f"/api/scan/{sid}").get_json()["scan"]["health_score"] == row.health_score
 
@@ -135,7 +135,7 @@ def test_failed_and_unavailable_scans(ana, db, site, script):
         row = s.get(Scan, down)
     assert row.health_score == 0 and row.availability_state == "connection_failure"
     trend = ana.get(f"/api/websites/{wid}/health").get_json()["trend"]
-    assert [t["score"] for t in trend] == [round((85 * 100 + 15 * 75) / 100), 0]    # high link: content 75
+    assert [t["score"] for t in trend] == [74, 0]          # a high link finding: capped at 74 (score version 2)
     assert trend[-1]["availability"] == "connection_failure"
 
 

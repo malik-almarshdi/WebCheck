@@ -294,3 +294,12 @@ def test_api_returns_another_users_object():
 def test_api_that_checks_ownership_or_serves_public_data_is_not_reported():
     assert _run_orders(enforces_owner=True) == []
     assert _run_orders(enforces_owner=False, public=True) == []
+
+
+def test_output_elements_are_not_fields_that_need_labels():
+    data = {"pages": [{"url": BASE + "/#/complain", "inventory": {"forms": [{"action": BASE + "/", "method": "post",
+             "inputs": [{"name": "", "type": "output", "hasLabel": False},
+                        {"name": "file", "type": "file", "hasLabel": True}], "hidden_names": ["csrf"]}]}}]}
+    assert not [f for c in bc.forms(data) for f in c.findings if f.issue_type == "Form fields without labels"]
+    data["pages"][0]["inventory"]["forms"][0]["inputs"].append({"name": "rating", "type": "range", "hasLabel": False})
+    assert [f for c in bc.forms(data) for f in c.findings if f.issue_type == "Form fields without labels"]
