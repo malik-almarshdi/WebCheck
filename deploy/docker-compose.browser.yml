@@ -30,6 +30,8 @@ services:
       # - apparmor=webcheck-browser-worker
     environment:
       WEBCHECK_ENV: development                      # browser runs are refused in production (see above)
+      # FR-06: root here must be remapped (Docker userns-remap or rootless Docker): browser runs refuse the host's
+      # real root. Do not set WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 except to accept that risk knowingly.
       WEBCHECK_BROWSER_TESTING: local                # loopback fixtures only: exercises the sandbox in this image
     # The run directories live in /tmp. The sandbox re-mounts its run directory read-only inside its user namespace
     # without carrying over `noexec`, which the kernel refuses for a mount inherited with noexec (EPERM, verified),

@@ -19,6 +19,9 @@ PY="${PYTHON:-python3}"
 : "${WEBCHECK_DATABASE_URL:?owner URL of a local webcheck_demo* database}"
 export WEBCHECK_OWNER_DATABASE_URL="$WEBCHECK_DATABASE_URL"
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+# FR-06: a lab run on loopback with synthetic targets only; on a machine where this script runs as root without
+# user namespaces the browser would otherwise be refused (never set this for real targets)
+[ "$(id -u)" = 0 ] && export WEBCHECK_BROWSER_ALLOW_HOST_ROOT="${WEBCHECK_BROWSER_ALLOW_HOST_ROOT:-1}"
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
 PORT="${WEBCHECK_PORT:-5100}"
 export WEBCHECK_HOST=127.0.0.1 WEBCHECK_PORT="$PORT" WEBCHECK_ENV=development FLASK_DEBUG=0 WEBCHECK_DEBUG=0

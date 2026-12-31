@@ -1,3 +1,10 @@
+import os as _os
+
+# FR-06: browser runs refuse the host's real root. Development workspaces that run the test suite as root without
+# user namespaces opt out here; CI runs as an ordinary user, where the guard is fully active.
+if _os.geteuid() == 0:
+    _os.environ.setdefault("WEBCHECK_BROWSER_ALLOW_HOST_ROOT", "1")
+
 from _monitor import MONITORING_TOKEN  # noqa: E402,I001
 import os
 import sys

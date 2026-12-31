@@ -248,13 +248,12 @@ def _uid_map_is_identity(path: str = "/proc/self/uid_map") -> bool:
 
 
 def host_root_refusal(environ=None, euid: int | None = None, uid_map: str = "/proc/self/uid_map") -> str | None:
-    """Independent review FR-06: the browser renders hostile pages, so in production its worker must not be the
-    host's real root (a sandbox escape would then be host root). Allowed: a non-root worker, or root inside a
+    """Independent review FR-06: the browser renders hostile pages, so its worker must not be the host's real root (a sandbox escape would then be host root). Allowed: a non-root worker, or root inside a
     user namespace (Docker userns-remap, rootless Docker, Kubernetes user namespaces). An operator who accepts the
     risk sets WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 (logged at every refusal check)."""
     environ = os.environ if environ is None else environ
-    if (environ.get("WEBCHECK_ENV") or "").strip().lower() != "production":
-        return None
+    # every environment (re-review of FR-06: production refuses real-site browser runs anyway, so a production-only
+    # guard never ran where the browser does run)
     if (os.geteuid() if euid is None else euid) != 0 or not _uid_map_is_identity(uid_map):
         return None
     if environ.get("WEBCHECK_BROWSER_ALLOW_HOST_ROOT") == "1":

@@ -561,25 +561,29 @@ after the fixes (tests in `tests/test_production_identity.py`, `tests/test_deplo
 | Id | Severity | Finding | Status |
 |---|---|---|---|
 | FR-01 | High | Single sign-on skipped the local second factor | **Fixed:** the session records that the second factor was used (`mfa_ok`); an account with TOTP needs it in every session (single sign-on without the provider's MFA goes through `/login/mfa`; older sessions are ended) |
-| FR-02 | High | Single sign-on linked by address to accounts someone else could have created | **Fixed:** linking by address only to accounts whose address was proven (`users.email_verified_at`: an e-mailed token used, or the provider verified it) and with no other identity at that issuer; otherwise the owner signs in locally and links from Account security |
+| FR-02 | High | Single sign-on linked by address to accounts someone else could have created | **Fixed, re-review confirmed:** linking by address only to accounts whose address was proven (`users.email_verified_at`: an e-mailed reset or invitation used, or the provider verified it) and with no other identity at that issuer; otherwise the owner signs in locally and links from Account security. Whether an invitation was e-mailed comes from the definer lookup (row-level security hides the row from the invitee; tested as the app role) |
 | FR-03 | Medium | One-time tokens in the nginx and gunicorn access logs | **Fixed:** both redact `/reset/` and `/invitations/` tokens |
 | FR-04 | Medium | Turning on two-step sign-in needed no password | **Fixed:** the current password is required |
 | FR-05 | Medium | `/forgot` timing showed whether an account exists | **Fixed:** the reset mail is sent from a background thread |
-| FR-06 | Medium | Browser worker as the host's root | **Fixed (guard):** in production, browser runs refuse to start as the host's real root without a user namespace (`WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` to accept the risk) |
+| FR-06 | Medium → Low | Browser worker as the host's root | **Fixed (guard), re-review:** browser runs refuse to start as the host's real root without a user namespace, in every environment; `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` accepts the risk (set only by the test configuration and the loopback lab scripts when they run as root). Low while the browser renders only local fixtures; Medium again once real-site browser testing is approved |
 | FR-07 | Medium | The browser manifest vouched for itself | **Partly fixed:** the worker image refuses to build without a committed manifest; the reviewed manifest is not committed yet (SEC-06 partly fixed) |
-| FR-08 | Low | Viewers got signed-in content through the result and reports | **Fixed:** for viewers, signed-in results lose evidence excerpts, snippets and browser/API detail; finding descriptions stay (they can mention what was found) |
+| FR-08 | Low | Viewers got signed-in content through the result and reports | **Fixed:** for viewers, signed-in results lose evidence excerpts, snippets, and browser, API and asset detail (counts only); finding descriptions and check summaries stay |
 | FR-09 | Low | `/api/scan/<id>` result reads are not audited | **Open, accepted:** the endpoint is polled during scans; report views and downloads and every evidence download are audited |
 | FR-10 | Low | New definer functions executable by PUBLIC and workers | **Fixed:** PUBLIC revoked; EXECUTE for the web app role only; workers explicitly refused |
 | FR-11 | Low | No long-window cap on second-factor guessing | **Fixed:** 20 wrong codes per account per 24 hours, besides 5 per 15 minutes |
 | FR-12 | Low | Invitations outlived the inviter's authority | **Fixed:** acceptance requires the inviter to still be an owner. The table's row-level security allows any member to write invitation rows at the database level (the application requires an owner): defence in depth only, open |
-| FR-13 | Low | Invitations created password accounts with password sign-in off | **Fixed:** with `WEBCHECK_PASSWORD_LOGIN=0` the invitee signs in with single sign-on, then accepts |
+| FR-13 | Low | Invitations created password accounts with password sign-in off | **Fixed:** with `WEBCHECK_PASSWORD_LOGIN=0` the invitee signs in with single sign-on, then accepts. With automatic account creation also off, a new person cannot join until an administrator creates their account (`create-user`) or turns on `WEBCHECK_OIDC_AUTO_CREATE` for their domain |
 | FR-14 | Low | No throttling of password re-checks; turning MFA off kept other sessions | **Fixed:** a per-account lock (5 per 15 minutes) on the account pages' password and code checks; turning MFA off signs out every other session |
-| FR-15 | Low | Known-device cookie not revocable | **Fixed:** bound to the account's session version (sign out everywhere, password reset and administrator sign-out end it) |
+| FR-15 | Low | Known-device cookie not revocable | **Fixed:** bound to the account's session version (sign out everywhere, password reset and administrator sign-out end it). Side effect (Info): after a password change or turning MFA on, the person's own browser also loses its allowance until its next sign-in |
 | FR-16 | Low | Free text on the sign-in page from the URL | **Fixed:** fixed message codes only |
 | FR-17 | Low | The invitation page tells the link holder whether the address has an account | **Open, accepted:** with e-mail configured only the invitee holds the link; without e-mail the inviting owner does |
 | FR-18 | Low | Egress gaps: NAT64 prefix; worker systemd unit allows all loopback services | **Partly fixed:** `64:ff9b::/96` blocked in nftables, iptables and Kubernetes. Restricting the worker unit's `IPAddressAllow` to the database's address is a per-site setting (`docs/DEPLOYMENT.md`) |
 | FR-19 | Info | `WEBCHECK_EXTRA_CA_FILE` read as a secret file; issuer trailing "/" stripped; web container has no egress for SMTP/OIDC | **Fixed** for the first two; the third is a deployment choice (allow the web service to reach the mail server and the identity provider) |
 | FR-20 | Info | `auth.login` audited at the password step; bootstrap of required MFA | **Open, documented:** the password step is audited as `auth.login` and the second step as `auth.mfa_verify`; enrol administrators' second factor when their accounts are created |
+
+Migration 0024 was changed in place during the review (new columns and grants). No database outside this
+workspace was ever migrated with an earlier 0024; anyone who did must recreate it or migrate down to 0023 and up
+again.
 
 ## Self-testing results
 

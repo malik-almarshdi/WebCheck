@@ -227,5 +227,8 @@ def redact_signed_in(result: dict) -> dict:
         a = ext["api"]
         ext["api"] = {k: a.get(k) for k in ("spec_url", "requests", "skipped_unsafe", "unsafe_allowed",
                                             "operations_documented", "operations_executed") if k in a}
+    if isinstance(ext.get("assets"), dict):              # components and hosts seen on signed-in pages: counts only
+        a = ext["assets"]
+        ext["assets"] = {k: (len(v) if isinstance(v, (list, dict)) else v) for k, v in a.items()}
     out["restricted_view"] = True
     return out

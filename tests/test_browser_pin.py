@@ -241,6 +241,6 @@ def test_production_browser_worker_must_not_be_host_root(tmp_path):
     assert host_root_refusal(prod, euid=0, uid_map=str(identity))
     assert host_root_refusal(prod, euid=0, uid_map=str(remapped)) is None
     assert host_root_refusal(prod, euid=1000, uid_map=str(identity)) is None
-    assert host_root_refusal({"WEBCHECK_ENV": "development"}, euid=0, uid_map=str(identity)) is None
+    assert host_root_refusal({"WEBCHECK_ENV": "development"}, euid=0, uid_map=str(identity))     # every environment
     assert host_root_refusal({**prod, "WEBCHECK_BROWSER_ALLOW_HOST_ROOT": "1"}, euid=0, uid_map=str(identity)) is None
     assert host_root_refusal(prod, euid=0, uid_map=str(tmp_path / "missing"))     # unknown: refused

@@ -249,7 +249,7 @@ class IdentityService:
         if row is None:
             return None
         return {"id": str(row.invitation_id), "project_id": str(row.project_id), "project_name": row.project_name,
-                "email": row.email, "role": row.role, "state": row.state}
+                "email": row.email, "role": row.role, "state": row.state, "emailed": bool(row.emailed)}
 
     def account_exists(self, email: str) -> bool:
         with self.db.session() as s:
@@ -340,9 +340,10 @@ class IdentityService:
                       .values(email_verified_at=func.now()))
 
     def invitation_emailed(self, token: str) -> bool:
-        with self.db.session() as s:
-            return bool(s.scalar(text("SELECT emailed FROM project_invitations WHERE token_hash = :h"),
-                                 {"h": token_hash(token)}))
+        """Through the definer lookup: the invitee is not a member yet, so row-level security hides the row from a
+        plain query (re-review of FR-02)."""
+        inv = self.lookup_invitation(token)
+        return bool(inv and inv.get("emailed"))
 
     def reset_password(self, token: str, password: str, client: str) -> User:
         from webcheck.auth import AuthError, hash_password, validate_password

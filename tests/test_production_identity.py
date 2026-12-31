@@ -669,3 +669,27 @@ def test_fr16_the_sign_in_page_shows_only_known_notices(app):
     page = app.test_client().get("/login?notice=evil&notice_text=Call+us+at+evil").get_data(as_text=True)
     assert "evil" not in page
     assert "Password changed" in app.test_client().get("/login?notice=reset_done").get_data(as_text=True)
+
+
+def test_fr02_an_emailed_invitation_confirms_the_address_under_the_app_role(db, tmp_path, app_role_url):
+    """Re-review of FR-02: the invitee is not a member yet, so row-level security hides the invitation row from the
+    app role; whether it was e-mailed must come from the definer lookup. Runs as the production app role."""
+    mail = tmp_path / "mail"
+    app = make_app(db, tmp_path, WEBCHECK_DATABASE_URL=app_role_url, WEBCHECK_MAIL_BACKEND="file",
+                   WEBCHECK_MAIL_DIR=str(mail), WEBCHECK_PUBLIC_URL="https://webcheck.example.test")
+    try:
+        ana, pid = _team(app)
+        bob = _client(app, "bob@example.com")
+        inv = ana.post(f"/api/projects/{pid}/members", json={"email": "bob@example.com", "role": "viewer"}).get_json()
+        assert inv["invitation"]["sent"] is True
+        import email
+        body = email.message_from_bytes(next(mail.glob("*.eml")).read_bytes(),
+                                        policy=email.policy.default).get_content()
+        path = re.search(r"https://webcheck\.example\.test(/invitations/[\w-]+)", body).group(1)
+        assert app.extensions["webcheck_identity"].invitation_emailed(path.rsplit("/", 1)[1])
+        assert bob.post(path, data={"csrf_token": token(bob, path)}).status_code == 302
+        with db.session() as s:
+            assert s.scalar(select(User.email_verified_at).where(User.email == "bob@example.com")) is not None
+    finally:
+        app.extensions["webcheck_jobs"].shutdown(timeout=30)
+        app.extensions["webcheck_db"].dispose()

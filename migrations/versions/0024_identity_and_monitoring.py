@@ -108,11 +108,13 @@ def upgrade() -> None:
         -- lookup by token for the acceptance page: the invitee is not a member, so RLS hides the row
         CREATE FUNCTION webcheck_invitation_lookup(token_hash_in text)
         RETURNS TABLE (invitation_id uuid, project_id uuid, project_name text, email text, role text,
-                       state text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+                       state text, emailed boolean)
+        LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
             SELECT i.id, i.project_id, p.name::text, i.email::text, i.role::text,
                    CASE WHEN i.revoked_at IS NOT NULL THEN 'revoked'
                         WHEN i.accepted_at IS NOT NULL THEN 'accepted'
-                        WHEN i.expires_at <= now() THEN 'expired' ELSE 'open' END
+                        WHEN i.expires_at <= now() THEN 'expired' ELSE 'open' END,
+                   i.emailed
             FROM project_invitations i JOIN projects p ON p.id = i.project_id
             WHERE i.token_hash = token_hash_in
         $$;
