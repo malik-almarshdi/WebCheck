@@ -331,7 +331,7 @@ The schema is created and changed only by the Alembic migrations in `migrations/
 
 ## Testing and verification
 
-### Automated tests: 934 tests, all passing
+### Automated tests: 1149 tests, all passing (QA phase, `9ad69aa`)
 
 ```bash
 python -m pytest -q

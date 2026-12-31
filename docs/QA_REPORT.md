@@ -1,7 +1,7 @@
 # WebCheck – Self-Testing & Quality Assurance Report
 
-Branch `feature/qa-hardening`, built on `feature/self-testing` (`74d63e9`, PR #9). Final code `dcbfc92`; final
-round **js5**. Dated 2026-12-31. All testing ran on one isolated machine, on loopback addresses, with synthetic
+Branch `feature/qa-hardening`, built on `feature/self-testing` (`74d63e9`, PR #9). Final code `9ad69aa`; final
+round **js5** (at `dcbfc92`; later commits change the score cap and one test only). Dated 2026-12-31. All testing ran on one isolated machine, on loopback addresses, with synthetic
 data only. Nothing was deployed, no Saha system was contacted, and nothing was merged.
 
 Sources are marked throughout: **[WebCheck]** a finding from a WebCheck scan; **[manual]** reading code, results
@@ -221,7 +221,8 @@ New tests:
 
 Mutation checks: the reviewer's 13, plus 4 more. Each protected test fails when its fix is removed.
 
-Full suites and CI results are given in the PR and in the final summary.
+Full suites at `9ad69aa`: Python 3.10, 3.11, 3.12 and 3.14 each 1117 passed, 14 skipped; Python 3.13 with
+the browser tests 1149 passed, 14 skipped; 0 failures. CI on PR #10: 18 of 18 checks passed. ruff clean.
 
 ## 12. Remaining limitations
 
