@@ -240,7 +240,9 @@ def test_the_application_directory_and_sys_path_are_not_exposed(world, tmp_path)
     from webcheck.browser import runner as rmod
     site, secret, policy = world
     planted = []
-    for rel in ("reports/wcb-planted-report.pdf", ".env-wcb-planted"):
+    # not a .pdf: every app start deletes leftover PDFs in reports/ (SEC-09/FR-08), so a planted .pdf could vanish
+    # while another test process starts an app, and the "not readable" check would then prove nothing
+    for rel in ("reports/wcb-planted-report.html", ".env-wcb-planted"):
         path = os.path.join(rmod.ROOT, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
