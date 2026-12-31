@@ -532,6 +532,11 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     try:
         page.goto(login_url, wait_until="load")
         _settle(page, 5000)                      # a single-page app renders its form after "load"
+        if _origin(page.url) != target:
+            # review NR-02: the sign-in page redirected to another origin; the credential is bound to the target
+            # origin (SEC-01), so nothing is typed there
+            out.update(ok=False, error="the sign-in page moved to another origin; the credential was not used")
+            return out
         try:                                     # the sign-in page is checked like any other page (forms)
             out["inventory"] = page.evaluate(INVENTORY)
             out["page_url"] = page.url
@@ -548,6 +553,21 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         if user is None or pw_field is None or submit is None:
             out.update(ok=False, error="sign-in form not found (no visible user name, password or submit control)")
             return out
+        if _origin(page.url) != target:          # NR-02: moved while the form was being found
+            out.update(ok=False, error="the sign-in page moved to another origin; the credential was not used")
+            return out
+        blocked: list[str] = []
+
+        def same_origin_submit(route, request):
+            # review NR-02: while the credential is in the form, nothing may carry it to another origin: no
+            # navigation, form post, fetch or XHR there (plain subresource GETs, such as CDN images, may load)
+            if _origin(request.url) != target and (request.method != "GET" or request.resource_type in
+                                                   ("document", "xhr", "fetch", "websocket", "eventsource", "other")):
+                blocked.append(f"{request.method} {_origin(request.url)}"[:120])
+                route.abort()
+            else:
+                route.continue_()
+        page.route("**/*", same_origin_submit)
         user.fill(str(cred.get("username", "")))
         pw_field.fill(str(cred.get("password", "")))
         before = page.url
@@ -558,7 +578,14 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         except Exception:                        # noqa: BLE001 - judged below
             pass
         _settle(page, 5000)
+        page.unroute("**/*", same_origin_submit)
+        if blocked:
+            out["blocked_cross_origin"] = blocked[:10]
         out["final_url"] = page.url
+        if _origin(page.url) != target:
+            out.update(ok=False, error="the sign-in left the target origin; requests there were blocked")
+            out.update(_screenshot(page, 900, job, out_dir, secrets))
+            return out
         ok_sel = cred.get("success_selector")
         if ok_sel:
             out["ok"] = page.locator(ok_sel).count() > 0

@@ -199,7 +199,9 @@ class ExtendedEngine:
             if not (stop and stop.is_set()):
                 self._assets(scan_id, target, inventories, checks, meta, secrets)
             login_url = options.login_url or (opened or {}).get("login_url")
-            if options.rate_limit_probe and login_url and not (stop and stop.is_set()):
+            if options.rate_limit_probe and options.probes_withheld is not None:
+                checks.append(_skipped("login_rate_limit", options.probes_withheld))
+            if options.rate_limit_probe and options.probes_withheld is None and login_url and not (stop and stop.is_set()):
                 from scanner.api_tests import origin_of
                 from scanner.security_extra import check_login_rate_limit
                 if origin_of(login_url) == origin_of(origin + "/"):      # last: a lock-out must not hurt the rest
@@ -244,7 +246,7 @@ class ExtendedEngine:
             return []
         from webcheck.browser.proxy import EgressPolicy
         port = urlsplit(origin).port or (443 if origin.startswith("https") else 80)
-        intrusive = bool(options.security_probes)
+        intrusive = bool(options.security_probes) and options.probes_withheld is None
         if auth is None:                                # local synthetic fixtures (development)
             policy = EgressPolicy(scope=(host,), third_party="block", dev_loopback={host: {port}}, production=False)
         else:

@@ -587,15 +587,18 @@ again.
 ## Browser testing authorisation (production readiness, migration 0025)
 
 The repository owner's conditions for testing real websites with the isolated browser, and how each is enforced
-(`webcheck/browser_authorizations.py`, `webcheck/engines.py`, tests in `tests/test_browser_authorizations.py` and
-`tests/e2e/test_engines_browser.py`; every rule below was mutation-checked):
+(`webcheck/browser_authorizations.py`, `webcheck/engines.py`, `webcheck/worker.py`, `webcheck/browser/child.py`;
+tests in `tests/test_browser_authorizations.py` and `tests/e2e/test_engines_browser.py`. Each rule below has a test
+that fails when the rule is removed: mutation-checked, including the four the independent review found untested,
+NR-03):
 
 | Condition | Enforcement |
 |---|---|
 | The target owner explicitly authorised testing | A project **owner** records who authorised it, their contact and where the written authorisation is kept; a **platform administrator** who is not the requester and never belonged to the project approves it (the internal-target rules, R-04/N-02/R-05), for 1–90 days. WebCheck cannot check a signature: the approver must |
-| The exact target and scope are registered | The record names the website's exact origin (scheme, host, port) and up to 10 host names (the website's own host required). A run is refused unless an approved, unexpired record matches the website's **current** origin and the scan's address is the website's registered address. Moving a website revokes its open records in the same transaction |
+| The exact target and scope are registered | The record names the website's exact origin (scheme, host, port) and up to 10 host names (the website's own host required; wildcards only inside the website's own registrable domain, never over a public suffix such as `*.co.uk` or `*.github.io`; hosts outside the website's domain are flagged to the approver). A run is refused unless an approved, unexpired record of the website's own project matches the website's **current** origin, re-read when the run starts; the browser always starts from the registered address, never from where the site redirects. If several records are active, the most recently approved one decides. Moving a website revokes its open records in the same transaction (each audited as `browser_auth.revoke`) |
 | SSRF and egress protections remain enforced | The run uses the production egress policy with exactly the registered scope: public addresses only, metadata and the other never-allowed ranges always refused, private hosts only through an approved internal target; third-party hosts blocked unless the record allows public ones. Development loopback allowances only outside production |
-| Destructive, load or intrusive testing off unless separately authorised | Without `intrusive_allowed`: no input or search-field probes, no neighbouring-object reads, no re-probing of URLs seen in the browser (the run observes). Data-changing API operations keep their own confirmation (`allow_unsafe_api`); the rate-limit probe stays opt-in |
+| Destructive, load or intrusive testing off unless separately authorised | Without `intrusive_allowed`, on a server with `authorized`: no input or search-field probes, no neighbouring-object reads, no re-probing of URLs seen in the browser, and **none of the scan's HTTP probes** either (injection, reflection, open-redirect, exposed-file, error-page and CORS probes, the sign-in rate-limit probe: reported as skipped with the reason; review NR-01). What still happens is observation: the HTTP crawl, the passive header, cookie, TLS and disclosure checks, the browser's signed-in crawl of GET links (links that look like sign-out, delete or other actions are skipped, but a GET link with side effects can still be followed: NR-10), and the sign-in itself, whose form POST may go only to the target origin (below). Data-changing API operations keep their own confirmation (`allow_unsafe_api`) |
+| The credential stays on the target origin in the browser | A form login types nothing unless the sign-in page is still on the target origin after any redirect, and while the credential is in the form every navigation, form post, fetch or XHR to another origin is aborted (review NR-02; header credentials were already added for the target origin only, P5R-04). Tested with the egress policy deliberately allowing the other origin |
 | Checked at execution time | The worker checks the record when each browser run starts, not when the scan is queued; every decision (allowed or refused, with the reason) is audited as `browser.run`; requests, approvals, rejections and revocations as `browser_auth.*` |
 | Host root (FR-06) | `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` is refused in production: browser workers run as a non-root user or as root inside a user namespace |
 
@@ -605,12 +608,33 @@ Residual risks (accepted, documented):
   administrator must verify the written authorisation. Requester and approver are different people only as far
   as accounts map to people (decision D-1: single sign-on binds accounts to people).
 * **Revocation during a run:** a run that has already started finishes (at most 150 seconds); the next run is refused.
+* **The requester losing the owner role after approval** does not end the authorisation (as for internal targets);
+  owners and platform administrators can revoke it.
+* **Websites added by IP address** cannot use wildcards; IPv6-literal websites cannot be authorised (fail closed).
 * **`third_party: public`** lets the browser load other public hosts the site uses (CDNs, fonts, analytics), as a
   visitor's browser would; scope wildcards (`*.example.com`) cover all subdomains. Both are chosen per record and
   shown to the approver.
 * **Isolation on the production host** depends on the deployment: user-namespace remapping or rootless Docker,
   AppArmor and cgroup v2 were not available where this was built (docs/DEPLOYMENT.md, "What was not verified").
   Verify them on the staging host before approving the first authorisation.
+
+### Independent security review of the authorisation change (NR-01 to NR-10)
+
+Reviewed at `595b29d`; no Critical or High. Status after the fixes (tests in `tests/test_browser_authorizations.py`,
+`tests/e2e/test_engines_browser.py`):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| NR-01 | Medium | "Intrusive only if separately authorised" covered the browser probes, not the scan's HTTP probes | **Fixed:** with `authorized`, the worker withholds the HTTP probes and the rate-limit probe unless an active authorisation allows intrusive testing; reported as skipped; tested that nothing is sent |
+| NR-02 | Medium | A form-login credential could be typed into, or posted to, another origin after a redirect or by the form's `action` | **Fixed:** origin checked after loading and before typing; cross-origin navigations, posts, fetches and XHRs aborted while the credential is in the form; e2e with the other origin allowed by egress, three layers mutation-checked |
+| NR-03 | Low | Four protections had no failing test; the docs said every rule was mutation-checked | **Fixed:** tests for a former member, a demoted requester, a website moved before approval and browser-seen URLs; all mutation-checked |
+| NR-04 | Low | Wildcards not tied to the website's domain | **Fixed:** inside the registrable domain only; public suffixes and shared hosting domains refused; outside hosts flagged to the approver |
+| NR-05 | Low | Move-revocations only in `website.update`; no audit for missing websites; project not tied to the website | **Fixed:** each a `browser_auth.revoke` event; refusals audited; records of another project ignored |
+| NR-06 | Low | Docs overclaimed (private sites, the scan's address, TLS 1.0, X-Real-IP, rate limit) | **Fixed:** wording corrected; the proxy check now tests TLS 1.0 too (with a control) and that the 429 is nginx's own page; X-Real-IP is cleared by the proxy configuration (`proxy_set_header X-Real-IP ""`), not observed at the app |
+| NR-07 | Info | An older, broader authorisation outranked a newer, narrower one | **Fixed:** the most recently approved one decides |
+| NR-08 | Info | Requester losing the role after approval; two accounts per person; revocation during a run | **Accepted, documented** (residual risks above; D-1) |
+| NR-09 | Info | Unnormalised stored origins make the browser's origin match fail (fewer pages; fails closed) | **Open, accepted:** no bypass |
+| NR-10 | Info | Observation still includes the sign-in POST and a GET crawl | **Documented** (condition 4 above) |
 
 ## Self-testing results
 
@@ -773,3 +797,4 @@ All of these, independently reviewed, before any browser automation or internal 
 | D-10 | A company CA for scanning internal HTTPS sites in production | `WEBCHECK_EXTRA_CA_FILE` is refused in production (SEC-07) | Lab only; a production design would limit the CA to registered hosts and require name constraints |
 | D-11 | Should viewers see evidence captured with the project's credential? (SEC-03) | Screenshots of signed-in pages may show what a viewer could not see | **Decided:** no; testers and above only (SEC-03) |
 | D-12 | Who receives vulnerability reports, and the response time | `docs/SECURITY_POLICY.md` | None: to be named by the operating organisation before release |
+| D-13 | How real websites may be tested with the isolated browser | The browser renders hostile pages and acts on the target with the project's credential | **Decided and enforced (migration 0025):** only with `WEBCHECK_BROWSER_TESTING=authorized` and, per website, the target owner's authorisation recorded by a project owner and approved by a platform administrator outside the project, for at most 90 days, checked when every run starts; intrusive probes only when separately authorised (section "Browser testing authorisation"). Which websites, and who at the operating organisation may approve, remain the organisation's choice |

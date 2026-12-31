@@ -50,6 +50,7 @@ SITE = types.SimpleNamespace(id="w1", project_id="p1", url="https://shop.example
 def auth(status="approved", origin="https://shop.example.com", scope=("shop.example.com",),
          expires=NOW + timedelta(days=5), intrusive=False, third_party="block"):
     return types.SimpleNamespace(id="a1", status=status, origin=origin, scope=list(scope), third_party=third_party,
+                                 project_id="p1", decided_at=NOW - timedelta(days=1),
                                  intrusive_allowed=intrusive, expires_at=expires if status == "approved" else None,
                                  requested_at=NOW)
 
@@ -224,7 +225,7 @@ def test_request_approve_check_revoke(app, db, site, monkeypatch):
     assert {"browser_auth.request", "browser_auth.approve", "browser_auth.revoke"} <= {x for x, _ in _actions(db)}
 
 
-def test_a_former_member_cannot_approve(app, db, site, monkeypatch):
+def test_a_current_member_cannot_approve(app, db, site, monkeypatch):
     pid, wid, c, sec, good = _setup(app, db, site, monkeypatch)
     import webcheck.__main__ as cli
     assert cli.main(["grant-admin", "admin@example.com"]) == 0                   # a project admin, platform admin
@@ -287,3 +288,146 @@ def test_worker_role_can_read_but_not_write_authorisations(db, worker_role_url):
                 == (True, False, False)
     finally:
         eng.dispose()
+
+
+# ---- review NR-03: the rules the first tests did not pin down ------------------------------------------------
+def _member_id(client, pid, email):
+    return next(m["user_id"] for m in client.get(f"/api/projects/{pid}/members").get_json()["members"]
+                if m["email"] == email)
+
+
+def test_a_former_member_cannot_approve(app, db, site, monkeypatch):
+    import webcheck.__main__ as cli
+    pid, wid, c, sec, good = _setup(app, db, site, monkeypatch)
+    aid = c["owner"].post(f"/api/projects/{pid}/browser-authorizations", json=good).get_json()["authorization"]["id"]
+    gone = _member_id(c["owner"], pid, "viewer@example.com")
+    assert c["owner"].delete(f"/api/projects/{pid}/members/{gone}").status_code == 200       # leaves the project
+    assert cli.main(["grant-admin", "viewer@example.com"]) == 0                               # then a platform admin
+    r = c["viewer"].post(f"/api/admin/browser-authorizations/{aid}/approve")
+    assert r.status_code == 403 and "former members" in r.get_json()["error"], r.get_json()
+
+
+def test_the_requester_must_still_be_an_owner_at_approval(app, db, site, monkeypatch):
+    pid, wid, c, sec, good = _setup(app, db, site, monkeypatch)
+    admin = _member_id(c["owner"], pid, "admin@example.com")
+    assert c["owner"].patch(f"/api/projects/{pid}/members/{admin}", json={"role": "owner"}).status_code == 200
+    aid = c["admin"].post(f"/api/projects/{pid}/browser-authorizations", json=good).get_json()["authorization"]["id"]
+    assert c["owner"].patch(f"/api/projects/{pid}/members/{admin}", json={"role": "tester"}).status_code == 200
+    r = sec.post(f"/api/admin/browser-authorizations/{aid}/approve")
+    assert r.status_code == 409 and "no longer an owner" in r.get_json()["error"]
+
+
+def test_approval_refuses_a_website_that_moved_since_the_request(app, db, site, monkeypatch):
+    pid, wid, c, sec, good = _setup(app, db, site, monkeypatch)
+    aid = c["owner"].post(f"/api/projects/{pid}/browser-authorizations", json=good).get_json()["authorization"]["id"]
+    with db.session() as s:                          # moved without the app (which would revoke the request)
+        s.execute(text("update websites set url = 'https://moved.example/' where id = :w"), {"w": wid})
+    r = sec.post(f"/api/admin/browser-authorizations/{aid}/approve")
+    assert r.status_code == 409 and "address changed" in r.get_json()["error"]
+
+
+def test_moving_a_website_audits_each_revocation(app, db, site, monkeypatch):
+    from webcheck.models import AuditEvent
+    pid, wid, c, sec, good = _setup(app, db, site, monkeypatch)
+    aid = c["owner"].post(f"/api/projects/{pid}/browser-authorizations", json=good).get_json()["authorization"]["id"]
+    port = int(site.rsplit(":", 1)[1])
+    assert c["owner"].patch(f"/api/websites/{wid}", json={"url": f"http://127.0.0.1:{port + 2}/"}).status_code == 200
+    with db.session() as s:
+        ids = s.scalars(select(AuditEvent.target_id).where(AuditEvent.action == "browser_auth.revoke")).all()
+    assert ids == [aid]                                                                         # review NR-05
+
+
+def test_a_record_of_another_project_does_not_count():
+    other = auth()
+    other.project_id = "p-other"
+    assert not _decide_run(SITE, [other], "https://shop.example.com/", NOW).allowed            # review NR-05
+    mine = auth()
+    mine.project_id = "p1"
+    assert _decide_run(SITE, [mine], "https://shop.example.com/", NOW).allowed
+
+
+def test_the_newest_approval_decides():
+    old = auth(scope=("shop.example.com", "*.example.com"), intrusive=True, expires=NOW + timedelta(days=60))
+    old.decided_at, old.id = NOW - timedelta(days=10), "old"
+    new = auth(intrusive=False, expires=NOW + timedelta(days=5))
+    new.decided_at, new.id = NOW - timedelta(days=1), "new"
+    r = _decide_run(SITE, [old, new], "https://shop.example.com/", NOW)                      # review NR-07
+    assert r.authorization_id == "new" and r.intrusive_allowed is False and r.scope == ("shop.example.com",)
+
+
+@pytest.mark.parametrize("scope", [["shop.example.com", "*.com"], ["shop.example.com", "*.other.com"],
+                                   ["shop.example.com", "*.co.uk"]])
+def test_wildcards_stay_inside_the_website_domain(scope):
+    with pytest.raises(TargetError):                                                           # review NR-04
+        validate_scope(scope, "shop.example.com")
+    with pytest.raises(TargetError, match="own domain"):
+        validate_scope(["me.github.io", "*.github.io"], "me.github.io")
+    assert validate_scope(["shop.example.co.uk", "*.example.co.uk"], "shop.example.co.uk")
+
+
+@pytest.mark.parametrize("intrusive", [False, True])
+def test_browser_saw_urls_are_not_probed_without_intrusive_authorisation(monkeypatch, intrusive):
+    """Review NR-03/NR-01: the app's own GET calls with query parameters (seen only by the browser) are re-probed
+    only when intrusive testing was authorised."""
+    import dataclasses
+    eng, calls = _engine(monkeypatch, RunCheck(True, "authorised", "a1", ("shop.example.com",), "block",
+                                               intrusive, None))
+    sent = []
+
+    def answer(u, *a, **k):
+        sent.append(u)
+        return types.SimpleNamespace(error="x", status_code=None, headers={}, body=b"", is_html=False, final_url=u)
+    eng.client_factory = lambda: types.SimpleNamespace(fetch=answer, api_request=answer)
+
+    def run(job, policy, secret_input=None):
+        return types.SimpleNamespace(ok=True, timed_out=False, seconds=1.0, egress=[], files={}, data={
+            "pages": [], "api_calls": [{"method": "GET", "url": "https://shop.example.com/rest/search?q=x"}]})
+    eng._runner = types.SimpleNamespace(available=lambda: None, run=run)
+    result = {"checks": [], "findings": [], "summary": {}, "site_up": True, "final_url": "https://shop.example.com/"}
+    opts = ScanOptions.from_dict({"browser": True, "security_probes": True,
+                                  "site_url": "https://shop.example.com/"}, extended=True)
+    eng.extend("s", dataclasses.replace(opts, website_id="w1"), result)
+    assert bool([u for u in sent if "/rest/search" in u]) is intrusive, sent
+
+
+# ---- review NR-01: the scan's HTTP probes follow the same condition ------------------------------------------
+def test_worker_withholds_http_probes_without_intrusive_authorisation(monkeypatch):
+    from webcheck import browser_authorizations as ba
+    from webcheck import worker as wmod
+    site = types.SimpleNamespace(id="w1", url="https://shop.example.com/", project_id="p1",
+                                 test_profile={"security_probes": True, "rate_limit_probe": True,
+                                               "login_url": "https://shop.example.com/login"})
+
+    class S:
+        def __enter__(self):
+            return types.SimpleNamespace(get=lambda model, wid: site)
+
+        def __exit__(self, *a):
+            return False
+    for mode, allowed, withheld in (("authorized", False, True), ("authorized", True, False), ("off", False, False)):
+        monkeypatch.setattr(ba, "intrusive_allowed", lambda db, wid, url, now=None, _a=allowed: _a)
+        w = wmod.WorkerPool.__new__(wmod.WorkerPool)
+        w.db = types.SimpleNamespace(session=lambda: S())
+        w.engine = types.SimpleNamespace(settings=types.SimpleNamespace(browser_testing=mode))
+        row = types.SimpleNamespace(id="s1", options={}, website_id="w1")
+        opts = w._options(row)
+        assert opts.security_probes is True and (opts.probes_withheld is not None) is withheld, (mode, allowed)
+
+
+def test_withheld_probes_are_reported_skipped_and_not_sent(site, monkeypatch):
+    from scanner import run_scan
+    opts = ScanOptions.from_dict({"max_pages": 2, "security_probes": True, "request_interval": 0}, extended=True)
+    import dataclasses
+    import scanner.security_extra as se
+    sent = []
+    for name in ("check_db_errors", "check_cors", "check_error_handling", "check_exposed_files", "check_open_redirect",
+                 "check_reflection", "check_boolean_sqli"):
+        real = getattr(se, name)
+        monkeypatch.setattr(se, name, lambda *a, _n=name, _r=real, **k: sent.append(_n) or _r(*a, **k))
+    out = run_scan(site + "/", dataclasses.replace(opts, probes_withheld="Not run: needs the owner's authorisation"))
+    assert sent == []                                                             # nothing was sent
+    ids = [c["check_id"] for c in out["checks"]]
+    for cid in ("open_redirect", "xss_indicators", "sqli_indicators", "sqli_boolean", "exposed_files", "cors"):
+        [c] = [c for c in out["checks"] if c["check_id"] == cid]                  # exactly once: not also run
+        assert c["status"] == "skipped" and "owner's authorisation" in c["summary"], cid
+    assert ids.count("information_disclosure") == 1                               # the passive checks still run

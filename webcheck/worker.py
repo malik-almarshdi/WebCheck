@@ -153,6 +153,19 @@ class WorkerPool:
                                                   "security_probes", "site_url", "api_examples",
                                                   "rate_limit_probe", "standard_account")}
         ext["website_id"] = str(row.website_id)          # from the scan row: what the browser authorisation names
+        settings = getattr(self.engine, "settings", None)
+        if getattr(settings, "browser_testing", None) == "authorized" and (ext["security_probes"]
+                                                                          or ext["rate_limit_probe"]):
+            # review NR-01: the owner's condition "intrusive testing only if separately authorised" covers the
+            # scan's HTTP probes too, not only the browser's
+            from webcheck.browser_authorizations import PROBES_WITHHELD, intrusive_allowed
+            try:
+                allowed = intrusive_allowed(self.db, row.website_id, ext["site_url"] or "")
+            except Exception:                            # noqa: BLE001 - fail closed
+                log.exception("authorisation check failed", extra={"event": "authorisation_check", "scan_id": row.id})
+                allowed = False
+            if not allowed:
+                ext["probes_withheld"] = PROBES_WITHHELD
         return dataclasses.replace(base, **ext)
 
     def _run(self, row) -> None:

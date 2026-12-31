@@ -60,8 +60,9 @@ PostgreSQL row-level security.
   (`credential.use`, SEC-10). Values are never shown again; rotate by entering a new secret.
 * **Internal targets** (private addresses) need a request from a project admin and approval by a different
   platform administrator (two-person rule), for named networks and ports, for at most a limited number of
-  days. An approval widens only the isolated browser's egress (the HTTP scanner still refuses private addresses),
-  so in production a private site is tested only by the isolated browser, with a browser testing authorisation.
+  days. An approval widens only the isolated browser's egress, for hosts in a browser run's scope (for example a
+  public website whose pages call a private API host). A private address cannot itself be registered as a website,
+  and the HTTP scanner refuses private addresses, so private websites are not scanned in this release.
 * **Browser testing authorisations** (`WEBCHECK_BROWSER_TESTING=authorized`). The isolated browser tests a real
   website only with its owner's authorisation. A project **owner** records it on the project page: who authorised
   testing and how to reach them, where the written authorisation is kept (ticket, signed letter), the host names the
@@ -70,7 +71,10 @@ PostgreSQL row-level security.
   administrator who never belonged to the project** approves it on the administration page, after checking the
   written authorisation; WebCheck cannot verify the signature itself. The worker checks it when every run starts:
   expired, revoked, pending or not matching the website's current address means no browser run (the check is
-  reported as skipped with the reason). Moving a website revokes its authorisations. Owners and platform
+  reported as skipped with the reason). On a server with `authorized`, the scan's **HTTP** probes (injection,
+  reflection, redirect and file probes, the sign-in rate-limit probe) also run only under an active authorisation
+  that allows intrusive testing; otherwise they are reported as skipped with that reason. If several authorisations
+  are active, the most recently approved one decides. Moving a website revokes its authorisations. Owners and platform
   administrators can revoke at any time; a run that has already started finishes (at most 150 seconds). Every
   request, decision, revocation and run decision is in the audit trail (`browser_auth.*`, `browser.run`).
 

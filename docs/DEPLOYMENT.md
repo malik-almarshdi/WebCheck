@@ -185,10 +185,11 @@ six capabilities and `runAsUser: 0`; that violates Pod Security "restricted" and
 * **Validated** by the production-configuration check (`selftest/production_check/proxy_check.py`): the file is
   rendered with only the host name, certificate and temp paths, upstream address and ports changed, `nginx -t`
   passes, and its rules are checked against the running production app: 308 redirect, no handshake for unknown
-  host names, TLS 1.0/1.1 refused (with a control that the client can offer TLS 1.1), TLS 1.2/1.3 accepted, one
-  HSTS header, no version in `Server`, `/metrics` and `/healthz/...` not reachable through the proxy even with the
-  token, `POST /login` rate limited (429), no one-time tokens or query strings in the access log, a client's
-  `X-Forwarded-For`/`X-Real-IP` replaced. Done with nginx 1.24 (where `http2 on;` needs the older
+  host names, TLS 1.0 and 1.1 refused (each with a control showing the client can offer it), TLS 1.2/1.3
+  accepted, one HSTS header, no version in `Server`, `/metrics` and `/healthz/...` not reachable through the proxy
+  even with the token, `POST /login` rate limited by nginx itself (its own 429 page, after the burst of 5), no
+  one-time tokens or query strings in the access log, a client's `X-Forwarded-For` replaced (observed in the app's
+  access log). `X-Real-IP` is cleared by the configuration, not observed separately. Done with nginx 1.24 (where `http2 on;` needs the older
   `listen ... http2` form; production pins 1.28) and without IPv6 (IPv6 listeners not exercised). **Requires
   nginx 1.25.1 or later** as written. Before the first start of the real image:
   `docker compose -f deploy/docker-compose.prod.yml run --rm --no-deps proxy nginx -t`.

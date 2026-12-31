@@ -11,7 +11,7 @@
   configurable SMTP e-mail. Migration 0024.
 - Production: secrets from files (`WEBCHECK_*_FILE`), gunicorn, containers, compose, Kubernetes and systemd
   units, reverse proxy, egress firewall rules, backup/restore and upgrade scripts, Prometheus alerts
-  (`deploy/`); production-configuration check (`selftest/production_check/`): 50/50, including the production
+  (`deploy/`); production-configuration check (`selftest/production_check/`): 51/51, including the production
   reverse proxy itself (`deploy/nginx/nginx.conf`, `nginx -t` and its rules) and the production gunicorn
   configuration.
 - Real-site browser testing under the owner's conditions (migration 0025): `WEBCHECK_BROWSER_TESTING=authorized`;
@@ -19,6 +19,10 @@
   administrator outside the project, 1–90 days), checked when every run starts, exactly the registered scope under
   the production egress rules, intrusive browser probes only when separately authorised, every decision audited;
   moving a website revokes its authorisations; `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` refused in production.
+- Independent review of that change (NR-01..NR-10): with `authorized`, the scan's HTTP probes and the rate-limit
+  probe also need the owner's separate authorisation for intrusive testing; a form-login credential is never typed
+  into or sent to another origin; wildcards only inside the website's domain; the newest approval decides; every
+  revocation audited.
 - A host nginx must be 1.25.1 or later (`http2 on;`); the container image pins 1.28.
 - Docs: installation, deployment, configuration reference, administrator and user manuals, troubleshooting,
   backup and recovery, incident response, security policy, upgrade, monitoring.

@@ -70,6 +70,28 @@ def _clean(text, limit: int, what: str, required: bool = True) -> str:
     return value
 
 
+# Review NR-04: a wildcard may not cover a public suffix (*.co.uk, *.github.io): it must stay inside the website's
+# own registrable domain. Without a full public-suffix list, these common multi-label suffixes and shared hosting
+# domains are recognised; anything else is taken as "label.tld".
+MULTI_LABEL_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "co.kr", "co.in",
+    "com.br", "com.cn", "com.tr", "com.mx", "com.sg", "com.hk", "com.eg", "co.za",
+    "com.sa", "net.sa", "org.sa", "gov.sa", "edu.sa", "med.sa", "sch.sa", "com.ae", "gov.ae", "co.ae",
+    "github.io", "gitlab.io", "herokuapp.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
+    "appspot.com", "web.app", "firebaseapp.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev",
+    "blogspot.com", "wordpress.com", "onrender.com", "fly.dev"})
+
+
+def registrable_domain(host: str) -> str:
+    labels = host.lower().rstrip(".").split(".")
+    for n in (3, 2):
+        if len(labels) > n and ".".join(labels[-n:]) in MULTI_LABEL_SUFFIXES:
+            return ".".join(labels[-(n + 1):])
+        if len(labels) == n and ".".join(labels) in MULTI_LABEL_SUFFIXES:
+            return ".".join(labels)                 # the host IS a public suffix: nothing below it is shared
+    return ".".join(labels[-2:])
+
+
 def validate_scope(scope, website_host: str) -> list[str]:
     if isinstance(scope, str):
         scope = [s for s in re.split(r"[\s,]+", scope) if s]
@@ -84,8 +106,13 @@ def validate_scope(scope, website_host: str) -> list[str]:
             pass                                  # an IP-literal website; the egress policy still checks it
         elif not _HOST_RE.match(name) or (wildcard and name.count(".") < 1):
             raise TargetError(f"{raw!r} is not a host name (use shop.example.com or *.example.com).")
-        if wildcard and name.count(".") < 1:
-            raise TargetError("A wildcard needs at least two labels after '*.' (for example *.example.com).")
+        if wildcard:
+            if _IPV4_RE.match(website_host):
+                raise TargetError("Wildcards are not allowed for a website addressed by IP.")
+            base = registrable_domain(website_host)
+            if name in MULTI_LABEL_SUFFIXES or not (name == base or name.endswith("." + base)):
+                raise TargetError(f"A wildcard must stay inside the website's own domain ({base}): "
+                                  f"{raw!r} is not allowed.")
         if h not in out:
             out.append(h)
     if website_host not in out:
@@ -118,13 +145,33 @@ def check_run(db, website_id, site_url: str, scan_id: str | None = None, now: da
         rows = list(s.scalars(select(BrowserAuthorization).where(BrowserAuthorization.website_id == wid)
                               .order_by(BrowserAuthorization.requested_at.desc()))) if site else []
         result = _decide_run(site, rows, site_url, now)
-        if site is not None:
-            s.add(AuditEvent(action="browser.run", outcome="success" if result.allowed else "failure",
-                             project_id=site.project_id, target_type="website", target_id=str(site.id),
-                             client="worker", details={"scan_id": scan_id, "authorization_id": result.authorization_id,
-                                                       "reason": result.reason, "scope": list(result.scope),
-                                                       "intrusive_allowed": result.intrusive_allowed}))
+        # review NR-05: refusals for a missing website are audited too (no project to file them under)
+        s.add(AuditEvent(action="browser.run", outcome="success" if result.allowed else "failure",
+                         project_id=site.project_id if site is not None else None, target_type="website",
+                         target_id=str(site.id) if site is not None else (str(website_id)[:64] if website_id else None),
+                         client="worker", details={"scan_id": scan_id, "authorization_id": result.authorization_id,
+                                                   "reason": result.reason, "scope": list(result.scope),
+                                                   "intrusive_allowed": result.intrusive_allowed}))
     return result
+
+
+PROBES_WITHHELD = ("Not run: intrusive probes (injection, reflection, redirect and file probes, the sign-in rate-limit "
+                   "probe) need the website owner's separate authorisation for intrusive testing on this server "
+                   "(WEBCHECK_BROWSER_TESTING=authorized; project page, Browser testing authorisation).")
+
+
+def intrusive_allowed(db, website_id, site_url: str, now: datetime | None = None) -> bool:
+    """Review NR-01: with WEBCHECK_BROWSER_TESTING=authorized, the scan's HTTP probes (not only the browser's) run
+    only under an active authorisation that also allows intrusive testing. Read-only: the run decision itself is
+    audited by check_run."""
+    wid = _uuid(website_id)
+    if wid is None:
+        return False
+    with db.session() as s:
+        site = s.get(Website, wid)
+        rows = list(s.scalars(select(BrowserAuthorization).where(BrowserAuthorization.website_id == wid))) if site else []
+    r = _decide_run(site, rows, site_url, now or _now())
+    return r.allowed and r.intrusive_allowed
 
 
 def _decide_run(site, rows, site_url: str, now: datetime) -> RunCheck:
@@ -134,6 +181,8 @@ def _decide_run(site, rows, site_url: str, now: datetime) -> RunCheck:
     current = origin_of_url(site.url)
     if current != origin:
         return RunCheck(False, "The scan's address is not the website's registered address.")
+    # review NR-05: a record counts only for the website's own project (the database does not tie the two)
+    rows = [r for r in rows if getattr(r, "project_id", site.project_id) == site.project_id]
     active = [r for r in rows if r.status == "approved" and r.expires_at is not None and r.expires_at > now]
     if not active:
         if any(r.status == "approved" for r in rows):
@@ -150,7 +199,9 @@ def _decide_run(site, rows, site_url: str, now: datetime) -> RunCheck:
     if not matching:
         return RunCheck(False, "The website's address changed after browser testing was authorised; the "
                                "authorisation covers only the address it names.")
-    r = max(matching, key=lambda x: x.expires_at)
+    # review NR-07: the most recent approval decides, so a newer, narrower authorisation replaces an older, broader
+    # one without waiting for a revocation
+    r = max(matching, key=lambda x: (x.decided_at or x.requested_at or now, x.expires_at))
     host = urlsplit(current).hostname or ""
     if host not in (r.scope or []):
         return RunCheck(False, "The authorised scope does not include the website's own host.")
@@ -284,7 +335,11 @@ class BrowserAuthorizationService(TargetService):
 def authorization_public(r: BrowserAuthorization, now: datetime | None = None) -> dict:
     now = now or _now()
     active = r.status == "approved" and r.expires_at is not None and r.expires_at > now
-    return {"id": str(r.id), "project_id": str(r.project_id), "website_id": str(r.website_id), "origin": r.origin,
+    host = urlsplit(r.origin).hostname or ""
+    base = registrable_domain(host) if host and not _IPV4_RE.match(host) else host
+    outside = [h for h in (r.scope or []) if not (h.lstrip("*.") == base or h.lstrip("*.").endswith("." + base))]
+    return {"outside_domain": outside,
+            "id": str(r.id), "project_id": str(r.project_id), "website_id": str(r.website_id), "origin": r.origin,
             "scope": list(r.scope or []), "third_party": r.third_party, "intrusive_allowed": r.intrusive_allowed,
             "owner_name": r.owner_name, "owner_contact": r.owner_contact, "evidence_ref": r.evidence_ref,
             "reason": r.reason, "status": r.status if r.status != "approved" or active else "expired",

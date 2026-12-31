@@ -116,8 +116,8 @@ def tls_handshake(version: ssl.TLSVersion, server_name: str, cafile: str) -> str
         return f"refused ({type(e).__name__})"
 
 
-def _client_can_offer_tls11() -> bool:
-    """Control for the TLS 1.1 check: a throw-away local server that allows TLS 1.1 (security level 0)."""
+def _client_can_offer_tls11(version=ssl.TLSVersion.TLSv1_1) -> bool:
+    """Control for the TLS 1.0/1.1 checks: a throw-away local server that allows the version (security level 0)."""
     import threading
     import tempfile
     sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -126,7 +126,7 @@ def _client_can_offer_tls11() -> bool:
     paths = make_lab_ca(d, days=1)
     sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     try:
-        sctx.minimum_version = ssl.TLSVersion.TLSv1_1
+        sctx.minimum_version = version
         sctx.set_ciphers("DEFAULT:@SECLEVEL=0")
         sctx.load_cert_chain(paths["cert"], paths["key"])
     except (ValueError, ssl.SSLError):
@@ -148,11 +148,11 @@ def _client_can_offer_tls11() -> bool:
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     try:
-        ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_1
+        ctx.minimum_version = ctx.maximum_version = version
         ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
         with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
             with ctx.wrap_socket(raw) as s:
-                return s.version() == "TLSv1.1"
+                return s.version() == {ssl.TLSVersion.TLSv1: "TLSv1", ssl.TLSVersion.TLSv1_1: "TLSv1.1"}[version]
     except (ssl.SSLError, OSError, ValueError):
         return False
     finally:
@@ -182,15 +182,16 @@ def main() -> int:
         check("container health location answers on loopback (204)", r.stdout == "204", r.stdout)
         check("unknown host name: no TLS handshake",
               tls_handshake(ssl.TLSVersion.TLSv1_2, "attacker.example", ca).startswith("refused"))
-        offered = _client_can_offer_tls11()
-        print(f"NOTE  proxy: this client {'can' if offered else 'cannot'} complete TLS 1.1 with a permissive local server")
-        for v, want in ((ssl.TLSVersion.TLSv1_1, False), (ssl.TLSVersion.TLSv1_2, True), (ssl.TLSVersion.TLSv1_3, True)):
+        offered = {v: _client_can_offer_tls11(v) for v in (ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_1)}
+        for v, ok in offered.items():
+            print(f"NOTE  proxy: this client {'can' if ok else 'cannot'} complete {v.name} with a permissive local server")
+        for v, want in ((ssl.TLSVersion.TLSv1, False), (ssl.TLSVersion.TLSv1_1, False), (ssl.TLSVersion.TLSv1_2, True), (ssl.TLSVersion.TLSv1_3, True)):
             res = tls_handshake(v, HOST, ca)
             if res == "client cannot offer this version":
                 print(f"NOTE  proxy: {v.name} not offered by this client's OpenSSL; not checked")
                 continue
-            if v < ssl.TLSVersion.TLSv1_2 and not offered:
-                print(f"NOTE  proxy: {v.name} refusal not conclusive (this client cannot do TLS 1.1 at all); not counted")
+            if v < ssl.TLSVersion.TLSv1_2 and not offered[v]:
+                print(f"NOTE  proxy: {v.name} refusal not conclusive (this client cannot do {v.name} at all); not counted")
                 continue
             check(f"{v.name} {'accepted' if want else 'refused'}", res.startswith("accepted") == want, res)
         h = curl("--cacert", ca, "-D", "-", "-o", "/dev/null", base + "/login").stdout
@@ -204,9 +205,15 @@ def main() -> int:
             check(f"{p} not reachable through the proxy, even with the token", r.stdout == "404", r.stdout)
         r = curl("--cacert", ca, base + "/healthz")
         check("public /healthz passes through", '"ok":true' in r.stdout.replace(" ", ""), r.stdout)
-        codes = [curl("--cacert", ca, "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-d", "email=x@lab.test",
-                      base + "/login").stdout for _ in range(9)]
-        check("POST /login rate limited by the proxy (429 after the burst)", "429" in codes, " ".join(codes))
+        codes, bodies = [], []
+        for _ in range(9):
+            r = curl("--cacert", ca, "-w", "\n%{http_code}", "-X", "POST", "-d", "email=x@lab.test", base + "/login")
+            body, _, code = r.stdout.rpartition("\n")
+            codes.append(code)
+            bodies.append(body)
+        from_nginx = [b for c, b in zip(codes, bodies, strict=True) if c == "429" and "<center>nginx</center>" in b]
+        check("POST /login rate limited by the proxy (429 after the burst, nginx's own page)",
+              bool(from_nginx) and codes.index("429") >= 5, " ".join(codes))
         secret = "s3cr3tT0kenDoNotLog"
         for p in (f"/reset/{secret}", f"/invitations/{secret}", f"/login?next={secret}"):
             curl("--cacert", ca, "-o", "/dev/null", base + p)

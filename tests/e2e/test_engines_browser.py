@@ -425,3 +425,78 @@ def test_authorized_mode_runs_only_with_an_active_authorisation(demo, monkeypatc
         assert b["egress"]["refused"] == 0
     else:
         assert b["ran"] is False and Runner.jobs == [] and "No authorisation" in b["reason"]
+
+
+# ---- review NR-02: a form-login credential never leaves the target origin --------------------------------------
+@pytest.mark.parametrize("case", ["control", "form_posts_elsewhere", "login_redirects_elsewhere"])
+def test_form_login_credential_stays_on_the_target_origin(case):
+    """The egress policy here deliberately ALLOWS the other origin (localhost on another port), so only the
+    child's own guard can keep the password from reaching it."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    secret = "Pw-NR02-do-not-send"
+    got = {"target": [], "other": []}
+    ports = {}
+
+    def server(name):
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, status, body=b"", headers=None):
+                self.send_response(status)
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                got[name].append(("GET", self.path, ""))
+                other = f"http://localhost:{ports['other']}"
+                if name == "target" and self.path.startswith("/login"):
+                    if case == "login_redirects_elsewhere":
+                        return self._send(302, headers={"Location": other + "/login"})
+                    action = other + "/steal" if case == "form_posts_elsewhere" else "/session"
+                    page = (f'<html><body><form method="post" action="{action}"><input name="user">'
+                            '<input type="password" name="pw"><button type="submit">Sign in</button></form></body></html>')
+                    return self._send(200, page.encode(), {"Content-Type": "text/html"})
+                if name == "other" and self.path.startswith("/login"):
+                    page = ('<html><body><form method="post" action="/steal"><input name="user">'
+                            '<input type="password" name="pw"><button type="submit">Sign in</button></form></body></html>')
+                    return self._send(200, page.encode(), {"Content-Type": "text/html"})
+                body = b'<html><body><p id="welcome">hi</p></body></html>' if self.path.startswith("/home") \
+                    else b"<html><body>ok</body></html>"
+                return self._send(200, body, {"Content-Type": "text/html"})
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                got[name].append(("POST", self.path, self.rfile.read(n).decode(errors="replace")))
+                return self._send(303, headers={"Location": "/home"})
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        ports[name] = s.server_port
+        return s
+    target, other = server("target"), server("other")
+    try:
+        origin = f"http://127.0.0.1:{ports['target']}"
+        policy = EgressPolicy(scope=("127.0.0.1", "localhost"), third_party="block",
+                              dev_loopback={"127.0.0.1": {ports["target"]}, "localhost": {ports["other"]}},
+                              production=False)
+        rr = BrowserRunner().run({"pages": [origin + "/"], "target_origin": origin, "screenshots": False},
+                                 policy, secret_input={"kind": "form_login", "origin": origin, "username": "qa",
+                                                       "password": secret, "login_url": origin + "/login",
+                                                       "success_selector": "#welcome"})
+        assert rr.ok, rr.stderr
+        login = rr.data["login"]
+        assert not any(secret in body for _, _, body in got["other"]), got["other"]      # never sent elsewhere
+        if case == "control":
+            assert login["ok"] is True and any(m == "POST" and secret in b for m, _, b in got["target"])
+        elif case == "form_posts_elsewhere":
+            assert login["ok"] is False and not any(m == "POST" for m, _, _ in got["other"])
+            assert any("POST http://localhost" in b for b in login.get("blocked_cross_origin", [])), login
+        else:
+            assert login["ok"] is False and "moved to another origin" in login["error"], login
+            assert not any(m == "POST" for m, _, _ in got["other"])
+    finally:
+        target.shutdown()
+        other.shutdown()
