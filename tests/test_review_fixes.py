@@ -173,7 +173,9 @@ def _wait(client, scan_id):
     raise AssertionError("scan did not finish")
 
 
-def test_pdf_saved_copy_and_concurrent_downloads(client, site, tmp_path):
+def test_pdf_concurrent_downloads_keep_no_copy_on_disk(client, site, tmp_path):
+    """Concurrent downloads all succeed. Since the QA phase no copy is written (security review SEC-09: a file in
+    reports/ sat outside row-level security, retention and backups); this test used to require one."""
     client.application.config["REPORTS_DIR"] = str(tmp_path)
     scan_id = client.post("/api/scan", json={"url": site + "/",
                                              "options": {"max_pages": 3}}).get_json()["scan"]["id"]
@@ -187,9 +189,7 @@ def test_pdf_saved_copy_and_concurrent_downloads(client, site, tmp_path):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert all(r.status_code == 200 and r.data[:5] == b"%PDF-" for r in out)
-    saved = tmp_path / f"{scan_id}.pdf"
-    assert saved.exists() and saved.read_bytes()[:5] == b"%PDF-"
-    assert not [p for p in os.listdir(tmp_path) if p.endswith(".tmp")]
+    assert os.listdir(tmp_path) == []
 
 
 def test_old_reports_are_pruned(tmp_path):

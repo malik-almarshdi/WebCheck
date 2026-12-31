@@ -82,6 +82,8 @@ def test_sec07_sec08_lab_tls_settings_are_refused_in_production(tmp_path):
 
 
 def test_sec09_pdf_download_keeps_no_copy_on_disk():
+    """Behaviour is tested by test_review_fixes.test_pdf_concurrent_downloads_keep_no_copy_on_disk (real
+    downloads, empty reports directory); this checks the writer is gone from the route."""
     import inspect
 
     import app as webapp
