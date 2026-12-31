@@ -21,7 +21,7 @@ from webcheck.models import Credential, Website
 from webcheck.policy import require
 
 FIELDS = ("browser", "credential_id", "login_url", "restricted_paths", "api_spec_url", "allow_unsafe_api",
-          "security_probes")
+          "security_probes", "api_examples")
 
 
 class ProfileError(ValueError):
@@ -68,6 +68,14 @@ def normalise(data: dict, site: Website) -> dict:
         raise ProfileError("'restricted_paths' must be a list of up to 20 paths starting with '/'.")
     if paths:
         out["restricted_paths"] = paths
+    ex = data.get("api_examples")
+    if ex:
+        import re
+        if not isinstance(ex, dict) or len(ex) > 20 or not all(
+                isinstance(k, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", k) and isinstance(v, str)
+                and 0 < len(v) <= 200 and v.isprintable() for k, v in ex.items()):
+            raise ProfileError("'api_examples' must map up to 20 parameter names to short text values.")
+        out["api_examples"] = dict(ex)
     if data.get("credential_id"):
         try:
             out["credential_id"] = str(uuid.UUID(str(data["credential_id"])))

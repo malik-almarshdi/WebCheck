@@ -79,7 +79,8 @@ def test_security_probes_find_the_planted_flaws(demo):
     by = _by_id(res)
     assert by["xss_indicators"]["status"] == "failed" and by["xss_indicators"]["automation"] == "partial"
     assert by["sqli_indicators"]["status"] == "failed"
-    assert by["information_disclosure"]["status"] == "warning"
+    assert by["information_disclosure"]["status"] in ("warning", "failed")      # banner (+ error page after bad input)
+    assert by["open_redirect"]["status"] == "failed"                            # /go?next= (round 4)
     assert by["transport_security"]["status"] == "skipped"          # plain HTTP: the "https" check reports it
     assert by["https"]["status"] == "failed"
     xss = [f for f in res["findings"] if f["check_id"] == "xss_indicators"]
@@ -113,7 +114,7 @@ def test_api_engine_finds_contract_auth_error_and_speed_problems_without_changin
     before = list(demo.mod.ITEMS)
     checks, log = api_tests.run_api_tests(SafeHttpClient(), demo.url + "/api/openapi.json", demo.url)
     by = {c.check_id: c for c in checks}
-    assert by["api_spec"].status == "passed" and "5 operation" in by["api_spec"].summary
+    assert by["api_spec"].status == "passed" and "6 operation" in by["api_spec"].summary
     mismatch = _findings(checks, "api_contract")
     assert any("price" in f.description and "expected number" in f.description for f in mismatch)
     assert any("/private/orders" in f.description for f in _findings(checks, "api_auth"))
@@ -222,7 +223,9 @@ def test_browser_results_are_treated_as_untrusted():
             "restricted": [1, {"path": "/a", "status": "200"}]}
     browser_checks.navigation(junk), browser_checks.console(junk), browser_checks.network(junk)
     browser_checks.forms(junk)
-    assert browser_checks.access_control(junk, "https://s.example/", None)[0].findings == []
+    (ac,) = browser_checks.access_control(junk, "https://s.example/", None)
+    assert [f.issue_type for f in ac.findings] == ["Restricted pages could not be checked"]     # never "passed"
+    assert ac.status == "warning"
 
 
 # ==== catalogue ======================================================================================
@@ -314,3 +317,13 @@ def test_embedded_workers_never_open_credentials_in_production():
     s = types.SimpleNamespace(is_production=True, vault_key_dir="/nonexistent", vault_current_key=None)
     with pytest.raises(vault.VaultUnavailable, match="separate scan workers"):
         ExtendedEngine(None, s, embedded=True, evidence=object()).opener()
+
+
+def test_the_sign_in_page_is_inspected_too():
+    """Self-test round 3: a signed-in crawl never revisits the sign-in page, so its form went unchecked."""
+    data = {"pages": [], "login": {"ok": True, "page_url": "http://s.example/login", "inventory": {"forms": [
+        {"action": "http://s.example/login", "method": "post", "hidden_names": [],
+         "inputs": [{"name": "password", "type": "password", "hasLabel": True}]}]}}}
+    forms, csrf = browser_checks.forms(data)
+    assert any(f.issue_type == "Password field on a page without HTTPS" for f in forms.findings)
+    assert csrf.findings and csrf.findings[0].url == "http://s.example/login"

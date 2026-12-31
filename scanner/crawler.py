@@ -117,6 +117,7 @@ class Page:
     meta_line: int | None = None
     meta_snippet: str | None = None
     js_rendered: bool = False                 # content looks client-side rendered (SPA shell)
+    canonical: str | None = None              # <link rel="canonical"> (absolute), if the page declares one
     visible_text_chars: int = 0
 
     def to_dict(self) -> dict:
@@ -195,6 +196,12 @@ def parse_page(page: Page, html: str, crawl: CrawlResult) -> None:
             break
     page.has_meta_description = meta is not None
     page.meta_description = (meta.get("content") or "").strip() if meta is not None else None
+    for link in soup.find_all("link"):
+        rel = link.get("rel") or []
+        rel = rel if isinstance(rel, list) else str(rel).split()
+        if "canonical" in [r.lower() for r in rel] and link.get("href"):
+            page.canonical = urljoin(page.final_url, link["href"].strip())
+            break
     if meta is not None:
         page.meta_line = meta.sourceline
         page.meta_snippet = make_snippet(meta)

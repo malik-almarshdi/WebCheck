@@ -218,8 +218,39 @@ def safe_path(path) -> bool:
         and all(c.isprintable() and not c.isspace() for c in path)
 
 
+def _shape(v, depth=0):
+    """A JSON value's structure, ignoring values that change between requests (ids, times): keys and types."""
+    if depth > 6:
+        return "…"
+    if isinstance(v, dict):
+        return {k: _shape(x, depth + 1) for k, x in sorted(v.items())}
+    if isinstance(v, list):
+        return ["non-empty", _shape(v[0], depth + 1)] if v else ["empty"]
+    return type(v).__name__
+
+
+def _same_data(anon: bytes | None, authed: bytes | None) -> bool:
+    """Review SR-07: the anonymous answer exposes the protected data if it has the same non-empty content, or (for
+    JSON) the same structure with the same non-empty collections; a timestamp or request id must not hide it."""
+    a, b = (anon or b"").strip(), (authed or b"").strip()
+    if not b.strip(b"[]{} \n"):
+        return False
+    if a == b:
+        return True
+    try:
+        ja, jb = json.loads(a), json.loads(b)
+    except ValueError:
+        return False
+
+    def has_data(v):
+        return bool(v) if isinstance(v, list) else any(has_data(x) for x in v.values()) if isinstance(v, dict) \
+            else v not in (None, "", 0, False)
+    return _shape(ja) == _shape(jb) and has_data(ja)
+
+
 def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | None = None,
-                  allow_unsafe: bool = False, stop=None, anon_client=None) -> tuple[list[CheckResult], dict]:
+                  allow_unsafe: bool = False, stop=None, anon_client=None,
+                  examples: dict | None = None) -> tuple[list[CheckResult], dict]:
     """Returns the checks and an exchange log (for evidence; header values of auth are never recorded).
 
     ``site_origin`` is the authorised website's origin (scheme, host and port): every request's final URL must
@@ -258,14 +289,16 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
     timings, called, skipped_unsafe = [], 0, 0
     auth_headers = dict(auth_headers or {})
 
-    def call(method, url, headers=None, body=None, record=True):
+    cors_probes = 0
+
+    def call(method, url, headers=None, body=None, record=True, forced_anon=False):
         if origin_of(url) != site:                         # never anywhere but the authorised origin (P5R-03)
             raise SpecError(f"refused: {url[:200]} is not on the website's origin")
         started = time.perf_counter()
         hdrs = {"Accept": "application/json", **(headers or {})}
         if body is not None:
             hdrs["Content-Type"] = "application/json"
-        authed = any(k in hdrs for k in auth_headers)
+        authed = any(k in hdrs for k in auth_headers) and not forced_anon
         res = (client if authed else anon_client).api_request(
             url, method.upper(), body=json.dumps(body).encode() if body is not None else None,
             extra_headers=hdrs, allow_unsafe=allow_unsafe)
@@ -287,7 +320,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                     f"The path {path[:120]!r} could change the request's host; it was not called.",
                                     "Use paths that start with '/' and contain no '//', '@' or '\\'."))
             continue
-        url, extra = build_request(base, path, params, resolve)
+        url, extra = build_request(base, path, params, resolve, examples)
         if origin_of(url) != site:
             continue
         body = None
@@ -338,19 +371,63 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                             "Bring the implementation and the specification back in line.",
                             evidence="; ".join(problems[:5])[:500]))
         secured = op.get("security", global_security)
-        if secured and method in SAFE and res.status_code < 400:
+        optional = isinstance(secured, list) and any(s == {} for s in secured)     # "{}" = anonymous allowed
+        if secured and not optional and method in SAFE and res.status_code < 400:
             anon, _ = call(method, url, extra)
             if anon.error is None and anon.status_code is not None and anon.status_code < 400:
-                auth.append(Finding("api_auth", "Protected operation answers without credentials", "API", HIGH, url,
-                                    f"{label} declares a security requirement but answered {anon.status_code} "
-                                    "to a request without any credentials.",
-                                    "Enforce authentication on every operation that declares it.",
-                                    evidence=f"Without credentials: HTTP {anon.status_code}"))
+                same = _same_data(anon.body, res.body)
+                if same:
+                    auth.append(Finding(
+                        "api_auth", "Protected operation answers without credentials", "API", HIGH, url,
+                        f"{label} declares a security requirement but answered {anon.status_code} with the same "
+                        "data to a request without any credentials.",
+                        "Enforce authentication on every operation that declares it.",
+                        evidence=f"Without credentials: HTTP {anon.status_code}, identical body"))
+                else:
+                    auth.append(Finding(
+                        "api_auth", "Protected operation also answers without credentials", "API", MEDIUM, url,
+                        f"{label} declares a security requirement but answered {anon.status_code} to a request "
+                        "without credentials (with different data). Either the operation is meant to be public "
+                        "(then document it) or authentication is missing.",
+                        "Enforce authentication, or declare anonymous access in the specification (security: [{}]).",
+                        evidence=f"Without credentials: HTTP {anon.status_code}, different body"))
+        # a deliberately wrong credential must be refused as well (a check that only looks at the header's form
+        # accepts it: blind benchmark, round 4)
+        if secured and not optional and method in SAFE and res.status_code < 400 and auth_headers and not any(
+                fi.url == url for fi in auth):
+            wrong = {k: ("Bearer webcheck-invalid-credential" if v.lower().startswith("bearer ")
+                         else "Basic d2ViY2hlY2s6aW52YWxpZA==" if v.lower().startswith("basic ")
+                         else "session=webcheck-invalid" if k.lower() == "cookie" else "webcheck-invalid-credential")
+                     for k, v in auth_headers.items()}
+            bad, _ = call(method, url, {**extra, **wrong}, record=True, forced_anon=True)
+            if bad.error is None and bad.status_code is not None and bad.status_code < 400 and \
+                    _same_data(bad.body, res.body):
+                auth.append(Finding("api_auth", "Protected operation accepts an invalid credential", "API", HIGH, url,
+                                    f"{label} answered {bad.status_code} with the protected data to a request with a "
+                                    "made-up credential, so the credential is not really checked.",
+                                    "Verify the credential's value (signature or exact match), not only its presence.",
+                                    evidence=f"Invalid credential: HTTP {bad.status_code}, same data"))
+        if secured and not optional and method in SAFE and res.status_code < 400 and cors_probes < 5 and not any(
+                fi.check_id == "cors" for fi in auth):
+            cors_probes += 1
+            from .security_extra import CORS_PROBE_ORIGIN
+            cr, _ = call(method, url, {**extra, **auth_headers, "Origin": CORS_PROBE_ORIGIN})
+            h = {k.lower(): v for k, v in (cr.headers or {}).items()} if cr.error is None else {}
+            if h.get("access-control-allow-origin") == CORS_PROBE_ORIGIN:
+                creds = h.get("access-control-allow-credentials", "").lower() == "true"
+                auth.append(Finding("cors", "API reflects any origin" + (" with credentials" if creds else ""), "API",
+                                    HIGH if creds else MEDIUM, url,
+                                    f"{label} echoed an arbitrary Origin in Access-Control-Allow-Origin"
+                                    + (" and allows credentials: any website can read signed-in API answers."
+                                       if creds else "."),
+                                    "Allow only known origins; never reflect the request's Origin.",
+                                    evidence=f"Origin: {CORS_PROBE_ORIGIN} → ACAO {h.get('access-control-allow-origin')}; "
+                                             f"credentials {h.get('access-control-allow-credentials', 'absent')}"))
         # malformed parameters: integers given text
         for p in params:
             schema = resolve(p.get("schema") or {"type": p.get("type")})
             if p.get("in") in ("query", "path") and schema.get("type") in ("integer", "number") and method in SAFE:
-                bad, _ = build_request(base, path, params, resolve, {p.get("name"): "not-a-number"})
+                bad, _ = build_request(base, path, params, resolve, {**(examples or {}), p.get("name"): "not-a-number"})
                 if origin_of(bad) != site:
                     break
                 r2, _ = call(method, bad, {**extra, **auth_headers})

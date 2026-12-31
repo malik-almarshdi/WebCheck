@@ -89,10 +89,10 @@ def audit(site_url: str, inventories: list[dict]) -> tuple[list[CheckResult], di
     for inv in inventories:
         for s in inv.get("scripts") or []:
             if s.get("src"):
-                scripts.setdefault(s["src"], s)
+                scripts.setdefault(s["src"], {**s, "_page": inv.get("_page")})
         for s in inv.get("styles") or []:
             if s.get("src"):
-                styles.setdefault(s["src"], s)
+                styles.setdefault(s["src"], {**s, "_page": inv.get("_page")})
         resources.update(r for r in inv.get("resources") or [] if isinstance(r, str))
         for k, v in (inv.get("libraries") or {}).items():
             libs.setdefault(k, {"version": v, "source": "runtime"})
@@ -113,11 +113,12 @@ def audit(site_url: str, inventories: list[dict]) -> tuple[list[CheckResult], di
         h = _host(src)
         if h and not _first_party(h, site) and not s.get("integrity"):
             third.append(Finding("third_party_assets", "Third-party script without integrity check", "Assets",
-                                 MEDIUM, site_url,
+                                 MEDIUM, s.get("_page") or site_url,
                                  f"A script is loaded from {h} without Subresource Integrity, so a compromise of "
                                  "that host would run its code on this site.",
                                  "Add integrity= and crossorigin= attributes, or self-host the script.",
-                                 evidence=src[:300], locations=[{"page": site_url, "where": f"<script src={src[:200]}>"}]))
+                                 evidence=src[:300], locations=[{"page": s.get("_page") or site_url,
+                                                                 "where": f"<script src={src[:200]}>"}]))
     for src, s in styles.items():
         h = _host(src)
         if h and not _first_party(h, site) and not s.get("integrity"):

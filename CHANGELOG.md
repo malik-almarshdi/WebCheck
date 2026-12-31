@@ -1,5 +1,16 @@
 # Changelog
 
+## Self-testing (`feature/self-testing`, 2026-12-30)
+
+WebCheck scanned itself in six rounds; method, results and limits in `docs/SELFTEST.md`.
+- New: `/api/openapi.json` (read-only operations), `selftest/` (launcher, driver, benchmark shop with a fixed
+  twin, independently written blind benchmark, scorers).
+- Fixed what WebCheck found in itself (ST-01..07, R5-1) and what the independent review found (SR-02..13).
+- Scanner: signed-in crawl and probes, JS/attribute reflection, more database error wording, exposed files,
+  open redirect, invalid-credential and CORS API checks, slow pages, error handling, responsive layout; fewer
+  false alarms.
+- Blind benchmark before tuning: 13/28 found, 0/12 hard negatives flagged.
+
 ## Integrated in `feature/m1-quality-platform` (2026-12-30)
 
 PRs #6 (`ac29aa3`), #7 (`6634822`) and #8 (`163cfad`) merged with merge commits, in that order, with the owner's

@@ -119,7 +119,10 @@ class Database:
                           # search_path pinned (final review Q-14): no schema, database or role setting can put
                           # another schema (e.g. one named after the role, or a view that bypasses RLS) first
                           "options": f"-c lock_timeout={LOCK_TIMEOUT_MS} -c statement_timeout={STATEMENT_TIMEOUT_MS} "
-                                     r"-c search_path=public,pg_temp"})
+                                     r"-c search_path=public,pg_temp "
+                                     # self-test: pages print stored times with a "UTC" label; a server or
+                                     # database time zone other than UTC made them show local time as UTC
+                                     r"-c TimeZone=UTC"})
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
         _databases.add(self)
 

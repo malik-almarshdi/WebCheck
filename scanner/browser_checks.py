@@ -26,6 +26,18 @@ def _host(u: str) -> str:
     return (urlsplit(u).hostname or "").lower()
 
 
+_SCOPE_ERRORS = ("ERR_TUNNEL_CONNECTION_FAILED", "ERR_PROXY_CONNECTION_FAILED", "ERR_NAME_NOT_RESOLVED",
+                 "ERR_CONNECTION_REFUSED", "ERR_BLOCKED_BY_CLIENT")
+
+
+def _out_of_scope_error(p: dict) -> bool:
+    """A navigation that ended on another host the egress policy refused (not the site's own failure)."""
+    err = _s(p.get("error"), 300)
+    final = _s(p.get("final_url"), 500) or _s(p.get("url"), 500)
+    return any(e in err for e in _SCOPE_ERRORS) and (
+        _host(final) != _host(_s(p.get("url"), 500)) or "://" in urlsplit(_s(p.get("url"), 500)).query)
+
+
 def navigation(data: dict) -> CheckResult:
     f = []
     for p in _pages(data):
@@ -34,6 +46,18 @@ def navigation(data: dict) -> CheckResult:
             f.append(Finding("browser_navigation", "Page outside the authorised scope", "Functional", INFO, url,
                              "The browser was not allowed to load this page (outside the website's scope).",
                              "Nothing to fix on the site; only authorised hosts are tested.", evidence="egress refused"))
+        elif p.get("error") and _out_of_scope_error(p):
+            f.append(Finding("browser_navigation", "Page left the authorised scope", "Functional", INFO, url,
+                             "Loading this page led outside the website being tested (for example a redirect to "
+                             "another site), so the browser was not allowed to follow it.",
+                             "Nothing to fix if the redirect is intended; see the open-redirect check otherwise.",
+                             evidence=_s(p.get("error"), 200)))
+        elif isinstance(p.get("status"), int) and p["status"] in (401, 403):
+            f.append(Finding("browser_navigation", f"Linked page refused to this account (HTTP {p['status']})",
+                             "Functional", LOW, url,
+                             f"A page linked from the site answered {p['status']} to the signed-in test account.",
+                             "Hide links to pages the user may not open, or check the role is right.",
+                             evidence=f"HTTP {p['status']}"))
         elif p.get("error"):
             f.append(Finding("browser_navigation", "Page failed to load in a browser", "Functional", HIGH, url,
                              f"A real browser could not load the page: {_s(p.get('error'), 200)}",
@@ -54,7 +78,9 @@ def console(data: dict) -> CheckResult:
     for p in _pages(data):
         url = _s(p.get("url"), 500)
         errs = [e for e in (p.get("page_errors") or []) if isinstance(e, str)]
-        cons = [c for c in (p.get("console") or []) if isinstance(c, dict) and c.get("type") == "error"]
+        # "Failed to load resource" repeats what the navigation and network checks already report
+        cons = [c for c in (p.get("console") or []) if isinstance(c, dict) and c.get("type") == "error"
+                and "Failed to load resource" not in _s(c.get("text"))]
         if errs:
             f.append(Finding("browser_console", "Uncaught JavaScript error", "Functional", MEDIUM, url,
                              f"{len(errs)} uncaught script error(s) on the page; first: {_s(errs[0], 200)}",
@@ -70,11 +96,14 @@ def console(data: dict) -> CheckResult:
 
 
 def network(data: dict) -> CheckResult:
-    f = []
+    f, outside = [], 0
     for p in _pages(data):
         url = _s(p.get("url"), 500)
         failed = [r for r in (p.get("failed_requests") or []) if isinstance(r, dict)
                   and "ERR_ABORTED" not in _s(r.get("error"))]
+        mine = [r for r in failed if _host(_s(r.get("url"), 500)) == _host(url)]
+        outside += len(failed) - len(mine)          # other hosts: refused by the test's egress policy, not broken
+        failed = mine
         bad = [r for r in (p.get("http_errors") or []) if isinstance(r, dict) and _s(r.get("url"), 500) != url]
         if failed:
             f.append(Finding("browser_network", "Page resources failed to load", "Functional", MEDIUM, url,
@@ -87,12 +116,17 @@ def network(data: dict) -> CheckResult:
                              f"({bad[0].get('status')})", "Fix or remove the broken resources.",
                              evidence="\n".join(f"{_s(r.get('url'), 200)} → {r.get('status')}" for r in bad[:5])))
     return CheckResult("browser_network", "Failed and broken page resources", "Functional",
-                       status_from_findings(f), "Requests made by the pages", f)
+                       status_from_findings(f), "Requests made by the pages"
+                       + (f"; {outside} request(s) to other hosts not loaded (outside the test scope)" if outside else ""),
+                       f)
 
 
 def forms(data: dict) -> tuple[CheckResult, CheckResult]:
     f, csrf, seen, count = [], [], set(), 0
-    for p in _pages(data):
+    login = data.get("login") if isinstance(data.get("login"), dict) else {}
+    extra = [{"url": login.get("page_url"), "final_url": login.get("page_url"), "inventory": login["inventory"]}] \
+        if isinstance(login.get("inventory"), dict) and login.get("page_url") else []
+    for p in [*extra, *_pages(data)]:
         url = _s(p.get("final_url") or p.get("url"), 500)
         inv = p.get("inventory") if isinstance(p.get("inventory"), dict) else {}
         for form in (inv.get("forms") or [])[:50]:
@@ -186,20 +220,72 @@ def access_control(data: dict, target: str, login_url: str | None) -> list[Check
     rows = [r for r in (data.get("restricted") or []) if isinstance(r, dict)]
     if not rows:
         return []
-    f = []
+    f, inconclusive = [], []
     for r in rows:
         path = _s(r.get("path"), 300)
         status, final = r.get("status"), _s(r.get("final_url"), 500)
         if r.get("error") or not isinstance(status, int):
+            inconclusive.append(path)                      # review SR-04: never silently counted as denied
             continue
+        # denied = an error status, or sent somewhere else (typically the sign-in page). A password field on the
+        # page itself is not a denial: a settings page can contain one (review SR-04)
         redirected_away = urlsplit(final).path.rstrip("/") != urlsplit(target.rstrip("/") + path).path.rstrip("/")
-        denied = status in (401, 403, 404) or r.get("password_field") or redirected_away or \
-            (login_url and final.startswith(login_url))
-        if not denied and status < 400:
+        denied = status in (401, 403, 404) or redirected_away
+        if not denied and 400 <= status:
+            inconclusive.append(path)
+        elif not denied:
             f.append(Finding("access_control", "Restricted page reachable with this role", "Security", HIGH,
                              target.rstrip("/") + path,
                              f"{path} is listed as off-limits for this credential but answered {status} with content.",
                              "Enforce the role check on the server for this page.",
                              evidence=f"HTTP {status}; text starts: {_s(r.get('text'), 120)!r}"))
-    return [CheckResult("access_control", "Role-specific access", "Security", status_from_findings(f),
-                        f"{len(rows)} restricted path(s) tried with this credential", f)]
+    if inconclusive:
+        f.append(Finding("access_control", "Restricted pages could not be checked", "Security", INFO, target,
+                         f"{len(inconclusive)} restricted path(s) gave an error or an unexpected answer, so access "
+                         "could not be decided: " + ", ".join(inconclusive[:5]),
+                         "Check these paths manually.", evidence=", ".join(inconclusive[:10])))
+    status = status_from_findings(f)
+    if inconclusive and status == "passed":
+        status = "warning"
+    return [CheckResult("access_control", "Role-specific access", "Security", status,
+                        f"{len(rows) - len(inconclusive)} of {len(rows)} restricted path(s) decided with this credential",
+                        f)]
+
+
+def responsive(data: dict) -> CheckResult | None:
+    pages = [p for p in _pages(data) if isinstance(p.get("mobile_overflow"), (int, float))]
+    if not pages:
+        return None
+    f = [Finding("responsive_layout", "Page wider than a phone screen", "Functional", LOW, _s(p.get("url"), 500),
+                 f"At a 390-pixel-wide viewport the page is {int(p['mobile_overflow'])} px wider than the screen, so "
+                 "people on phones must scroll sideways.",
+                 "Let wide elements (tables, code, images) wrap or scroll inside their own container.",
+                 evidence=f"overflow {int(p['mobile_overflow'])} px at 390 px")
+         for p in pages if p["mobile_overflow"] > 2]
+    return CheckResult("responsive_layout", "Responsive layout (phone width)", "Functional", status_from_findings(f),
+                       f"{len(pages)} page(s) checked at 390 px", f)
+
+
+def input_probes(data: dict) -> list[CheckResult]:
+    """Markers sent into signed-in pages' GET parameters by the browser (the HTTP probes cover public pages)."""
+    rows = [r for r in (data.get("input_probes") or []) if isinstance(r, dict)]
+    if not rows:
+        return []
+    xss = [Finding("xss_signed_in", "Input reflected without HTML encoding (signed-in page)", "Security", HIGH,
+                   _s(r.get("url"), 500), f"The parameter '{_s(r.get('param'), 60)}' was reflected into a signed-in "
+                   "page as markup (a harmless marker element appeared in the page). Script injection is likely; "
+                   "confirm manually.", "Encode output for its context and validate input.",
+                   evidence=f"parameter {_s(r.get('param'), 60)}", locations=[{"page": _s(r.get("url"), 500),
+                                                                             "where": f"query parameter {_s(r.get('param'), 60)}"}])
+           for r in rows if r.get("kind") == "reflection" and r.get("hit")]
+    sql = [Finding("sqli_signed_in", "Database error after a quote (signed-in page)", "Security", HIGH,
+                   _s(r.get("url"), 500), f"Adding a quote to '{_s(r.get('param'), 60)}' produced a database error on "
+                   "a signed-in page, a common sign of SQL injection. Confirm manually.",
+                   "Use parameterised queries and never show database errors.", evidence=_s(r.get("evidence"), 120))
+           for r in rows if r.get("kind") == "sql" and r.get("hit")]
+    n_x = sum(1 for r in rows if r.get("kind") == "reflection" and not r.get("error"))
+    n_s = sum(1 for r in rows if r.get("kind") == "sql" and not r.get("error"))
+    return [CheckResult("xss_signed_in", "Reflected input on signed-in pages", "Security", status_from_findings(xss),
+                        f"{n_x} parameter(s) probed in the browser", xss),
+            CheckResult("sqli_signed_in", "Database errors on signed-in pages", "Security", status_from_findings(sql),
+                        f"{n_s} parameter(s) probed in the browser", sql)]

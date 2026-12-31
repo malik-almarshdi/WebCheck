@@ -516,6 +516,11 @@ Remaining risks (Phases 5–9):
 | P5-04 | Info | Data-changing API tests use example bodies from the specification and can create or delete data on the target | Off by default; needs an admin, an explicit confirmation and is audited; use disposable environments |
 | P5-05 | Info | A form-login screenshot after sign-in is withheld when the page shows the username (it is treated as a secret) | Expected; the sign-in result is still recorded |
 
+## Self-testing results
+
+`docs/SELFTEST.md`. Accepted: HTTPS findings in the development lab (environmental), SR-11 (Low: `/healthz` and
+the OpenAPI document reveal version and queue state), production configuration not scanned (SR-14).
+
 ## Findings register (Low and Informational)
 
 From the independent review of PR #2, tracked in

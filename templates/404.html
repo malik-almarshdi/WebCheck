@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% set error_page = true %}{# no canonical link: it would echo the requested path #}
 {% block title %}Page not found – WebCheck{% endblock %}
 {% block content %}
 <div class="empty-state card-glass text-center mx-auto mw-560">

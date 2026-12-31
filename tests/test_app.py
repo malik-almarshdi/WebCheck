@@ -67,8 +67,11 @@ def test_no_consent_requirement_anywhere_in_codebase():
                     text = fh.read().lower()
                 if "consent" in text or "i own this website" in text or "permission to scan" in text:
                     offenders.append(os.path.relpath(os.path.join(folder, name), root))
-    # CHANGELOG.md may mention the removal as history; nothing else may mention consent.
-    assert [o for o in offenders if o != "CHANGELOG.md"] == [], offenders
+    # CHANGELOG.md may mention the removal as history. selftest/blind/blind_app.py is the
+    # independently written benchmark target (kept unchanged); its cookie-banner "consent" cookie is
+    # part of that site, not a step in WebCheck. Nothing else may mention consent.
+    allowed = {"CHANGELOG.md", os.path.join("selftest", "blind", "blind_app.py")}
+    assert [o for o in offenders if o not in allowed] == [], offenders
 
 
 def test_security_still_enforced_without_consent(client):

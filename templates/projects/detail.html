@@ -28,14 +28,14 @@
       <p class="muted small">Secrets are sealed on arrival and can never be read back; only scan workers open them, for this project's websites. Use test accounts only.</p>
       {% if not vault_ready %}<p class="text-warning small">The vault is not configured on this server (WEBCHECK_VAULT_KEY_DIR), so logins cannot be stored.</p>{% endif %}
       {% if credentials %}
-      <table class="table app-table align-middle" id="credentialsTable">
+      <div class="table-responsive"><table class="table app-table align-middle" id="credentialsTable">
         <thead><tr><th>Name</th><th>Kind</th><th>Fields</th><th>Last used</th>{% if can['credential.manage'] %}<th></th>{% endif %}</tr></thead>
         <tbody>{% for c in credentials %}
           <tr><td class="fw-semibold">{{ c.name }}</td><td class="small">{{ c.kind|replace('_', ' ') }}</td><td class="small muted">{{ c.fields|join(', ') }}</td>
             <td class="small muted">{{ (c.last_used_at or 'never')[:16]|replace('T', ' ') }}</td>
             {% if can['credential.manage'] %}<td class="text-end"><button class="btn btn-sm btn-outline-danger" data-api="DELETE {{ api }}/credentials/{{ c.id }}" data-confirm="Delete the login “{{ c.name }}”? Websites using it will scan without signing in.">Delete</button></td>{% endif %}</tr>
         {% endfor %}</tbody>
-      </table>
+      </table></div>
       {% else %}<p class="muted small">No logins stored.</p>{% endif %}
       {% if can['credential.manage'] and vault_ready %}
       <form data-api="POST {{ api }}/credentials" class="mt-2" id="newCredentialForm" autocomplete="off">
@@ -73,7 +73,7 @@
   <div class="col-lg-5">
     <section class="card-glass panel mb-4" id="projectMembers">
       <div class="section-label">Members</div>
-      <table class="table app-table align-middle small">
+      <div class="table-responsive"><table class="table app-table align-middle small">
         <tbody>{% for m in members %}
           <tr><td>{{ m.email }}</td>
             <td>{% if can['project.members.manage'] and m.role != 'owner' %}
@@ -84,7 +84,7 @@
               <button class="btn btn-sm btn-outline-danger" data-api="DELETE {{ api }}/members/{{ m.user_id }}" data-confirm="Remove {{ m.email }} from {{ project.name }}?">Remove</button>
               {% endif %}</td></tr>
         {% endfor %}</tbody>
-      </table>
+      </table></div>
       {% if can['project.members.manage'] and not project.personal %}
       <form data-api="POST {{ api }}/members" class="row g-2 align-items-end" id="addMemberForm">
         <div class="col-7"><label class="form-label" for="memail">E-mail of an existing account</label><input class="form-control" id="memail" name="email" type="email" required></div>

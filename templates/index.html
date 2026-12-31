@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block canonical %}{{ request.full_path.rstrip("?") }}{% endblock %}
 {% block content %}
 <div class="row g-4">
   <!-- ============ Main column ============ -->

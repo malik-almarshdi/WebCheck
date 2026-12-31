@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -214,6 +215,7 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
         sys.stdin.close()
         secrets += [v for k, v in cred.items() if k not in ("kind",) and isinstance(v, str) and len(v) >= 4
                     and k in SECRET_FIELDS]
+        IDENTIFIERS[:] = [v for k, v in cred.items() if k == "username" and isinstance(v, str) and len(v) >= 4]
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -231,11 +233,31 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
             if cred and job.get("target_origin"):
                 result["login"] = _authenticate(context, job, cred, out_dir, secrets)
                 cred = {}                                           # not kept for the rest of the run
-            for i, url in enumerate(job.get("pages", [])[: int(job.get("max_pages", 20))]):
+            queue = [u for u in job.get("pages", []) if isinstance(u, str)]
+            seen = {_page_key(u) for u in queue}
+            kinds: dict[str, int] = {}
+            i = 0
+            while queue and i < int(job.get("max_pages", 20)):
                 if time.monotonic() > deadline:
                     result["stopped"] = "time limit"
                     break
-                result["pages"].append(_visit(context, i, url, job, out_dir, secrets))
+                url = queue.pop(0)
+                rec = _visit(context, i, url, job, out_dir, secrets)
+                result["pages"].append(rec)
+                i += 1
+                if job.get("crawl") and job.get("target_origin"):          # signed-in, same-origin discovery
+                    for link in rec.get("links") or []:
+                        key = _page_key(link)
+                        if key in seen or not _crawlable(link, job["target_origin"]):
+                            continue
+                        seen.add(key)
+                        kind = _pattern(link)
+                        if kinds.get(kind, 0) >= PER_PATTERN:
+                            continue
+                        kinds[kind] = kinds.get(kind, 0) + 1
+                        queue.append(link.split("#", 1)[0])
+            if job.get("probe_inputs") and job.get("target_origin") and time.monotonic() < deadline:
+                result["input_probes"] = _probe_inputs(context, result["pages"], job, deadline)
             if job.get("restricted_paths") and job.get("target_origin"):
                 result["restricted"] = [_restricted(context, job, p) for p in job["restricted_paths"][:20]]
             result["cookies"] = [{"name": c["name"][:80], "domain": c["domain"][:200], "path": c["path"][:200],
@@ -258,6 +280,34 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
     return 0
 
 
+SKIP_LINK = re.compile(r"(log-?out|sign-?out|delete|remove|destroy|revoke|deactivate|unsubscribe|reset|download)", re.I)
+SKIP_EXT = re.compile(r"\.(pdf|zip|gz|tar|png|jpe?g|gif|svg|webp|ico|css|js|json|xml|txt|csv|xlsx?|docx?)(\?|$)", re.I)
+
+
+def _page_key(url: str) -> str:
+    return url.split("#", 1)[0].rstrip("/")
+
+
+_ID_SEGMENT = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|\d+)$", re.I)
+
+
+def _pattern(url: str) -> str:
+    """The page's route with ids replaced (/websites/<id>), query names without values: one kind of page."""
+    from urllib.parse import parse_qsl, urlsplit
+    p = urlsplit(url)
+    path = "/".join("{id}" if _ID_SEGMENT.match(seg) else seg for seg in p.path.split("/"))
+    return path + "?" + "&".join(sorted(k for k, _ in parse_qsl(p.query, keep_blank_values=True)))
+
+
+PER_PATTERN = 2          # pages of one kind visited at most (a list of 50 websites is not 50 kinds of page)
+
+
+def _crawlable(url: str, origin: str) -> bool:
+    """Same origin, an HTML-looking page, and nothing that sounds like an action (crawling only reads)."""
+    return (_origin(url) == origin.lower() and not SKIP_LINK.search(url) and not SKIP_EXT.search(url.split("#")[0])
+            and url.lower().startswith(("http://", "https://")))
+
+
 def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str]) -> dict:
     page = context.new_page()
     rec: dict = {"url": url, "console": [], "page_errors": [], "failed_requests": [], "http_errors": []}
@@ -278,6 +328,12 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
         rec["title"] = page.title()[:300]
         rec["links"] = page.eval_on_selector_all("a[href]", "els => els.slice(0, 500).map(e => e.href)")
         rec["inventory"] = page.evaluate(INVENTORY)
+        if job.get("responsive") and i < 15:                 # a phone-sized viewport: wider content overflows
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(150)
+            rec["mobile_overflow"] = page.evaluate(
+                "() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth)")
+            page.set_viewport_size({"width": 1280, "height": 900})
         if job.get("html", True):
             html = page.content()[:MAX_HTML]
             name = f"page-{i}.html"
@@ -287,25 +343,38 @@ def _visit(context, i: int, url: str, job: dict, out_dir: str, secrets: list[str
         if job.get("screenshots", True):
             rec.update(_screenshot(page, i, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - recorded per page
+        if "Download is starting" in str(exc):                 # a file link, not a page: downloads are refused
+            rec["download"] = True
+            return rec
         rec["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:300] if str(exc) else ''}"
     finally:
         page.close()
     return rec
 
 
+IDENTIFIERS: list[str] = []      # the sign-in name: blacked out where it shows, unlike a secret it does not withhold
+
+
 def _screenshot(page, i: int, job: dict, out_dir: str, secrets: list[str]) -> dict:
-    """Mask sensitive fields; withhold the screenshot if a registered secret is visible as text."""
+    """Mask sensitive fields; withhold the screenshot if a secret (password, token, value) is visible as text.
+
+    The sign-in name is shown on most signed-in pages ("Signed in as …"): withholding every such screenshot left
+    signed-in scans without visual evidence (self-test round 3), so it is blacked out instead."""
+    strong = [s for s in secrets if s not in IDENTIFIERS]
     if secrets:
         visible = page.evaluate("""() => document.body ? document.body.innerText : ''""") or ""
         values = page.evaluate("""() => Array.from(document.querySelectorAll('input:not([type=password]),textarea'))
                                    .map(e => e.value)""") or []
-        if any(s in visible or any(s in v for v in values) for s in secrets):
+        if any(s in visible or any(s in v for v in values) for s in strong):
             return {"screenshot_withheld": "a registered secret was visible on the page"}
+        for ident in IDENTIFIERS:                       # fields holding the name are masked too
+            page.evaluate("""(n) => document.querySelectorAll('input,textarea').forEach(e => {
+                               if ((e.value || '').includes(n)) e.setAttribute('data-webcheck-mask', '1'); })""", ident)
     selectors = ["input[type=password]", "[autocomplete*=password]", "[autocomplete*=cc-]", "[data-webcheck-mask]",
                  *job.get("mask_selectors", [])]
+    masks = [page.locator(sel) for sel in selectors] + [page.get_by_text(n, exact=False) for n in IDENTIFIERS]
     name = f"shot-{i}.png"
-    page.screenshot(path=os.path.join(out_dir, name), full_page=False,
-                    mask=[page.locator(sel) for sel in selectors], mask_color="#000000")
+    page.screenshot(path=os.path.join(out_dir, name), full_page=False, mask=masks, mask_color="#000000")
     return {"screenshot": name}
 
 
@@ -356,6 +425,11 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     out: dict = {"kind": kind, "url": login_url}
     try:
         page.goto(login_url, wait_until="load")
+        try:                                     # the sign-in page is checked like any other page (forms)
+            out["inventory"] = page.evaluate(INVENTORY)
+            out["page_url"] = page.url
+        except Exception:                        # noqa: BLE001
+            pass
         user_sel = cred.get("username_selector") or "input[type=email], input[name*=user i], input[name*=email i], input[type=text]"
         pass_sel = cred.get("password_selector") or "input[type=password]"
         page.locator(user_sel).first.fill(str(cred.get("username", "")))
@@ -367,12 +441,78 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         ok_sel = cred.get("success_selector")
         if ok_sel:
             out["ok"] = page.locator(ok_sel).count() > 0
-        else:                                   # no success marker: still on a page with a password field = failed
-            out["ok"] = page.locator("input[type=password]").count() == 0
+        else:
+            # no success marker: failed only if we are still on the sign-in page with its password field (an account
+            # page may have a "change password" field of its own: blind benchmark, round 4)
+            from urllib.parse import urlsplit as _u
+            still_there = _u(page.url).path.rstrip("/") == _u(login_url).path.rstrip("/")
+            out["ok"] = not (still_there and page.locator("input[type=password]").count() > 0)
         out.update(_screenshot(page, 900, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - reported
         out["ok"] = False
         out["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
+    finally:
+        page.close()
+    return out
+
+
+DB_ERRORS = re.compile(r"(SQL syntax.*MySQL|Warning.*mysql_|PostgreSQL.*ERROR|ERROR:\s+syntax error at or near|"
+                       r"unterminated quoted string|SQLite3?::|sqlite3\.OperationalError|ORA-\d{5}|"
+                       r"Microsoft OLE DB Provider for SQL Server|Unclosed quotation mark|SQLSTATE\[)", re.I)
+
+
+def _probe_targets(pages: list, origin: str) -> list[tuple[str, str]]:
+    """(url, parameter) pairs from the signed-in pages: their own query parameters and their GET forms' fields."""
+    from urllib.parse import parse_qsl, urlsplit
+    out, kinds = [], set()
+    for p in pages:
+        url = p.get("final_url") or p.get("url") or ""
+        if _origin(url) != origin.lower():
+            continue
+        for name, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)[:3]:
+            key = (_pattern(url), name)
+            if key not in kinds:
+                kinds.add(key)
+                out.append((url, name))
+        for form in ((p.get("inventory") or {}).get("forms") or [])[:5]:
+            if form.get("method") != "get" or _origin(form.get("action") or url) != origin.lower():
+                continue
+            for i in (form.get("inputs") or [])[:3]:
+                if i.get("name") and i.get("type") in ("text", "search", "email", "url", "number", "textarea", ""):
+                    key = (_pattern(form.get("action") or url), i["name"])
+                    if key not in kinds:
+                        kinds.add(key)
+                        out.append((form.get("action") or url, i["name"]))
+    return [(u, n) for u, n in out if not SKIP_LINK.search(u)][:12]
+
+
+def _probe_inputs(context, pages: list, job: dict, deadline: float) -> list[dict]:
+    """Harmless markers in signed-in pages' GET parameters (review SR-03): HTML metacharacters that must come back
+    encoded, and one quote that must not produce a database error. Only GET navigations, like the crawl."""
+    import secrets as _s
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    out = []
+    page = context.new_page()
+    try:
+        for url, name in _probe_targets(pages, job["target_origin"]):
+            if time.monotonic() > deadline:
+                break
+            p = urlsplit(url)
+            params = dict(parse_qsl(p.query, keep_blank_values=True))
+            tok = "wc" + _s.token_hex(4)
+            for kind, value in (("reflection", f'{tok}"><{tok}>'), ("sql", (params.get(name) or "1") + "'")):
+                probe = urlunsplit((p.scheme, p.netloc, p.path or "/", urlencode({**params, name: value}), ""))
+                rec = {"url": url, "param": name, "kind": kind}
+                try:
+                    page.goto(probe, wait_until="load")
+                    if kind == "reflection":
+                        rec["hit"] = bool(page.evaluate("(t) => !!document.querySelector(t)", tok))
+                    else:
+                        m = DB_ERRORS.search(page.content()[:200_000])
+                        rec["hit"], rec["evidence"] = bool(m), (m.group(0)[:120] if m else None)
+                except Exception as exc:                       # noqa: BLE001 - recorded
+                    rec["error"] = exc.__class__.__name__
+                out.append(rec)
     finally:
         page.close()
     return out
