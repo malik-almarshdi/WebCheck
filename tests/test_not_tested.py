@@ -225,3 +225,15 @@ def test_paths_beyond_the_read_limit_are_counted_and_listed():
     assert f"{MAX_PATHS + 3} operation(s)" in by["api_spec"].summary and "not read" in by["api_spec"].summary
     assert by["api_spec"].to_dict()["status"] == PASSED
     assert by["api_contract"].summary.startswith(f"{MAX_OPERATIONS} of {MAX_PATHS + 3} documented operation(s)")
+
+
+def test_huge_specification_keeps_the_api_log_bounded():
+    """N-1 (review of the FR-09 fix): unread operations are counted, but only the first MAX_UNREAD_LISTED listed."""
+    from scanner.api_tests import MAX_OPERATIONS, MAX_PATHS, MAX_UNREAD_LISTED
+    n = MAX_PATHS + MAX_UNREAD_LISTED + 40
+    checks, log = _run(_Api(_spec(n)))
+    assert len(log["operations"]) == MAX_PATHS + MAX_UNREAD_LISTED
+    assert log["operations_documented"] == n and log["operations_not_listed"] == 40
+    by = {c.check_id: c for c in checks}
+    assert by["api_contract"].summary.startswith(f"{MAX_OPERATIONS} of {n} documented operation(s)")
+    assert f"{n - MAX_OPERATIONS} other operation(s) not executed" in by["api_contract"].summary

@@ -147,6 +147,8 @@ def _param_value(p: dict, resolve):
 
 
 MAX_PATHS = 500                      # paths read from a specification; the rest are listed as not read (FR-09)
+MAX_UNREAD_LISTED = 3500             # unread operations listed one by one (500 paths × 7 methods); the rest only
+                                     # counted, so a huge specification cannot make the API log too big to keep (N-1)
 
 
 def operations(doc: dict):
@@ -559,9 +561,11 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                 break
     for path, method, _op, _p in ops[MAX_OPERATIONS:]:           # after the ones that ran, in specification order
         op_record(path, method, False, reason=f"over the limit of {MAX_OPERATIONS} operations per scan")
-    for path, method in unread:
+    for path, method in unread[:MAX_UNREAD_LISTED]:
         op_record(path, method, False, reason=f"under a path beyond the first {MAX_PATHS} of the specification; "
                                               "not read")
+    log["operations_documented"] = documented
+    log["operations_not_listed"] = max(0, len(unread) - MAX_UNREAD_LISTED)       # counted, not listed
     # unknown path
     probe = f"{base}/webcheck-nonexistent-{secrets.token_hex(4)}"
     r404, _ = call("get", probe, auth_headers)
@@ -582,9 +586,9 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                   "An error response contains a stack trace or debug output.",
                                   "Return generic error bodies; log details server-side.", evidence=m.group(0)[:120]))
     log["skipped_unsafe"] = skipped_unsafe
-    not_run = sum(1 for o in log["operations"] if not o["executed"])
+    not_run = sum(1 for o in log["operations"] if not o["executed"]) + log["operations_not_listed"]
     other = not_run - skipped_unsafe                     # includes requests that got no answer
-    executed = len(log["operations"]) - not_run
+    executed = sum(1 for o in log["operations"] if o["executed"])
     note = f"{executed} of {documented} documented operation(s) called" + \
         (f"; {skipped_unsafe} data-changing operation(s) not run (not authorised)" if skipped_unsafe else "") + \
         (f"; {other} other operation(s) not executed (see the API log)" if other else "")

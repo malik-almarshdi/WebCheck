@@ -38,7 +38,7 @@
       {% if extended.api.operations %}<details class="api-ops"><summary>Operations tested and not executed</summary>
         <div class="tbl"><table class="table compact"><thead><tr><th>Operation</th><th>Result</th></tr></thead><tbody>
         {% for o in extended.api.operations %}<tr><td><code>{{ o.operation }}</code></td><td>{% if o.executed %}Tested{% if o.status %} (HTTP {{ o.status }}){% endif %}{% if o.reason %} — {{ o.reason }}{% endif %}{% else %}<strong>Not executed</strong> — {{ o.reason }}{% endif %}</td></tr>{% endfor %}
-        </tbody></table></div>{% if extended.api.operations_not_listed %}<p class="muted">{{ extended.api.operations_not_listed }} further operation(s) not listed (over the per-scan limit, not executed).</p>{% endif %}</details>{% endif %}{% else %}Not configured{% endif %}</td></tr>
+        </tbody></table></div>{% if extended.api.operations_not_listed %}<p class="muted">{{ extended.api.operations_not_listed }} further operation(s) not listed here (none of them executed; over the per-scan limits).</p>{% endif %}</details>{% endif %}{% else %}Not configured{% endif %}</td></tr>
     <tr><th>Method</th><td>{{ methodology }}</td></tr>
   </table></div>
 

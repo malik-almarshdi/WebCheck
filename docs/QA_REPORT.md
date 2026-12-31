@@ -371,3 +371,9 @@ before PR #9:
 
 No request, probe or limit changed: only the status and what the report says. Regression tests:
 `tests/test_not_tested.py` (both mutation-checked).
+
+The independent confirmation of this fix accepted it and found that it added one problem (N-1, Low): every
+unread operation got its own entry, so a huge specification could make the API log larger than the 10 MiB
+evidence limit and the scan would lose that evidence. Unread operations are now listed up to 3,500 (the old
+bound, 500 paths × 7 methods) and the rest only counted; a 266,000-operation specification gives a 0.9 MB log.
+The report's note for unlisted operations was reworded (N-2). Both have tests; the cap is mutation-checked.
