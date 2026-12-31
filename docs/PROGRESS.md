@@ -134,7 +134,8 @@ Branch from `feature/m1-quality-platform` (`2b76011`). Done:
   0024).
 * Real-site browser testing under the owner's conditions, enforced in code (migration 0025,
   `WEBCHECK_BROWSER_TESTING=authorized`); independent review NR-01..NR-10: two Medium (NR-01 HTTP probes, NR-02
-  form-login origin) and the Lows fixed; Info accepted or documented.
+  form-login origin) and the Lows fixed; Info accepted or documented; re-review RV-01..RV-05: approve, RV-01 and
+  RV-05 (redirect leaks) fixed. Report: `docs/PRODUCTION_READINESS.md`.
 * Deployment files (`deploy/`), operations and user documentation, production-configuration check (51/51, with
   the real nginx and gunicorn configuration), backup/restore drill and upgrade/rollback at schema 0025.
 

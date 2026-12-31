@@ -16,11 +16,11 @@ PASS  without e-mail the one-time link uses WEBCHECK_PUBLIC_URL
 PASS  an invited person creates their account with registration closed
 PASS  a loopback website is refused  [Private, loopback, link-local and reserved IP addresses cannot be scanned.]
 PASS  an unapproved private target is not scanned (SSRF policy in production)  [refused: {"ok":false,"error":"This host resolves to a private or internal network address and cannot be scann]
-PASS  an internal target is requested by a project member  [{"ok":true,"target":{"id":"95e3aaa0-de7b-4ee8-89fb-bac4c5ff40da","project_id":"b55f13cd-38f9-4a05-bcbf-213d33e5b108","ho]
+PASS  an internal target is requested by a project member  [{"ok":true,"target":{"id":"e5921c04-81ce-4b6b-8a8f-0324d1011582","project_id":"397e95d8-5452-4f08-be9f-c0d28eaeec92","ho]
 PASS  the requester cannot approve their own target (two-person rule)  [403]
 PASS  a second administrator approves the target  [200]
-PASS  an approved internal target is still refused by the HTTP scanner (approvals widen only the browser's egress; real-target browser runs are off in production)  [{"ok":false,"error":"This host resolves to a private or internal network address and cannot be scann]
-PASS  a public website is added  [{"ok":true,"website":{"id":"b8a36a81-04e8-49f3-874a-f3c8a6f227fb","name":"shop.webcheck-lab.example.]
+PASS  an approved internal target is still refused by the HTTP scanner (approvals widen only the browser's egress; this check's server runs without browser testing)  [{"ok":false,"error":"This host resolves to a private or internal network address and cannot be scann]
+PASS  a public website is added  [{"ok":true,"website":{"id":"51520284-36cf-40fe-ab51-1ffc440e8ba6","name":"shop.webcheck-lab.example.]
 PASS  the public website is scanned by the worker (production SSRF policy unchanged)  [status=completed findings=16]
 PASS  HTML and PDF reports  [pdf 60100 bytes]
 PASS  audit trail: report downloads, invitation, target decision, sign-ins (SEC-10)  [account.register, admin.grant, auth.login, auth.mfa_enable, auth.mfa_verify, authz.denied, member.invite, member.invite_accept, project.create, report.download,]
@@ -37,7 +37,7 @@ PASS  worker stops cleanly on SIGTERM  [exit 0]
 35 of 35 checks passed
 NOTE  proxy: nginx 1.24.0 here: 'http2 on;' rendered as 'listen ... http2' (production pins nginx 1.28; a host install needs nginx >= 1.25.1)
 NOTE  proxy: no IPv6 on this kernel: IPv6 listeners dropped
-PASS  proxy: nginx -t on the rendered deploy/nginx/nginx.conf  [nginx: configuration file /tmp/tmp.HPzuVUgDSh/prodproxy/nginx.conf test is successful]
+PASS  proxy: nginx -t on the rendered deploy/nginx/nginx.conf  [nginx: configuration file /tmp/tmp.2lJ38A2hV4/prodproxy/nginx.conf test is successful]
 PASS  proxy: port 8080 redirects to HTTPS with 308  [308 https://localhost/login?next=/x]
 PASS  proxy: container health location answers on loopback (204)  [204]
 PASS  proxy: unknown host name: no TLS handshake
@@ -55,4 +55,4 @@ PASS  proxy: public /healthz passes through  [{"ok":true,"status":"ok"}
 ]
 PASS  proxy: POST /login rate limited by the proxy (429 after the burst, nginx's own page)  [400 400 400 400 400 400 429 429 429]
 PASS  proxy: access log has no one-time tokens or query strings  [18 lines]
-PASS  proxy: a client's X-Forwarded-For / X-Real-IP does not reach the app (XFF is the proxy-seen address)  [127.0.0.1 via 127.0.0.1 "GET /webcheck-spoof-probe HTTP/1.1" 404 3035 2ms "curl/8.5.0"]
+PASS  proxy: a client's X-Forwarded-For / X-Real-IP does not reach the app (XFF is the proxy-seen address)  [127.0.0.1 via 127.0.0.1 "GET /webcheck-spoof-probe HTTP/1.1" 404 3035 1ms "curl/8.5.0"]

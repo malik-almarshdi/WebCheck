@@ -22,7 +22,8 @@ Installation `docs/INSTALL.md` · production deployment `docs/DEPLOYMENT.md` · 
 `docs/CONFIGURATION.md` · administrators `docs/ADMIN_GUIDE.md` · users `docs/USER_GUIDE.md` · troubleshooting
 `docs/TROUBLESHOOTING.md` · backup and recovery `docs/BACKUP_RECOVERY.md` · incidents
 `docs/INCIDENT_RESPONSE.md` · security policy `docs/SECURITY_POLICY.md` (design and reviews: `docs/SECURITY.md`) ·
-upgrades `docs/UPGRADE.md` · monitoring `docs/MONITORING.md` · operations `docs/OPERATIONS.md`.
+upgrades `docs/UPGRADE.md` · monitoring `docs/MONITORING.md` · operations `docs/OPERATIONS.md` · what still prevents
+a production release `docs/PRODUCTION_READINESS.md`.
 
 ## Overview
 

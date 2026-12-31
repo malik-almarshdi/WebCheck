@@ -179,7 +179,7 @@ def main() -> int:
     check("a second administrator approves the target", ok.status_code == 200, str(ok.status_code))
     w = a1.post(BASE + "/api/websites", json={"url": SITE, "project_id": pid})
     check("an approved internal target is still refused by the HTTP scanner (approvals widen only the browser's "
-          "egress; real-target browser runs are off in production)", w.status_code == 400, w.text[:100])
+          "egress; this check's server runs without browser testing)", w.status_code == 400, w.text[:100])
     w = a1.post(BASE + "/api/websites", json={"url": PUBLIC_SITE, "project_id": pid})
     wid = w.json().get("website", {}).get("id")
     check("a public website is added", bool(wid), w.text[:100])
