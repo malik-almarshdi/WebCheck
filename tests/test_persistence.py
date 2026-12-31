@@ -1,4 +1,5 @@
 """M1.2: persistent scan storage, restart survival, session isolation and recovery (PostgreSQL)."""
+from _monitor import MONITORING_TOKEN  # noqa: E402,I001
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -18,7 +19,7 @@ OPTS = {"max_pages": 4, "max_depth": 1}
 
 def _make_app(db, tmp_path, **env):
     from app import create_app
-    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
+    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1", "WEBCHECK_MONITORING_TOKEN": MONITORING_TOKEN,
                                   "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_DATABASE_URL": db.url, **env}),
                    start_background=False)
     a.config.update(TESTING=True, REPORTS_DIR=str(tmp_path / "reports"))
@@ -295,9 +296,13 @@ def test_maintenance_errors_are_contained(apps, db, monkeypatch):
 def test_healthz_reports_the_database(apps, db, monkeypatch):
     app = apps()
     c = app.test_client()
-    assert c.get("/healthz").get_json()["database"] == "ok"
+    from _monitor import AUTH
+    assert c.get("/healthz/details", headers=AUTH).get_json()["database"] == "ok"
+    assert c.get("/healthz").get_json() == {"ok": True, "status": "ok"}          # SEC-12: nothing more in public
     monkeypatch.setattr(app.extensions["webcheck_db"], "ping", lambda: False)
     r = c.get("/healthz")
+    assert r.status_code == 503 and r.get_json() == {"ok": False, "status": "unavailable"}
+    r = c.get("/healthz/details", headers=AUTH)
     assert r.status_code == 503 and r.get_json() == {"ok": False, "version": r.get_json()["version"],
                                                      "database": "unavailable"}
 

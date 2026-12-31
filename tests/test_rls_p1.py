@@ -5,6 +5,7 @@ RLS, as PostgreSQL does for table owners.
 The key test: with the application's own project filters deliberately removed (a simulated query
 bug), the database still returns no other project's rows.
 """
+from _monitor import MONITORING_TOKEN  # noqa: E402,I001
 import re
 import time
 
@@ -25,7 +26,7 @@ def _engine(url):
 
 def _app(db_url, tmp_path, name, **env):
     from app import create_app
-    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
+    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1", "WEBCHECK_MONITORING_TOKEN": MONITORING_TOKEN,
                                   "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_DATABASE_URL": db_url, **env}),
                    start_background=False)
     a.config.update(TESTING=True, REPORTS_DIR=str(tmp_path / name))
@@ -230,7 +231,8 @@ def test_membership_history_is_recorded_by_the_database(rls_app, db, site):
     ana = _register(rls_app, "ana@example.com")
     _register(rls_app, "bob@example.com")
     pid = ana.post("/api/projects", json={"name": "T"}).get_json()["project"]["id"]
-    ana.post(f"/api/projects/{pid}/members", json={"email": "bob@example.com", "role": "viewer"})
+    from test_auth import invite
+    invite(rls_app, ana, pid, "bob@example.com", "viewer")
     with db.session() as s:
         bob = str(s.scalar(text("select id from users where email = 'bob@example.com'")))
         ana_id = str(s.scalar(text("select id from users where email = 'ana@example.com'")))
@@ -239,7 +241,9 @@ def test_membership_history_is_recorded_by_the_database(rls_app, db, site):
     with db.session() as s:
         rows = s.execute(text("select event, role, actor_id::text from project_membership_events "
                               "where project_id = :p and user_id = :u order by id"), {"p": pid, "u": bob}).all()
-    assert [tuple(r) for r in rows] == [("add", "viewer", ana_id), ("role_change", "tester", ana_id),
+    # SEC-04: the member joins by accepting the invitation, so the database records them as the actor of the add
+    # (the inviter is in the audit trail's member.invite event)
+    assert [tuple(r) for r in rows] == [("add", "viewer", bob), ("role_change", "tester", ana_id),
                                         ("remove", "tester", ana_id)]
 
 

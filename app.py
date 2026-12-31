@@ -5,6 +5,7 @@ report rendering in ``reporting/``.
 """
 from __future__ import annotations
 
+import hmac
 import io
 import logging
 import os
@@ -136,6 +137,15 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         app.extensions["webcheck_targets"] = TargetService(db, audit)
         from webcheck.auth import AuthService, create_blueprint
         app.extensions["webcheck_auth"] = AuthService(db, settings.secret_key, audit=audit)
+        from webcheck.identity import IdentityService
+        from webcheck.mailer import Mailer
+        app.extensions["webcheck_mailer"] = Mailer(settings)
+        app.extensions["webcheck_identity"] = IdentityService(db, settings, audit=audit,
+                                                              mailer=app.extensions["webcheck_mailer"],
+                                                              auth=app.extensions["webcheck_auth"])
+        if settings.oidc_issuer:
+            from webcheck.oidc import OidcClient
+            app.extensions["webcheck_oidc"] = OidcClient(settings)
         app.register_blueprint(create_blueprint(settings))
         from webcheck.web_projects import bp as projects_bp
         app.register_blueprint(projects_bp)
@@ -407,15 +417,39 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
 
     @app.get("/api/openapi.json")
     def openapi_document():
-        """WebCheck's own read-only API description (public: it lists routes, never data)."""
+        """WebCheck's own read-only API description. SEC-12: only for signed-in users when sign-in is required
+        (it lists every route, which helps an attacker map the application)."""
         from webcheck.openapi import document
         if store is None:
             abort(404)                          # without the platform there is no such API
+        if settings.require_login and not user_id():
+            return api_error("Sign in to read the API description.", 401)
         return jsonify(document("/", anonymous_scans=not settings.require_login,
                                 cookie_name=app.config["SESSION_COOKIE_NAME"]))
 
+    def monitoring_allowed() -> bool:
+        """SEC-12: the detailed health and the metrics are for the operator's monitoring (a bearer token,
+        WEBCHECK_MONITORING_TOKEN, compared in constant time) or a signed-in platform administrator."""
+        token = settings.monitoring_token
+        given = request.headers.get("Authorization", "")
+        if token and given.startswith("Bearer ") and hmac.compare_digest(given[7:].strip().encode(), token.encode()):
+            return True
+        user = g.get("user")
+        return bool(user is not None and user.is_platform_admin)
+
     @app.get("/healthz")
     def health():
+        """Public liveness and readiness: only whether the service can answer (SEC-12: no version, queue or
+        worker details for anonymous callers; those are at /healthz/details and /metrics)."""
+        if store is None:
+            return jsonify({"ok": True, "status": "ok"})
+        db_ok = store.db.ping()
+        return jsonify({"ok": db_ok, "status": "ok" if db_ok else "unavailable"}), (200 if db_ok else 503)
+
+    @app.get("/healthz/details")
+    def health_details():
+        if not monitoring_allowed():
+            return api_error("Not authorised.", 401)
         if store is None:
             return jsonify({"ok": True, "version": __version__})
         db_ok = store.db.ping()
@@ -434,6 +468,23 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
             except Exception:
                 body["workers"] = None
         return jsonify(body), (200 if db_ok else 503)
+
+    @app.get("/metrics")
+    def metrics():
+        """Prometheus text format for the operator's monitoring (docs/MONITORING.md). Gauges read from the
+        database at scrape time, so every process answers the same."""
+        if not monitoring_allowed():
+            return api_error("Not authorised.", 401)
+        lines = ["# HELP webcheck_up 1 when this process answers.", "# TYPE webcheck_up gauge", "webcheck_up 1",
+                 "# HELP webcheck_info Build information.", "# TYPE webcheck_info gauge",
+                 f'webcheck_info{{version="{__version__}"}} 1']
+        if store is not None:
+            from webcheck.metrics import database_metrics
+            lines += database_metrics(store.db)
+        resp = app.make_response("\n".join(lines) + "\n")
+        resp.headers["Content-Type"] = "text/plain; version=0.0.4; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     # ---- API --------------------------------------------------------------------------
     @app.post("/api/scan")
@@ -517,6 +568,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         stamp = result["started_at"][:19].replace(":", "").replace("-", "")
         filename = f"webcheck-report-{host}-{stamp}.pdf"
 
+        audit_report(scan, "pdf")
         buf = io.BytesIO()
         generate_pdf(result, buf, **report_extras(scan))
         data = buf.getvalue()
@@ -526,6 +578,22 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=True,
                          download_name=filename, max_age=0)
 
+    def audit_report(scan: dict, fmt: str) -> None:
+        """SEC-10: every report opened or downloaded by a signed-in user is in the audit trail."""
+        if store is None or not user_id():
+            return
+        project_id = None
+        if scan.get("website_id"):
+            site = None
+            try:
+                site = app.extensions["webcheck_websites"].get(user_id(), scan["website_id"])
+            except (LookupError, DatabaseError):
+                pass
+            project_id = site.get("project_id") if isinstance(site, dict) else getattr(site, "project_id", None)
+        app.extensions["webcheck_audit"].record_now(
+            actor_id=user_id(), action="report.download", project_id=project_id, target_type="scan",
+            target_id=scan["id"], details={"format": fmt, "website_id": scan.get("website_id")})
+
     def report_extras(scan: dict) -> dict:
         """Comparison, reviews and evidence for a stored website scan (Phase 9); empty without a database."""
         out = {"org_name": settings.org_name, "scan_id": scan["id"],
@@ -533,7 +601,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         if store is None or not user_id():
             return out
         try:
-            out["evidence"] = app.extensions["webcheck_evidence"].list(scan["id"], user_id()) or []
+            items = app.extensions["webcheck_evidence"].list(scan["id"], user_id())
+            out["evidence"] = items if isinstance(items, list) else []       # RESTRICTED (SEC-03): not listed
             if scan.get("website_id"):
                 from webcheck.reviews import ReviewService, annotate
                 sites = app.extensions["webcheck_websites"]
@@ -551,6 +620,7 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         scan = find_scan(scan_id, include_result=True)
         if not scan or scan.get("result") is None:
             abort(404)
+        audit_report(scan, "html")
         ctx = report_context(scan["result"], **report_extras(scan))
         resp = app.make_response(render_template("report.html", **ctx))
         resp.headers["Content-Disposition"] = "inline"

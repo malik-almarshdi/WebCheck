@@ -55,6 +55,9 @@ PERMISSIONS: dict[str, str] = {
     "environment.view": "viewer",
     "environment.manage": "admin",
     "evidence.view": "viewer",
+    # SEC-03 / decision D-11: evidence captured while signed in with the project's credential (screenshots,
+    # page HTML of signed-in pages) can show what the credential sees, so viewers cannot open it
+    "evidence.view_authenticated": "tester",
     "project.retention": "owner",
     # Phase 4
     "credential.view": "tester",

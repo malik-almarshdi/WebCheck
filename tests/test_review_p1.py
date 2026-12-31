@@ -152,7 +152,8 @@ def test_embedded_workers_on_the_app_role_are_reported(db, app_role_url, tmp_pat
         a = _app(app_role_url, tmp_path, "blind", WEBCHECK_EMBEDDED_WORKERS="2")
     try:
         assert any(getattr(r, "event", "") == "embedded_workers_blind" for r in caplog.records)
-        body = a.test_client().get("/healthz").get_json()
+        from _monitor import AUTH
+        body = a.test_client().get("/healthz/details", headers=AUTH).get_json()
         assert "cannot see the queue" in body.get("warning", "")
     finally:
         a.extensions["webcheck_jobs"].shutdown(timeout=10)

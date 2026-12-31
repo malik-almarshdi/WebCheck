@@ -1,4 +1,5 @@
 """M1.3: registration, sign-in, sessions, CSRF and user data isolation (PostgreSQL)."""
+from _monitor import MONITORING_TOKEN  # noqa: E402,I001
 import io
 import re
 import threading
@@ -24,7 +25,7 @@ def make_app(db, tmp_path, **env):
             from webcheck.vault import generate_key
             generate_key(str(keys), key_id="dev-test", dev=True)
         env["WEBCHECK_VAULT_KEY_DIR"] = str(keys)
-    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
+    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1", "WEBCHECK_MONITORING_TOKEN": MONITORING_TOKEN,
                                   "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_DATABASE_URL": db.url, **env}),
                    start_background=False)
     a.config.update(TESTING=True, REPORTS_DIR=str(tmp_path / "reports"))
@@ -53,6 +54,21 @@ def register(client, email="ana@example.com", password=PASSWORD, confirm=None):
 
 def login(client, email="ana@example.com", password=PASSWORD, **extra):
     return client.post("/login", data={"csrf_token": token(client), "email": email, "password": password, **extra})
+
+
+def invite(app, manager, pid, email, role):
+    """Add a member the production way (SEC-04): the manager invites, the person (an existing account with the
+    test password) signs in in a fresh client and accepts. Returns the invitation response."""
+    from urllib.parse import urlsplit
+    r = manager.post(f"/api/projects/{pid}/members", json={"email": email, "role": role})
+    if r.status_code != 202:
+        return r
+    path = urlsplit(r.get_json()["invitation"]["link"]).path
+    c = app.test_client()
+    assert login(c, email=email).status_code == 302
+    accepted = c.post(path, data={"csrf_token": token(c, path)})
+    assert accepted.status_code == 302, accepted.get_data(as_text=True)[:500]
+    return r
 
 
 def logout(client, **extra):

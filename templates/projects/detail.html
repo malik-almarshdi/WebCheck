@@ -87,10 +87,17 @@
       </table></div>
       {% if can['project.members.manage'] and not project.personal %}
       <form data-api="POST {{ api }}/members" class="row g-2 align-items-end" id="addMemberForm">
-        <div class="col-7"><label class="form-label" for="memail">E-mail of an existing account</label><input class="form-control" id="memail" name="email" type="email" required></div>
+        <div class="col-7"><label class="form-label" for="memail">E-mail address</label><input class="form-control" id="memail" name="email" type="email" required></div>
         <div class="col-5"><label class="form-label" for="mrole">Role</label><select class="form-select" id="mrole" name="role">{% for r in roles if r != 'owner' %}<option value="{{ r }}" {% if r == 'tester' %}selected{% endif %}>{{ r|capitalize }}</option>{% endfor %}</select></div>
-        <div class="col-12"><button class="btn btn-outline-light w-100" type="submit">Add member</button></div>
+        <div class="col-12"><button class="btn btn-outline-light w-100" type="submit">Invite</button></div>
       </form>
+      {% if invitations %}
+      <div class="section-label mt-3">Open invitations</div>
+      <div class="table-responsive"><table class="table app-table align-middle small mb-0"><tbody>
+        {% for i in invitations %}<tr><td>{{ i.email }}</td><td>{{ i.role|capitalize }}</td>
+          <td class="text-nowrap">{% if i.expired %}expired{% else %}until {{ i.expires_at[:10] }}{% endif %}</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" data-api="DELETE {{ api }}/invitations/{{ i.id }}" data-confirm="Withdraw the invitation for {{ i.email }}?">Withdraw</button></td></tr>{% endfor %}
+      </tbody></table></div>{% endif %}
       <p class="muted small mt-2 mb-0">Viewers see results; testers start scans and review findings; admins manage websites, logins and test settings; the owner also manages members and retention.</p>
       {% elif project.personal %}<p class="muted small mb-0">A personal project has only you. Create a project to work with others.</p>{% endif %}
     </section>

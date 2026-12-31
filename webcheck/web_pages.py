@@ -63,6 +63,8 @@ def project_page(project_id):
                                              "audit.view", "website.create", "credential.view")},
         "roles": ROLE_ORDER, "credential_kinds": KINDS,
         "members": _section(lambda: _ext("webcheck_projects").members(uid, pid), []),
+        "invitations": _section(lambda: _ext("webcheck_identity").invitations(uid, pid), [])
+        if allows(role, "project.members.manage") else [],
         "credentials": _section(lambda: _ext("webcheck_credentials").list(uid, pid)) if allows(role, "credential.view")
         else None,
         "environments": _section(lambda: _ext("webcheck_environments").list(uid, pid), []),

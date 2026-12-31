@@ -58,6 +58,25 @@ class Settings:
     # reports, off by default. A company name here is a presentation setting, not a statement of adoption.
     brand_suffix: str | None = None
     brand_tagline: str | None = None
+    # ---- production readiness: monitoring, e-mail, identity --------------------------------------------
+    monitoring_token: str | None = field(default=None, repr=False)   # WEBCHECK_MONITORING_TOKEN (SEC-12)
+    public_url: str | None = None          # WEBCHECK_PUBLIC_URL: the https:// address used in e-mailed links
+    mail_backend: str = "none"             # none | smtp | file (file: development only)
+    mail_from: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = field(default=None, repr=False)
+    smtp_tls: str = "starttls"             # starttls | tls | none (none refused in production)
+    mail_dir: str | None = None            # file backend: one .eml per message
+    require_mfa: str = "off"               # off | admins | all (production default: admins)
+    password_login: bool = True            # WEBCHECK_PASSWORD_LOGIN=0 when single sign-on is mandatory
+    oidc_issuer: str | None = None
+    oidc_client_id: str | None = None
+    oidc_client_secret: str | None = field(default=None, repr=False)
+    oidc_allowed_domains: tuple = ()
+    oidc_auto_create: bool = False
+    oidc_label: str = "Single sign-on"
     extra_ca_file: str | None = None   # WEBCHECK_EXTRA_CA_FILE: one more CA trusted when scanning (never "verify off")
     tls_cert: str | None = None        # WEBCHECK_TLS_CERT / WEBCHECK_TLS_KEY: the development server serves HTTPS
     tls_key: str | None = field(default=None, repr=False)
@@ -325,5 +344,90 @@ def load_settings(environ=None) -> Settings:
         extra_ca_file=extra_ca,
         tls_cert=tls_cert,
         tls_key=tls_key,
+        **_identity_settings(environ, production, warnings),
         warnings=tuple(warnings),
     )
+
+
+MAIL_BACKENDS = ("none", "smtp", "file")
+MFA_POLICIES = ("off", "admins", "all")
+SMTP_TLS = ("starttls", "tls", "none")
+MIN_MONITORING_TOKEN = 32
+
+
+def _identity_settings(environ, production: bool, warnings: list) -> dict:
+    """Monitoring, e-mail, MFA and single sign-on settings (production readiness). Validated here so a
+    wrong value stops the start-up with a clear message."""
+    def get(k):
+        return (environ.get(k) or "").strip() or None
+
+    out: dict = {}
+    token = get("WEBCHECK_MONITORING_TOKEN")
+    if token and len(token) < MIN_MONITORING_TOKEN:
+        msg = f"WEBCHECK_MONITORING_TOKEN is shorter than {MIN_MONITORING_TOKEN} characters."
+        if production:
+            raise ConfigError(msg)
+        warnings.append(msg)
+    out["monitoring_token"] = token
+
+    public_url = get("WEBCHECK_PUBLIC_URL")
+    if public_url:
+        public_url = public_url.rstrip("/")
+        if not re.match(r"^https?://[^/\s?#]+$", public_url):
+            raise ConfigError("WEBCHECK_PUBLIC_URL must be a scheme and host only, e.g. https://webcheck.example.com")
+        if production and not public_url.startswith("https://"):
+            raise ConfigError("WEBCHECK_PUBLIC_URL must use https:// in production.")
+    out["public_url"] = public_url
+
+    backend = (get("WEBCHECK_MAIL_BACKEND") or "none").lower()
+    if backend not in MAIL_BACKENDS:
+        raise ConfigError(f"WEBCHECK_MAIL_BACKEND must be one of {', '.join(MAIL_BACKENDS)}, not {backend!r}.")
+    if backend == "file" and production:
+        raise ConfigError("WEBCHECK_MAIL_BACKEND=file is for development only; use smtp in production.")
+    smtp_tls = (get("WEBCHECK_SMTP_TLS") or "starttls").lower()
+    if smtp_tls not in SMTP_TLS:
+        raise ConfigError(f"WEBCHECK_SMTP_TLS must be one of {', '.join(SMTP_TLS)}, not {smtp_tls!r}.")
+    if backend == "smtp":
+        if not get("WEBCHECK_SMTP_HOST") or not get("WEBCHECK_MAIL_FROM"):
+            raise ConfigError("WEBCHECK_MAIL_BACKEND=smtp needs WEBCHECK_SMTP_HOST and WEBCHECK_MAIL_FROM.")
+        if production and smtp_tls == "none":
+            raise ConfigError("WEBCHECK_SMTP_TLS=none is not allowed in production (mail carries sign-in links).")
+    if backend == "file" and not get("WEBCHECK_MAIL_DIR"):
+        raise ConfigError("WEBCHECK_MAIL_BACKEND=file needs WEBCHECK_MAIL_DIR.")
+    if backend != "none" and not public_url:
+        raise ConfigError("E-mail needs WEBCHECK_PUBLIC_URL (the address used in links).")
+    out.update(mail_backend=backend, mail_from=get("WEBCHECK_MAIL_FROM"), smtp_host=get("WEBCHECK_SMTP_HOST"),
+               smtp_port=_int(environ, "WEBCHECK_SMTP_PORT", 465 if smtp_tls == "tls" else 587, 1, 65535),
+               smtp_user=get("WEBCHECK_SMTP_USER"), smtp_password=get("WEBCHECK_SMTP_PASSWORD"),
+               smtp_tls=smtp_tls, mail_dir=get("WEBCHECK_MAIL_DIR"))
+
+    mfa = (get("WEBCHECK_REQUIRE_MFA") or ("admins" if production else "off")).lower()
+    if mfa not in MFA_POLICIES:
+        raise ConfigError(f"WEBCHECK_REQUIRE_MFA must be one of {', '.join(MFA_POLICIES)}, not {mfa!r}.")
+    if production and mfa == "off":
+        warnings.append("WEBCHECK_REQUIRE_MFA=off: platform administrators can sign in with a password only.")
+    out["require_mfa"] = mfa
+
+    issuer = get("WEBCHECK_OIDC_ISSUER")
+    client_id = get("WEBCHECK_OIDC_CLIENT_ID")
+    if issuer or client_id:
+        if not (issuer and client_id and get("WEBCHECK_OIDC_CLIENT_SECRET")):
+            raise ConfigError("Single sign-on needs WEBCHECK_OIDC_ISSUER, WEBCHECK_OIDC_CLIENT_ID and "
+                              "WEBCHECK_OIDC_CLIENT_SECRET (or its _FILE).")
+        if not re.match(r"^https://[^\s?#]+$", issuer) and not (not production and issuer.startswith("http://127.")):
+            raise ConfigError("WEBCHECK_OIDC_ISSUER must be an https:// URL.")
+        if not public_url:
+            raise ConfigError("Single sign-on needs WEBCHECK_PUBLIC_URL (for the redirect address).")
+    domains = tuple(d.strip().lower().lstrip("@") for d in (get("WEBCHECK_OIDC_ALLOWED_DOMAINS") or "").split(",")
+                    if d.strip())
+    auto_create = _flag(environ, "WEBCHECK_OIDC_AUTO_CREATE")
+    if auto_create and not domains:
+        raise ConfigError("WEBCHECK_OIDC_AUTO_CREATE=1 needs WEBCHECK_OIDC_ALLOWED_DOMAINS (whose people may join).")
+    password_login = _flag(environ, "WEBCHECK_PASSWORD_LOGIN", default=True)
+    if not password_login and not issuer:
+        raise ConfigError("WEBCHECK_PASSWORD_LOGIN=0 needs single sign-on (WEBCHECK_OIDC_ISSUER).")
+    out.update(oidc_issuer=issuer.rstrip("/") if issuer else None, oidc_client_id=client_id,
+               oidc_client_secret=get("WEBCHECK_OIDC_CLIENT_SECRET"), oidc_allowed_domains=domains,
+               oidc_auto_create=auto_create, password_login=password_login,
+               oidc_label=(re.sub(r"[\x00-\x1f\x7f]", "", get("WEBCHECK_OIDC_LABEL") or "") or "Single sign-on")[:40])
+    return out

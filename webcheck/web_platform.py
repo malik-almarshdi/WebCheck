@@ -9,7 +9,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 
 from webcheck.auth import current_user, login_required
 from webcheck.environments import MISSING, EnvironmentError_
-from webcheck.evidence import evidence_public
+from webcheck.evidence import RESTRICTED, evidence_public
 from webcheck.users import UserAdminError
 
 bp = Blueprint("platform", __name__)
@@ -121,6 +121,17 @@ def api_set_retention(project_id):
     return jsonify({"ok": True, "retention_days": days})
 
 
+RESTRICTED_MESSAGE = ("This evidence was captured while signed in with the project's test credential; "
+                      "only testers, admins and owners of the project can open it.")
+
+
+def _audit_download(action, *, outcome="success", project_id=None, target_id=None, details=None):
+    audit = current_app.extensions.get("webcheck_audit")
+    if audit is not None:
+        audit.record_now(action=action, actor_id=current_user().id, outcome=outcome, project_id=project_id,
+                         target_type="evidence", target_id=target_id, details=details or {})
+
+
 # ---- evidence --------------------------------------------------------------------------------------------
 @bp.get("/api/scan/<scan_id>/evidence")
 @login_required
@@ -128,6 +139,8 @@ def api_scan_evidence(scan_id):
     items = current_app.extensions["webcheck_evidence"].list(scan_id, current_user().id)
     if items is None:
         return _err("Scan not found.", 404)
+    if items == RESTRICTED:
+        return _err(RESTRICTED_MESSAGE, 403)
     return jsonify({"ok": True, "evidence": items})
 
 
@@ -137,6 +150,8 @@ def api_evidence(evidence_id):
     row = current_app.extensions["webcheck_evidence"].get(evidence_id, current_user().id)
     if row is None:
         return _err("Evidence not found.", 404)
+    if row == RESTRICTED:
+        return _err(RESTRICTED_MESSAGE, 403)
     return jsonify({"ok": True, "evidence": evidence_public(row)})
 
 
@@ -146,6 +161,13 @@ def api_evidence_download(evidence_id):
     row = current_app.extensions["webcheck_evidence"].get(evidence_id, current_user().id)
     if row is None:
         return _err("Evidence not found.", 404)
+    if row == RESTRICTED:
+        _audit_download("evidence.download", outcome="denied", target_id=evidence_id, details={"reason": "role"})
+        return _err(RESTRICTED_MESSAGE, 403)
+    # SEC-10: every download of evidence is in the audit trail (who, which item, which scan)
+    _audit_download("evidence.download", project_id=row.project_id, target_id=row.id,
+                    details={"scan_id": row.scan_id, "kind": row.kind, "signed_in": row.signed_in,
+                             "sha256": row.sha256})
     # Stored HTML (and anything else) must never run in WebCheck's origin: attachment, nosniff, and a
     # CSP that sandboxes the response even if a browser renders it inline.
     inline = row.kind == "screenshot" and request.args.get("inline") == "1"
@@ -194,6 +216,57 @@ def api_admin_activate(user_id):
     except LookupError:
         return _err("User not found.", 404)
     return jsonify({"ok": True, **out})
+
+
+def _admin_target(user_id):
+    """The account for an administrator action (403 for non-administrators, LookupError if none)."""
+    from webcheck.models import User
+    _users()._require(current_user())
+    target = _users()._target(current_user(), user_id)
+    if not isinstance(target, User):
+        raise LookupError("account not found")
+    return target
+
+
+@bp.post("/api/admin/users/<user_id>/reset-link")
+@login_required
+def api_admin_reset_link(user_id):
+    """A one-time password reset link for an account (decision D-8: works without e-mail). Shown once."""
+    try:
+        target = _admin_target(user_id)
+        link = current_app.extensions["webcheck_identity"].issue_reset(current_user(), target.id)
+    except LookupError:
+        return _err("User not found.", 404)
+    return jsonify({"ok": True, "link": link,
+                    "notice": f"One-time reset link for {target.email} (valid 60 minutes, shown only now): {link}"})
+
+
+@bp.post("/api/admin/users/<user_id>/mfa-reset")
+@login_required
+def api_admin_mfa_reset(user_id):
+    """Turn off the second factor of an account that lost its device; signs it out everywhere. Audited."""
+    try:
+        target = _admin_target(user_id)
+    except LookupError:
+        return _err("User not found.", 404)
+    current_app.extensions["webcheck_identity"].disable_mfa(target, actor=current_user())
+    return jsonify({"ok": True, "notice": f"Two-step sign-in was reset for {target.email}; they set it up again "
+                                          "at their next sign-in if it is required."})
+
+
+@bp.post("/api/admin/users/<user_id>/sign-out")
+@login_required
+def api_admin_sign_out(user_id):
+    """Revoke every session of an account (for example a lost laptop). Audited."""
+    try:
+        target = _admin_target(user_id)
+    except LookupError:
+        return _err("User not found.", 404)
+    auth = current_app.extensions["webcheck_auth"]
+    n = auth.sign_out_everywhere(target.id, reason="admin_sign_out")
+    auth._audit_now(actor_id=current_user().id, action="admin.sign_out", target_type="user",
+                    target_id=str(target.id), details={"sessions_revoked": n})
+    return jsonify({"ok": True, "notice": f"{n} session(s) of {target.email} were signed out."})
 
 
 @bp.post("/api/admin/users/<user_id>/unlock-signin")

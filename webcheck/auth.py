@@ -33,8 +33,11 @@ Security decisions:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import logging
+import time
 import re
 import secrets
 import unicodedata
@@ -54,6 +57,10 @@ log = logging.getLogger("webcheck.auth")
 
 MIN_PASSWORD, MAX_PASSWORD = 10, 128
 MAX_FAILED = 10
+MFA_MAX_FAILED = 5
+DEVICE_COOKIE = "wc_device"
+DEVICE_DAYS = 365
+MFA_PENDING_SECONDS = 300
 _NO_USER = uuid.UUID(int=0)                    # never a real account id (uuid4)
 LOCK_MINUTES = 15
 LOGIN_ATTEMPTS_PER_10_MIN = 30
@@ -121,6 +128,28 @@ class AuthService:
         # "login-fail" rows are not read, and the maintenance purge removes them)
         self.failures = FailureLock(db, secret, "login-lock", MAX_FAILED, LOCK_MINUTES * 60)
         self.registrations = SharedRateLimiter(db, secret, "register-ip", REGISTRATIONS_PER_HOUR, 3600)
+        # second factor: wrong codes lock the account's second step for a while (production readiness)
+        self.mfa_failures = FailureLock(db, secret, "mfa-lock", MFA_MAX_FAILED, LOCK_MINUTES * 60)
+        self._secret = (secret or "webcheck").encode()
+
+    # SEC-05: a browser that has signed in to an address before carries a signed "known device" cookie for
+    # that address. Its attempts are counted against its own budget, so a stranger who exhausts the address's
+    # budget (locking it from new devices) cannot lock its owner out of the browsers they already use.
+    # Stateless: the cookie is an HMAC of the address and a random nonce under the secret key; it proves only
+    # that this browser signed in before (it is never a credential).
+    def device_cookie(self, email: str) -> str:
+        nonce = secrets.token_urlsafe(12)
+        return f"{nonce}.{self._device_sig(email, nonce)}"
+
+    def _device_sig(self, email: str, nonce: str) -> str:
+        return hmac.new(self._secret, f"device|{normalise_email(email).lower()}|{nonce}".encode(),
+                        hashlib.sha256).hexdigest()[:32]
+
+    def device_key(self, email: str, cookie: str | None) -> str | None:
+        nonce, _, sig = str(cookie or "").partition(".")
+        if not nonce or len(nonce) > 40 or not sig or not hmac.compare_digest(sig, self._device_sig(email, nonce)):
+            return None
+        return f"device:{nonce}:{normalise_email(email).lower()}"
 
     def register(self, email: str, password: str, client: str = "unknown") -> User:
         if not self.registrations.hit(client):              # every attempt counts: bounds e-mail probing too
@@ -152,7 +181,7 @@ class AuthService:
         if self.audit is not None:
             self.audit.record_now(**kw)
 
-    def authenticate(self, email: str, password: str, client: str) -> User:
+    def authenticate(self, email: str, password: str, client: str, device: str | None = None) -> User:
         if not self.limiter.hit(client):
             log.warning("sign-in rate limited", extra={"event": "login_rate_limited", "client": client})
             self._audit_now(action="auth.login", outcome="denied", details={"reason": "rate_limited"}, client=client)
@@ -162,7 +191,7 @@ class AuthService:
         # address can start in any LOCK_MINUTES, even when many arrive at once. Exactly one outcome
         # follows: fail() records it, succeed() clears the recorded failures and this attempt only
         # (attempts still in flight stay counted). Same path whether or not the account exists.
-        reservation = self.failures.reserve(email)
+        reservation = self.failures.reserve(self.device_key(email, device) or email)
         if reservation is None:
             log.warning("sign-in to locked address", extra={"event": "login_locked", "client": client})
             self._audit_now(action="auth.login", outcome="denied", details={"reason": "locked"}, client=client)
@@ -355,6 +384,38 @@ def create_blueprint(settings) -> Blueprint:
         return render_template("auth/register.html", error=error, email=email,
                                min_password=MIN_PASSWORD), (status if error else 200)
 
+    def identity():
+        return current_app.extensions["webcheck_identity"]
+
+    def _project_url(pid):
+        return f"/projects/{pid}" if pid else url_for("overview.page")
+
+    def finish_login(user, target):
+        """Start the session and remember this browser for the address (SEC-05 known-device cookie)."""
+        _start_session(user)
+        resp = redirect(_safe_next(target))
+        resp.set_cookie(DEVICE_COOKIE, current_app.extensions["webcheck_auth"].device_cookie(user.email),
+                        max_age=DEVICE_DAYS * 86400, secure=settings.secure_cookies, httponly=True, samesite="Lax",
+                        path="/")
+        return resp
+
+    MFA_EXEMPT = {"auth.account_security", "auth.mfa_enable", "auth.logout", "auth.login", "auth.login_mfa",
+                  "static", "health", "health_details", "metrics"}
+
+    @bp.before_app_request
+    def require_second_factor():
+        """WEBCHECK_REQUIRE_MFA: an account that must use two-step sign-in and has not set it up can only set
+        it up (or sign out) until it has."""
+        user = g.get("user")
+        if user is None or request.endpoint in MFA_EXEMPT:
+            return None
+        ident = current_app.extensions.get("webcheck_identity")
+        if ident is None or not ident.mfa_required(user) or ident.mfa_enabled(user) or session.get("sso_mfa"):
+            return None
+        if request.path.startswith("/api/"):
+            return jsonify({"ok": False, "error": "Set up two-step sign-in first (Account → Security)."}), 403
+        return redirect(url_for("auth.account_security"))
+
     @bp.route("/login", methods=["GET", "POST"])
     def login():
         if current_user():
@@ -362,16 +423,305 @@ def create_blueprint(settings) -> Blueprint:
         error, email, status = None, "", 401
         if request.method == "POST":
             check_csrf()
+            if not settings.password_login:
+                abort(404)
             email = request.form.get("email", "")
+            target = request.form.get("next") or request.args.get("next")
             try:
                 user = current_app.extensions["webcheck_auth"].authenticate(
-                    email, request.form.get("password", ""), client())
-                _start_session(user)
-                return redirect(_safe_next(request.form.get("next") or request.args.get("next")))
+                    email, request.form.get("password", ""), client(), device=request.cookies.get(DEVICE_COOKIE))
+                if identity().mfa_enabled(user):
+                    session.clear()
+                    session["mfa"] = {"uid": str(user.id), "exp": int(time.time()) + MFA_PENDING_SECONDS,
+                                      "next": _safe_next(target)}
+                    return redirect(url_for("auth.login_mfa"))
+                return finish_login(user, target)
             except AuthError as exc:
                 error, status = str(exc), exc.status
-        return render_template("auth/login.html", error=error, email=email,
-                               next=request.args.get("next", "")), (status if error else 200)
+        return render_template("auth/login.html", error=error, email=email, next=request.args.get("next", ""),
+                               password_login=settings.password_login, notice=request.args.get("notice_text"),
+                               oidc_label=settings.oidc_label if settings.oidc_issuer else None), \
+            (status if error else 200)
+
+    @bp.route("/login/mfa", methods=["GET", "POST"])
+    def login_mfa():
+        pending = session.get("mfa") or {}
+        if not pending or pending.get("exp", 0) < time.time():
+            session.pop("mfa", None)
+            return redirect(url_for("auth.login"))
+        error, status = None, 200
+        if request.method == "POST":
+            check_csrf()
+            service: AuthService = current_app.extensions["webcheck_auth"]
+            reservation = service.mfa_failures.reserve(pending["uid"])
+            if reservation is None:
+                error, status = f"Too many wrong codes. Try again in {LOCK_MINUTES} minutes.", 429
+            elif identity().verify_mfa(uuid.UUID(pending["uid"]), request.form.get("code", ""), client()):
+                service.mfa_failures.succeed(reservation)
+                with service.db.session() as s:
+                    user = s.get(User, uuid.UUID(pending["uid"]))
+                if user is None or not user.is_active:
+                    session.clear()
+                    return redirect(url_for("auth.login"))
+                return finish_login(user, pending.get("next"))
+            else:
+                service.mfa_failures.fail(reservation)
+                error, status = "That code is not right.", 401
+        return render_template("auth/form.html", icon="bi-shield-lock", eyebrow="Two-step sign-in",
+                               heading="Enter your code", intro="Enter the 6-digit code from your authenticator "
+                               "app, or one of your recovery codes.", error=error, action=url_for("auth.login_mfa"),
+                               fields=[{"name": "code", "label": "Code", "autocomplete": "one-time-code",
+                                        "inputmode": "numeric", "max": 20}], button="Continue"), status
+
+    # ---- single sign-on (OpenID Connect, decision D-1) ---------------------------------------------------
+    @bp.get("/auth/oidc/start")
+    def oidc_start():
+        oidc = current_app.extensions.get("webcheck_oidc")
+        if oidc is None:
+            abort(404)
+        from webcheck.oidc import OidcError, pkce_pair
+        state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        verifier, challenge = pkce_pair()
+        try:
+            url = oidc.authorization_url(state, nonce, challenge)
+        except (OidcError, OSError, ValueError) as exc:
+            log.warning("single sign-on unavailable", extra={"event": "oidc_unavailable",
+                                                             "error": exc.__class__.__name__})
+            return redirect(url_for("auth.login", notice_text="Single sign-on is not available right now."))
+        session["oidc"] = {"state": state, "nonce": nonce, "verifier": verifier,
+                           "next": _safe_next(request.args.get("next")), "exp": int(time.time()) + 600}
+        return redirect(url)
+
+    @bp.get("/auth/oidc/callback")
+    def oidc_callback():
+        oidc = current_app.extensions.get("webcheck_oidc")
+        pending = session.pop("oidc", None) or {}
+        if oidc is None:
+            abort(404)
+        from webcheck.oidc import OidcError, link_account
+        service: AuthService = current_app.extensions["webcheck_auth"]
+        try:
+            if not pending or pending.get("exp", 0) < time.time():
+                raise OidcError("The sign-in took too long. Try again.")
+            if not hmac.compare_digest(str(request.args.get("state", "")), pending["state"]):
+                raise OidcError("The sign-in could not be verified (state). Try again.")
+            if request.args.get("error"):
+                raise OidcError("The identity provider did not sign you in.")
+            ident = oidc.exchange(request.args.get("code", ""), pending["verifier"], pending["nonce"])
+            user, _how = link_account(service.db, service, settings, ident, client(), audit=service.audit)
+        except (OidcError, OSError, ValueError, KeyError) as exc:
+            msg = str(exc) if isinstance(exc, OidcError) else "Single sign-on failed."
+            service._audit_now(action="auth.sso_login", outcome="failure", client=client(),
+                               details={"reason": msg[:120]})
+            return redirect(url_for("auth.login", notice_text=msg))
+        resp = finish_login(user, pending.get("next"))
+        if ident.get("mfa"):
+            session["sso_mfa"] = True                     # the provider did the second factor
+        return resp
+
+    # ---- account security: second factor and password ------------------------------------------------
+    @bp.get("/account/security")
+    @login_required
+    def account_security():
+        user, ident = current_user(), identity()
+        if ident.mfa_enabled(user):
+            return render_template("auth/form.html", icon="bi-shield-check", eyebrow="Account security",
+                                   heading="Two-step sign-in is on",
+                                   intro=f"{ident.recovery_codes_left(user.id)} recovery code(s) left. To turn it "
+                                         "off, confirm your password and a current code.",
+                                   action=url_for("auth.mfa_disable"), button="Turn off two-step sign-in",
+                                   fields=[{"name": "password", "label": "Password", "type": "password",
+                                            "autocomplete": "current-password", "max": 128},
+                                           {"name": "code", "label": "Code", "inputmode": "numeric", "max": 20}],
+                                   links=[{"href": url_for("auth.password_change"), "text": "Change your password"}])
+        from webcheck.identity import provisioning_uri, totp_secret
+        secret = totp_secret()
+        session["mfa_setup"] = base64.b64encode(ident.box.seal(user.id, secret)).decode()
+        required = ident.mfa_required(user)
+        return render_template("auth/form.html", icon="bi-shield-lock", eyebrow="Account security",
+                               heading="Set up two-step sign-in",
+                               intro=("Your organisation requires two-step sign-in for this account. " if required
+                                      else "") + "Add the key to an authenticator app, then enter the code it shows.",
+                               secret=secret, otpauth=provisioning_uri(secret, user.email),
+                               action=url_for("auth.mfa_enable"), button="Turn on",
+                               fields=[{"name": "code", "label": "Code from the app", "inputmode": "numeric",
+                                        "autocomplete": "one-time-code", "max": 6}],
+                               links=[{"href": url_for("auth.password_change"), "text": "Change your password"}])
+
+    @bp.post("/account/mfa/enable")
+    @login_required
+    def mfa_enable():
+        check_csrf()
+        from webcheck.identity import IdentityError
+        user, ident = current_user(), identity()
+        blob = session.pop("mfa_setup", None)
+        try:
+            if not blob:
+                raise IdentityError("The setup expired. Start again.")
+            secret = ident.box.open(user.id, base64.b64decode(blob))
+            codes = ident.enable_mfa(user, secret, request.form.get("code", ""))
+        except IdentityError as exc:
+            return redirect(url_for("auth.account_security", notice_text=str(exc)))
+        current_app.extensions["webcheck_auth"].sign_out_everywhere(user.id, reason="mfa_enabled")
+        _start_session(user)                              # other sessions end; this one continues
+        return render_template("auth/form.html", icon="bi-shield-check", eyebrow="Account security",
+                               heading="Two-step sign-in is on", intro="Other sessions of this account were "
+                               "signed out.", codes=codes, links=[{"href": url_for("overview.page"),
+                                                                    "text": "Continue"}])
+
+    @bp.post("/account/mfa/disable")
+    @login_required
+    def mfa_disable():
+        check_csrf()
+        user, ident = current_user(), identity()
+        if ident.mfa_required(user):
+            return redirect(url_for("auth.account_security", notice_text="Your organisation requires two-step "
+                                                                          "sign-in for this account."))
+        with current_app.extensions["webcheck_auth"].db.session() as s:
+            row = s.get(User, user.id)
+            ok = row is not None and check_password_hash(row.password_hash, request.form.get("password", ""))
+        if not ok or not ident.verify_mfa(user.id, request.form.get("code", ""), client()):
+            return redirect(url_for("auth.account_security", notice_text="Password or code not right."))
+        ident.disable_mfa(user)
+        return redirect(url_for("auth.account_security"))
+
+    @bp.route("/account/password", methods=["GET", "POST"])
+    @login_required
+    def password_change():
+        error = None
+        user = current_user()
+        if request.method == "POST":
+            check_csrf()
+            service: AuthService = current_app.extensions["webcheck_auth"]
+            new = request.form.get("new_password", "")
+            with service.db.session() as s:
+                row = s.get(User, user.id)
+                current_ok = row is not None and check_password_hash(row.password_hash,
+                                                                     request.form.get("password", ""))
+            try:
+                if not current_ok:
+                    raise AuthError("Your current password is not right.")
+                if new != request.form.get("new_password_confirm", ""):
+                    raise AuthError("The two new passwords do not match.")
+                validate_password(new, user.email)
+                with service.db.session() as s:
+                    s.execute(update(User).where(User.id == user.id).values(
+                        password_hash=hash_password(new), password_changed_at=func.now()))
+                service.sign_out_everywhere(user.id, reason="password_change")
+                service._audit_now(actor_id=user.id, actor_email=user.email, action="auth.password_change")
+                _start_session(user)
+                return redirect(url_for("auth.account_security", notice_text="Password changed. Other sessions "
+                                                                              "were signed out."))
+            except AuthError as exc:
+                error = str(exc)
+        return render_template("auth/form.html", icon="bi-key", eyebrow="Account security",
+                               heading="Change your password", intro="Every other session of this account is "
+                               "signed out afterwards.", error=error, action=url_for("auth.password_change"),
+                               button="Change password",
+                               fields=[{"name": "password", "label": "Current password", "type": "password",
+                                        "autocomplete": "current-password", "max": 128},
+                                       {"name": "new_password", "label": "New password", "type": "password",
+                                        "autocomplete": "new-password", "max": 128},
+                                       {"name": "new_password_confirm", "label": "New password again",
+                                        "type": "password", "autocomplete": "new-password", "max": 128}]), \
+            (400 if error else 200)
+
+    # ---- password recovery -------------------------------------------------------------------------
+    @bp.route("/forgot", methods=["GET", "POST"])
+    def forgot():
+        notice = None
+        if request.method == "POST":
+            check_csrf()
+            identity().request_reset(request.form.get("email", ""), client())
+            notice = ("If an account exists for that address and e-mail is set up, a reset link is on its way. "
+                      if identity().mail_enabled else
+                      "E-mail is not set up here: ask a WebCheck administrator for a reset link. ")
+        return render_template("auth/form.html", icon="bi-key", eyebrow="Password", heading="Forgot your password?",
+                               intro="Enter your e-mail address.", notice=notice, action=url_for("auth.forgot"),
+                               button="Send reset link",
+                               fields=[{"name": "email", "label": "E-mail address", "type": "email",
+                                        "autocomplete": "username"}],
+                               links=[{"href": url_for("auth.login"), "text": "Back to sign in"}])
+
+    @bp.route("/reset/<token>", methods=["GET", "POST"])
+    def reset(token):
+        ident = identity()
+        error, status = None, 200
+        if request.method == "POST":
+            check_csrf()
+            if request.form.get("password", "") != request.form.get("password_confirm", ""):
+                error, status = "The two passwords do not match.", 400
+            else:
+                try:
+                    ident.reset_password(token, request.form.get("password", ""), client())
+                    session.clear()
+                    return redirect(url_for("auth.login", notice_text="Password changed. Sign in with the new one."))
+                except AuthError as exc:
+                    error, status = str(exc), exc.status
+        elif not ident.reset_valid(token):
+            error, status = "This reset link is invalid, used or expired. Ask for a new one.", 400
+        resp = render_template("auth/form.html", icon="bi-key", eyebrow="Password", heading="Choose a new password",
+                               intro="Every session of the account is signed out afterwards.", error=error,
+                               action=url_for("auth.reset", token=token), button="Set password",
+                               fields=[{"name": "password", "label": "New password", "type": "password",
+                                        "autocomplete": "new-password", "max": 128},
+                                       {"name": "password_confirm", "label": "New password again",
+                                        "type": "password", "autocomplete": "new-password", "max": 128}])
+        return resp, status
+
+    # ---- invitations (SEC-04) ------------------------------------------------------------------------
+    @bp.route("/invitations/<token>", methods=["GET", "POST"])
+    def invitation(token):
+        ident = identity()
+        inv = ident.lookup_invitation(token)
+        page = {"icon": "bi-people", "eyebrow": "Invitation"}
+        if inv is None or inv["state"] != "open":
+            state = (inv or {}).get("state", "invalid")
+            return render_template("auth/form.html", heading="This invitation cannot be used",
+                                   intro=f"It is {state}. Ask the project's manager for a new one.", **page), 404
+        user = current_user()
+        intro = f"You are invited to \u201c{inv['project_name']}\u201d as {inv['role']} ({inv['email']})."
+        if user is not None:
+            if user.email.lower() != inv["email"].lower():
+                return render_template("auth/form.html", heading="Signed in with another address",
+                                       intro=intro + f" You are signed in as {user.email}. Sign out and sign in "
+                                       "with the invited address.", **page), 403
+            if request.method == "POST":
+                check_csrf()
+                pid = ident.accept_invitation(user, token)
+                if pid:
+                    return redirect(_project_url(pid))
+                return render_template("auth/form.html", heading="This invitation cannot be used",
+                                       intro="It expired or was withdrawn.", **page), 400
+            return render_template("auth/form.html", heading="Join the project", intro=intro,
+                                   action=url_for("auth.invitation", token=token), button="Accept", **page)
+        if ident.account_exists(inv["email"]):
+            return render_template("auth/form.html", heading="Sign in to accept", intro=intro, **page,
+                                   links=[{"href": url_for("auth.login", next=f"/invitations/{token}"),
+                                           "text": "Sign in with the invited address"}])
+        # no account yet: create it here (works with public registration closed; the token proves the address)
+        error, status = None, 200
+        if request.method == "POST":
+            check_csrf()
+            password = request.form.get("password", "")
+            if password != request.form.get("password_confirm", ""):
+                error, status = "The two passwords do not match.", 400
+            else:
+                try:
+                    created = current_app.extensions["webcheck_auth"].register(inv["email"], password, client())
+                    _start_session(created)
+                    pid = ident.accept_invitation(created, token)
+                    return redirect(_project_url(pid))
+                except AuthError as exc:
+                    error, status = str(exc), exc.status
+        return render_template("auth/form.html", heading="Create your account", intro=intro, error=error,
+                               action=url_for("auth.invitation", token=token), button="Create account and join",
+                               fields=[{"name": "email", "label": "E-mail address", "value": inv["email"],
+                                        "readonly": True, "autocomplete": "username"},
+                                       {"name": "password", "label": "Password", "type": "password",
+                                        "autocomplete": "new-password", "max": 128},
+                                       {"name": "password_confirm", "label": "Password again", "type": "password",
+                                        "autocomplete": "new-password", "max": 128}], **page), status
 
     @bp.post("/logout")
     def logout():

@@ -160,7 +160,7 @@ def test_json_errors_for_api(client):
 
 def test_health_and_version(client):
     from version import __version__
-    assert client.get("/healthz").get_json() == {"ok": True, "version": __version__}
+    assert client.get("/healthz").get_json() == {"ok": True, "status": "ok"}       # SEC-12: no version in public
     assert __version__ in client.get("/").get_data(as_text=True)
 
 

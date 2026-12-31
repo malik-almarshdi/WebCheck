@@ -35,6 +35,9 @@
         {% if u.active %}<button class="btn btn-sm btn-outline-danger" data-api="POST /api/admin/users/{{ u.id }}/deactivate" data-confirm="Deactivate {{ u.email }}? Their sessions end at once.">Deactivate</button>
         {% else %}<button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/users/{{ u.id }}/activate">Activate</button>{% endif %}
         {% if u.sign_in_locked %}<button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/users/{{ u.id }}/unlock-signin">Unlock sign-in</button>{% endif %}
+        <button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/users/{{ u.id }}/reset-link" data-confirm="Create a one-time password reset link for {{ u.email }}?">Reset link</button>
+        <button class="btn btn-sm btn-outline-light" data-api="POST /api/admin/users/{{ u.id }}/sign-out" data-confirm="Sign {{ u.email }} out of every session?">Sign out</button>
+        {% if u.mfa %}<button class="btn btn-sm btn-outline-danger" data-api="POST /api/admin/users/{{ u.id }}/mfa-reset" data-confirm="Turn off two-step sign-in for {{ u.email }} (lost device)? Their sessions end.">Reset 2-step</button>{% endif %}
         {% endif %}</td></tr>{% endfor %}</tbody>
   </table></div>
   <p class="muted small mt-2 mb-0">Administrator rights are granted only from the command line (python -m webcheck grant-admin).</p>

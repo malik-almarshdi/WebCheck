@@ -1,3 +1,4 @@
+from _monitor import MONITORING_TOKEN  # noqa: E402,I001
 import os
 import sys
 
@@ -93,7 +94,7 @@ def db_app(db, tmp_path):
     """The real app with persistence on (no background thread: tests call maintenance.tick())."""
     from app import create_app
     from config import load_settings
-    app = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
+    app = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1", "WEBCHECK_MONITORING_TOKEN": MONITORING_TOKEN,
                                     "WEBCHECK_DATABASE_URL": db.url}), start_background=False)
     app.config["TESTING"] = True
     app.config["REPORTS_DIR"] = str(tmp_path / "reports")

@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import func, select, text
 
 import jobs
-from test_auth import PASSWORD, make_app, register, token
+from test_auth import PASSWORD, invite, make_app, register, token
 from test_history import LINK, Script
 from webcheck.models import AuditEvent
 
@@ -39,7 +39,8 @@ def world(db, tmp_path, site, monkeypatch):
     monkeypatch.setenv("WEBCHECK_DATABASE_URL", db.url)
     cli.main(["grant-admin", "sec@example.com"])
     pid = owner.post("/api/projects", json={"name": "Team"}).get_json()["project"]["id"]
-    owner.post(f"/api/projects/{pid}/members", json={"email": "viewer@example.com", "role": "viewer"})
+    from test_auth import invite
+    invite(app, owner, pid, "viewer@example.com", "viewer")
     wid = owner.post("/api/websites", json={"url": site + "/", "project_id": pid}).get_json()["website"]["id"]
     with db.session() as s:
         ids = {e: str(i) for e, i in s.execute(text("select email, id from users"))}
@@ -99,8 +100,7 @@ def test_every_state_changing_route_is_audited(world):
         "projects.api_create": lambda: o.post("/api/projects", json={"name": "Second"}),
         "projects.api_rename": lambda: o.patch(f"/api/projects/{pid}", json={"name": "Team 2"}),
         "projects.api_add_member": lambda: (register(app.test_client(), email="new@example.com"),
-                                            o.post(f"/api/projects/{pid}/members",
-                                                   json={"email": "new@example.com", "role": "tester"}))[1],
+                                            invite(app, o, pid, "new@example.com", "tester"))[1],
         "projects.api_change_role": lambda: o.patch(f"/api/projects/{pid}/members/{w['ids']['viewer@example.com']}",
                                                     json={"role": "tester"}),
         "projects.api_remove_member": lambda: o.delete(
@@ -157,6 +157,20 @@ def test_every_state_changing_route_is_audited(world):
         "platform.api_admin_deactivate": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/deactivate"),
         "platform.api_admin_activate": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/activate"),
         "platform.api_admin_unlock": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/unlock-signin"),
+        # production readiness: identity
+        "platform.api_admin_reset_link": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/reset-link"),
+        "platform.api_admin_sign_out": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/sign-out"),
+        "platform.api_admin_mfa_reset": lambda: sec.post(f"/api/admin/users/{w['ids']['viewer@example.com']}/mfa-reset"),
+        "projects.api_revoke_invitation": lambda: o.delete(
+            f"/api/projects/{pid}/invitations/{_invitation(o, pid, 'withdrawn@example.com')['id']}"),
+        "auth.invitation": lambda: _accept_new(app, _invitation(o, pid, 'joiner@example.com')["link"]),
+        "auth.forgot": lambda: (lambda c: c.post("/forgot", data={"csrf_token": token(c, "/forgot"),
+                                                                   "email": "ana@example.com"}))(app.test_client()),
+        "auth.reset": lambda: _reset(app, sec, db, "resetme@example.com"),
+        "auth.password_change": lambda: _password_change(app, "pw@example.com"),
+        "auth.mfa_enable": lambda: _mfa_enable(app, "mfa1@example.com")[0],
+        "auth.login_mfa": lambda: _mfa_login(app, "mfa2@example.com"),
+        "auth.mfa_disable": lambda: _mfa_disable(app, "mfa3@example.com"),
     }
     all_endpoints = {e for _, _, e in state_changing(app)}
     missing = all_endpoints - set(calls) - set(AUDIT_EXEMPT)
@@ -168,6 +182,79 @@ def test_every_state_changing_route_is_audited(world):
         jobs.run_scan = real_run
         assert r.status_code < 400, f"{endpoint}: {r.status_code} {r.get_data(as_text=True)[:200]}"
         assert _count(db) > before, f"{endpoint} succeeded without writing an audit event"
+
+
+def _invitation(o, pid, email, role="viewer"):
+    r = o.post(f"/api/projects/{pid}/members", json={"email": email, "role": role})
+    assert r.status_code == 202, r.get_json()
+    return r.get_json()["invitation"]
+
+
+def _accept_new(app, link):
+    from urllib.parse import urlsplit
+    c, path = app.test_client(), urlsplit(link).path
+    return c.post(path, data={"csrf_token": token(c, path), "password": PASSWORD, "password_confirm": PASSWORD})
+
+
+def _account(app, email):
+    """A signed-in client for a new account, created through the service (the routes' sign-up limit of
+    10 per IP and hour would otherwise run out in this test)."""
+    from test_auth import login
+    app.extensions["webcheck_auth"].register(email, PASSWORD, client=f"test-{email}")
+    c = app.test_client()
+    assert login(c, email=email).status_code == 302
+    return c
+
+
+def _reset(app, sec, db, email):
+    from urllib.parse import urlsplit
+    _account(app, email)
+    link = sec.post(f"/api/admin/users/{_uid(db, email)}/reset-link").get_json()["link"]
+    c, path = app.test_client(), urlsplit(link).path
+    new = PASSWORD + "-new"
+    return c.post(path, data={"csrf_token": token(c, path), "password": new, "password_confirm": new})
+
+
+def _password_change(app, email):
+    c = _account(app, email)
+    new = PASSWORD + "-changed"
+    return c.post("/account/password", data={"csrf_token": token(c, "/account/password"), "password": PASSWORD,
+                                             "new_password": new, "new_password_confirm": new})
+
+
+def _mfa_enable(app, email):
+    """Sign up, read the setup key from the security page, turn two-step sign-in on. (response, secret, client)"""
+    import re
+    import time
+
+    from webcheck.identity import totp_at
+    c = _account(app, email)
+    page = c.get("/account/security").get_data(as_text=True)    # one visit: its setup key and its form token
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+    secret = re.search(r'<code class="d-block[^>]*>([A-Z2-7]+)</code>', page).group(1)
+    r = c.post("/account/mfa/enable", data={"csrf_token": csrf,
+                                            "code": totp_at(secret, int(time.time() // 30))})
+    return r, secret, c
+
+
+def _mfa_login(app, email):
+    import time
+
+    from webcheck.identity import totp_at
+    _r, secret, _c = _mfa_enable(app, email)
+    c = app.test_client()
+    first = c.post("/login", data={"csrf_token": token(c), "email": email, "password": PASSWORD})
+    assert first.status_code == 302 and "/login/mfa" in first.headers["Location"]
+    return c.post("/login/mfa", data={"csrf_token": token(c, "/login/mfa"),
+                                      "code": totp_at(secret, int(time.time() // 30) + 1)})
+
+
+def _mfa_disable(app, email):
+    import re
+    r, _secret, c = _mfa_enable(app, email)
+    code = re.findall(r"\b[0-9a-f]{6}-[0-9a-f]{6}\b", r.get_data(as_text=True))[0]      # a recovery code
+    return c.post("/account/mfa/disable", data={"csrf_token": token(c, "/"),
+                                                "password": PASSWORD, "code": code})
 
 
 def _env(o, pid):
@@ -289,6 +376,7 @@ SCOPED_ACTIONS = {
     "projects.api_rename": "project.rename",
     "projects.api_add_member": "project.members.manage", "projects.api_change_role": "project.members.manage",
     "projects.api_remove_member": "project.members.manage",
+    "projects.api_revoke_invitation": "project.members.manage",
     "projects.api_request_target": "target.request", "projects.api_revoke_target": "target.request",
     "cancel_scan": "scan.cancel",
     # Phase 2 and 4
@@ -320,8 +408,9 @@ def test_role_boundaries_for_every_project_scoped_change(db, tmp_path, site, mon
         register(me, email="me@example.com")
         register(app.test_client(), email="extra@example.com")
         pid = owner.post("/api/projects", json={"name": "Team"}).get_json()["project"]["id"]
-        owner.post(f"/api/projects/{pid}/members", json={"email": "me@example.com", "role": role})
-        owner.post(f"/api/projects/{pid}/members", json={"email": "extra@example.com", "role": "viewer"})
+        from test_auth import invite
+        invite(app, owner, pid, "me@example.com", role)
+        invite(app, owner, pid, "extra@example.com", "viewer")
         extra = _uid(db, "extra@example.com")
 
         def site_id(path):
@@ -376,6 +465,8 @@ def test_role_boundaries_for_every_project_scoped_change(db, tmp_path, site, mon
                 "/revoke"),
             "cancel_scan": cancel,
             "projects.api_remove_member": lambda: me.delete(f"/api/projects/{pid}/members/{extra}"),
+            "projects.api_revoke_invitation": lambda: me.delete(
+                f"/api/projects/{pid}/invitations/{_invitation(owner, pid, f'w-{role}@example.com')['id']}"),
             "websites.api_delete": lambda: me.delete(f"/api/websites/{site_id('/d1')}"),
             "websites.delete_page": lambda: form(f"/websites/{site_id('/d2')}/delete"),
             "platform.api_create_environment": lambda: me.post(f"/api/projects/{pid}/environments", json={"name": "E1"}),

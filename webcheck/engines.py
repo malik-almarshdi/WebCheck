@@ -142,7 +142,7 @@ class ExtendedEngine:
             checks.append(_skipped("authentication", why))
         elif options.credential_id:
             try:
-                opened = self.opener().open(options.credential_id, options.project_id)
+                opened = self.opener().open(options.credential_id, options.project_id, scan_id=scan_id)
                 secrets = [str(v) for k, v in opened.items() if k != "kind" and isinstance(v, str) and len(v) >= 4
                            and k in ("password", "token", "value", "username")]
                 refusal = credential_refusal(opened, origin, self.settings)

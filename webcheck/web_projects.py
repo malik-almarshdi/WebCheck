@@ -90,13 +90,40 @@ def api_add_member(project_id):
     data = _json()
     if data is None:
         return _err("Send a JSON body with 'email' and 'role'.", 400)
+    # SEC-04: adding a member creates an invitation, with the same answer whether or not the address has an
+    # account; the person joins when they accept it (webcheck/identity.py)
     try:
-        member = _svc().add_member(current_user().id, project_id, data.get("email"), data.get("role"))
+        inv = current_app.extensions["webcheck_identity"].invite(current_user().id, project_id, data.get("email"),
+                                                                 data.get("role"))
     except LookupError:
         return _err("Project not found.", 404)
     except ProjectError as exc:
         return _err(str(exc), 400)
-    return jsonify({"ok": True, "member": member}), 201
+    notice = (f"Invitation e-mailed to {inv['email']}." if inv["sent"] else
+              f"Invitation created for {inv['email']}. E-mail is not set up here, so send them this link yourself "
+              f"(it is shown only now, valid {inv['expires_in_days']} days): {inv['link']}")
+    return jsonify({"ok": True, "invitation": inv, "notice": notice}), 202
+
+
+@bp.get("/api/projects/<project_id>/invitations")
+@login_required
+def api_invitations(project_id):
+    try:
+        return jsonify({"ok": True, "invitations": current_app.extensions["webcheck_identity"].invitations(
+            current_user().id, project_id)})
+    except LookupError:
+        return _err("Project not found.", 404)
+
+
+@bp.delete("/api/projects/<project_id>/invitations/<invitation_id>")
+@login_required
+def api_revoke_invitation(project_id, invitation_id):
+    try:
+        ok = current_app.extensions["webcheck_identity"].revoke_invitation(current_user().id, project_id,
+                                                                          invitation_id)
+    except LookupError:
+        return _err("Project not found.", 404)
+    return jsonify({"ok": True}) if ok else _err("Invitation not found.", 404)
 
 
 @bp.patch("/api/projects/<project_id>/members/<member_id>")

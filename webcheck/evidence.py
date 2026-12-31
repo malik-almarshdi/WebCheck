@@ -26,10 +26,12 @@ import logging
 import re
 from urllib.parse import quote, quote_plus
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from log_safety import _AUTH_SCHEME, _SECRET_PAIR, REDACTED
-from webcheck.models import EVIDENCE_KINDS, MAX_EVIDENCE_BYTES, Evidence, Scan
+from webcheck.models import EVIDENCE_KINDS, MAX_EVIDENCE_BYTES, Evidence, ProjectMember, Scan, Website
+
+RESTRICTED = "restricted"       # the scan used a credential and this role may not open its evidence (SEC-03)
 
 log = logging.getLogger("webcheck.evidence")
 
@@ -150,22 +152,55 @@ class EvidenceReader:
         from webcheck.store import ScanStore
         return s.scalar(select(Scan.id).where(Scan.id == scan_id, ScanStore.visible_to(user_id, None)))
 
-    def list(self, scan_id: str, user_id) -> list[dict] | None:
+    def access(self, s, scan_id, user_id):
+        """None (not visible), RESTRICTED, or a dict with the scan's project and whether it was signed in.
+
+        SEC-03: a scan that was given a credential (``options.credential_id``, set when it was queued, so this
+        holds even if the sign-in later failed) produced evidence from signed-in pages; only roles with
+        ``evidence.view_authenticated`` (tester and above) may open it. Anonymous scans without a website
+        belong to one person and stay theirs."""
+        from webcheck.policy import allows
+        from webcheck.store import ScanStore
+        row = s.execute(select(Scan.id, Scan.website_id, Scan.options)
+                        .where(Scan.id == scan_id, ScanStore.visible_to(user_id, None))).first()
+        if row is None:
+            return None
+        signed_in = bool((row.options or {}).get("credential_id"))
+        project_id, role = None, None
+        if row.website_id is not None:
+            found = s.execute(select(Website.project_id, ProjectMember.role)
+                              .join(ProjectMember, and_(ProjectMember.project_id == Website.project_id,
+                                                        ProjectMember.user_id == user_id), isouter=True)
+                              .where(Website.id == row.website_id)).first()
+            if found is not None:
+                project_id, role = found.project_id, found.role
+        if signed_in and row.website_id is not None and not allows(role, "evidence.view_authenticated"):
+            return RESTRICTED
+        return {"project_id": project_id, "signed_in": signed_in}
+
+    def list(self, scan_id: str, user_id) -> list[dict] | None | str:
         with self.db.session() as s:
-            if self._visible_scan(s, scan_id, user_id) is None:
-                return None
+            acc = self.access(s, scan_id, user_id)
+            if acc is None or acc == RESTRICTED:
+                return acc
             rows = s.scalars(select(Evidence).where(Evidence.scan_id == scan_id).order_by(Evidence.id)).all()
             return [evidence_public(e) for e in rows]
 
-    def get(self, evidence_id, user_id) -> Evidence | None:
+    def get(self, evidence_id, user_id):
+        """The evidence row (body loaded), None if not visible, or RESTRICTED (SEC-03). The row carries
+        ``project_id`` and ``signed_in`` attributes for the audit trail (SEC-10)."""
         try:
             eid = int(evidence_id)
         except (TypeError, ValueError):
             return None
         with self.db.session() as s:
             row = s.scalar(select(Evidence).where(Evidence.id == eid))
-            if row is None or self._visible_scan(s, row.scan_id, user_id) is None:
+            if row is None:
                 return None
+            acc = self.access(s, row.scan_id, user_id)
+            if acc is None or acc == RESTRICTED:
+                return acc
             _ = row.data                                       # load the deferred body inside the session
             s.expunge(row)
+            row.project_id, row.signed_in = acc["project_id"], acc["signed_in"]
             return row
