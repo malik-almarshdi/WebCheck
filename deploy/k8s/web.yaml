@@ -1,0 +1,93 @@
+# The web app (gunicorn). Secrets come from the Secret `webcheck` (docs/DEPLOYMENT.md, Kubernetes), mounted as
+# files and read through WEBCHECK_*_FILE. TLS ends at your ingress controller (one trusted hop:
+# WEBCHECK_TRUST_PROXY=1, GUNICORN_FORWARDED_ALLOW_IPS = the controller pods' network).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webcheck-web
+  namespace: webcheck
+  labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 35
+      containers:
+        - name: web
+          image: registry.example.com/webcheck-web:2.0.0a3   # pin by digest in your registry: ...@sha256:<digest>
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8000}
+          env:
+            - {name: WEBCHECK_ENV, value: production}
+            - {name: WEBCHECK_EMBEDDED_WORKERS, value: "0"}
+            - {name: WEBCHECK_REGISTRATION, value: closed}
+            - {name: WEBCHECK_TRUST_PROXY, value: "1"}
+            - {name: GUNICORN_FORWARDED_ALLOW_IPS, value: "10.0.0.0/8"}   # REPLACE: your ingress controller pods' CIDR
+            - {name: WEB_CONCURRENCY, value: "3"}
+            - {name: WEBCHECK_DATABASE_URL_FILE, value: /run/secrets/webcheck/app_database_url}
+            - {name: WEBCHECK_SECRET_KEY_FILE, value: /run/secrets/webcheck/secret_key}
+            - {name: WEBCHECK_MONITORING_TOKEN_FILE, value: /run/secrets/webcheck/monitoring_token}
+            - {name: WEBCHECK_VAULT_KEY_DIR, value: /run/webcheck/vault}
+          volumeMounts:
+            - {name: secrets, mountPath: /run/secrets/webcheck, readOnly: true}
+            - {name: vault-public, mountPath: /run/webcheck/vault, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 250m, memory: 384Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:                  # 503 while the database is unreachable: taken out of the Service
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:                   # the process answers at all (a database outage must not restart it)
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+      volumes:
+        - name: secrets
+          secret:
+            secretName: webcheck
+            defaultMode: 0440              # root:fsGroup; the app reads them through its group
+            items:
+              - {key: app_database_url, path: app_database_url}
+              - {key: secret_key, path: secret_key}
+              - {key: monitoring_token, path: monitoring_token}
+        - name: vault-public
+          secret: {secretName: webcheck-vault-public, defaultMode: 0444}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webcheck-web
+  namespace: webcheck
+  labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}
+spec:
+  selector: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}
+  ports:
+    - {name: http, port: 8000, targetPort: http}

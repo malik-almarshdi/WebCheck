@@ -1,0 +1,38 @@
+# Override for workers that run the ISOLATED BROWSER (webcheck/browser/sandbox.py). Use it only where browser runs
+# are allowed: today that is a staging or lab deployment with WEBCHECK_ENV=development (production refuses
+# WEBCHECK_BROWSER_TESTING until the browser gate in docs/SECURITY.md is approved).
+#
+#   docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.browser.yml up -d worker
+#
+# REQUIRES a Docker daemon with user-namespace remapping ("userns-remap": "default" in /etc/docker/daemon.json)
+# or rootless Docker: the worker is root INSIDE the container (it drops to the `wcbrowser` account for every run,
+# as docs/OPERATIONS.md prescribes) and /proc is unmasked, which must not be real root on the host.
+#
+# What it needs, and why (each verified by running the browser isolation tests in a container; details in
+# docs/DEPLOYMENT.md, "Browser worker"):
+#   seccomp     deploy/seccomp/webcheck-browser-worker.json = Docker's default + unshare, clone with namespace
+#               flags, mount, umount2, pivot_root, mount_setattr, chroot. Never `seccomp=unconfined`.
+#   systempaths=unconfined  Docker masks parts of /proc; the kernel then refuses the sandbox's fresh /proc mount for
+#               its PID namespace. Safe only with userns-remap / rootless (see above).
+#   capabilities SETUID SETGID SETPCAP (setpriv to wcbrowser, dropping the bounding set), CHOWN (hand the run
+#               directory and proxy socket to wcbrowser), DAC_OVERRIDE (read and remove what wcbrowser wrote),
+#               KILL (end an overrunning run's processes). No CAP_SYS_ADMIN, never --privileged.
+#   AppArmor    on AppArmor hosts, load deploy/apparmor/webcheck-browser-worker and uncomment the line below
+#               (docker-default denies mount; Ubuntu 23.10+ also restricts unprivileged user namespaces).
+services:
+  worker:
+    user: "0:0"
+    cap_add: [SETUID, SETGID, SETPCAP, CHOWN, DAC_OVERRIDE, KILL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp/webcheck-browser-worker.json
+      - systempaths=unconfined
+      # - apparmor=webcheck-browser-worker
+    environment:
+      WEBCHECK_ENV: development                      # browser runs are refused in production (see above)
+      WEBCHECK_BROWSER_TESTING: local                # loopback fixtures only: exercises the sandbox in this image
+    # The run directories live in /tmp. The sandbox re-mounts its run directory read-only inside its user namespace
+    # without carrying over `noexec`, which the kernel refuses for a mount inherited with noexec (EPERM, verified),
+    # so this tmpfs is mounted without noexec (still nosuid, nodev; size-capped).
+    tmpfs: !override
+      - /tmp:size=512m,mode=1777,exec,nosuid,nodev

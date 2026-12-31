@@ -1,0 +1,21 @@
+# Drop-in for workers that run the isolated browser. Install as
+#   /etc/systemd/system/webcheck-worker@.service.d/browser.conf
+# Only where browser runs are allowed (today: a staging host with WEBCHECK_ENV=development and
+# WEBCHECK_BROWSER_TESTING=local; production refuses them until the browser gate is approved, docs/SECURITY.md).
+#
+# The worker starts as root and drops to `wcbrowser` (useradd --system --no-create-home --shell
+# /usr/sbin/nologin wcbrowser) for every run, as docs/OPERATIONS.md prescribes. These capabilities are the set
+# verified by running the browser isolation tests with everything else dropped (docs/DEPLOYMENT.md):
+#   CAP_SETUID CAP_SETGID CAP_SETPCAP  setpriv to wcbrowser, clearing groups and the bounding set
+#   CAP_CHOWN                         hand the run directory, job file and proxy socket to wcbrowser
+#   CAP_DAC_OVERRIDE                  read the results wcbrowser wrote, remove its run directory
+#   CAP_KILL                          end an overrunning run's processes (they belong to wcbrowser)
+# No CAP_SYS_ADMIN: the namespaces are unprivileged user namespaces, which also need
+#   sysctl kernel.unprivileged_userns_clone=1 (where it exists) and, on Ubuntu 23.10+,
+#   kernel.apparmor_restrict_unprivileged_userns=0 or the AppArmor profile deploy/apparmor/webcheck-browser-worker.
+[Service]
+User=root
+Group=root
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_CHOWN CAP_DAC_OVERRIDE CAP_KILL
+Environment=WEBCHECK_ENV=development WEBCHECK_BROWSER_TESTING=local
+# the vault's private keys: root-owned, mode 0600 (wcbrowser can never read them)

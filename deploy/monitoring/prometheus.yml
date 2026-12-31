@@ -1,0 +1,22 @@
+# Example Prometheus configuration for WebCheck (docs/MONITORING.md). Prometheus must sit on the internal
+# `monitoring` network of deploy/docker-compose.prod.yml (or in the `monitoring` namespace on Kubernetes): it
+# scrapes the web instances directly; nginx never serves /metrics or /healthz/details.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/webcheck-alerts.yml
+
+scrape_configs:
+  - job_name: webcheck-web
+    metrics_path: /metrics
+    scheme: http                     # internal network only; use https + tls_config if it crosses hosts
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/prometheus_monitoring_token   # = WEBCHECK_MONITORING_TOKEN
+    static_configs:
+      - targets: ["web:8000"]        # one entry per web instance (or use DNS / Kubernetes discovery)
+  - job_name: node                   # node-exporter with --collector.textfile.directory=<backup.sh TEXTFILE_DIR>
+    static_configs:
+      - targets: ["node-exporter:9100"]

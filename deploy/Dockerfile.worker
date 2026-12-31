@@ -1,0 +1,101 @@
+# WebCheck scan worker, with Playwright's Chromium for the isolated browser. Build from the repository root:
+#
+#   docker build -f deploy/Dockerfile.worker -t webcheck-worker:2.0.0a3 \
+#     --build-arg VCS_REF=$(git rev-parse HEAD) --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) .
+#
+# Supply chain (security review SEC-06): the base image is pinned by digest; Python packages, Playwright 1.63.0
+# included, come from requirements-worker-lock.txt with --require-hashes and --only-binary (no compiler in any
+# stage); the Chromium build Playwright downloads is recorded in a browser manifest (SHA-256 of every file) and,
+# when deploy/browser/browser-manifest.json is committed, the build FAILS unless the download matches it. At run
+# time WEBCHECK_BROWSER_MANIFEST makes the runner refuse browser runs if the browser on disk differs.
+#
+# Users: the image's default user is the unprivileged `webcheck` (uid 10002). That runs HTTP scans, which is all
+# production allows today (WEBCHECK_BROWSER_TESTING is refused in production until the browser gate is approved,
+# docs/SECURITY.md). Isolated browser runs need the worker started as root inside the container, with a small
+# set of capabilities and a seccomp profile that permits user namespaces: see docs/DEPLOYMENT.md, "Browser
+# worker", and deploy/docker-compose.browser.yml. The browser itself always runs as `wcbrowser` (uid 10003).
+#
+# PLACEHOLDER DIGEST: replace the zeros with the reviewed python:3.12-slim-bookworm digest (same as deploy/Dockerfile).
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+# ---- build: virtual environment, application code, browsers and their manifest -----------------------------------
+FROM ${PYTHON_IMAGE} AS build
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+COPY requirements-worker-lock.txt /tmp/requirements-worker-lock.txt
+RUN python -m venv /opt/venv \
+ && /opt/venv/bin/pip install --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements-worker-lock.txt \
+ && /opt/venv/bin/pip check \
+ && /opt/venv/bin/pip uninstall --yes pip
+WORKDIR /app
+COPY app.py config.py jobs.py log_safety.py logging_config.py version.py alembic.ini LICENSE ./
+COPY webcheck/ webcheck/
+COPY scanner/ scanner/
+COPY reporting/ reporting/
+COPY migrations/ migrations/
+COPY templates/ templates/
+COPY static/ static/
+COPY deploy/healthcheck/ deploy/healthcheck/
+COPY deploy/browser/ /tmp/browser/
+# Chromium (full browser + headless shell) of exactly the revision Playwright 1.63.0 expects; no system packages
+# here (that is the final stage's install-deps). Then the manifest: verified against the committed one if present.
+RUN /opt/venv/bin/python -m playwright install chromium \
+ && rm -rf /opt/pw-browsers/.links \
+ && mkdir -p /etc/webcheck \
+ && cd /app \
+ && if [ -f /tmp/browser/browser-manifest.json ]; then \
+        cp /tmp/browser/browser-manifest.json /etc/webcheck/browser-manifest.json \
+        && /opt/venv/bin/python -m webcheck browser-manifest verify /etc/webcheck/browser-manifest.json; \
+    else \
+        /opt/venv/bin/python -m webcheck browser-manifest write /etc/webcheck/browser-manifest.json \
+        && echo "NOTE: no committed deploy/browser/browser-manifest.json: recorded this build's (review and commit it)"; \
+    fi \
+ && /opt/venv/bin/python -m compileall -q /app /opt/venv \
+ && chmod -R a+rX,go-w /app /opt/venv /opt/pw-browsers \
+ && chmod 0644 /etc/webcheck/browser-manifest.json
+
+# ---- run -----------------------------------------------------------------------------------------------------------
+FROM ${PYTHON_IMAGE}
+ARG VERSION=2.0.0a3
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+ARG PYTHON_IMAGE
+LABEL org.opencontainers.image.title="WebCheck scan worker" \
+      org.opencontainers.image.description="WebCheck scan worker with Playwright Chromium for the isolated browser sandbox" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/malik-almarshdi/WebCheck" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.base.name="${PYTHON_IMAGE}"
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /opt/pw-browsers /opt/pw-browsers
+COPY --from=build /app /app
+COPY --from=build /etc/webcheck/browser-manifest.json /etc/webcheck/browser-manifest.json
+# Chromium's shared libraries and fonts (Debian packages, no compilers), util-linux for unshare/setpriv (part of
+# every Debian image; checked), and the two accounts. Then the manifest is checked again in the final image.
+RUN /opt/venv/bin/python -m playwright install-deps chromium \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb \
+ && command -v unshare && command -v setpriv \
+ && { python -m pip uninstall --yes pip >/dev/null 2>&1 || true; }
+RUN groupadd --system --gid 10002 webcheck \
+ && useradd --system --uid 10002 --gid webcheck --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin webcheck \
+ && groupadd --system --gid 10003 wcbrowser \
+ && useradd --system --uid 10003 --gid wcbrowser --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin wcbrowser \
+ && cd /app && PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
+    /opt/venv/bin/python -m webcheck browser-manifest verify /etc/webcheck/browser-manifest.json
+ENV PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
+    WEBCHECK_BROWSER_MANIFEST=/etc/webcheck/browser-manifest.json \
+    WEBCHECK_ENV=production \
+    WORKER_THREADS=3
+WORKDIR /app
+USER 10002:10002
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+  CMD ["python", "/app/deploy/healthcheck/worker_healthcheck.py"]
+# exec form through sh only to expand WORKER_THREADS; `exec` keeps the worker as PID 1's direct process so it
+# receives SIGTERM (it then stops claiming, gives running scans 60 s and requeues the rest)
+CMD ["sh", "-c", "exec python -m webcheck worker --threads \"${WORKER_THREADS}\""]

@@ -46,10 +46,12 @@ import sys
 def main(argv: list[str]) -> int:
     from config import ConfigError, apply_secret_files
     try:
-        apply_secret_files(os.environ)             # WEBCHECK_*_FILE secrets for every command
+        filled = apply_secret_files(os.environ)    # WEBCHECK_*_FILE secrets for every command
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    for base in filled:                            # applied once: load_settings() (worker, vault-rekey) applies the
+        os.environ.pop(base + "_FILE", None)       # files again and would refuse "both X and X_FILE are set"
     if argv and argv[0] == "vault-keygen":
         return _vault_keygen(argv[1:])
     if argv and argv[0] == "browser-manifest":

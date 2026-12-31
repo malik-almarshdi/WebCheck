@@ -1,0 +1,113 @@
+# Prometheus alert rules for WebCheck (docs/MONITORING.md). Load with `rule_files:` in prometheus.yml.
+#
+# Metric contract (scraped from each web instance at GET /metrics with `Authorization: Bearer
+# <WEBCHECK_MONITORING_TOKEN>`, Prometheus text format; job name "webcheck-web"):
+#   webcheck_up                                   1 while the process serves requests
+#   webcheck_db_up                                1 if the database answered this scrape, else 0
+#   webcheck_workers_live                         live scan-worker threads (heartbeat within 120 s), all hosts
+#   webcheck_queue_queued / webcheck_queue_running scans queued / running, server-wide (from the database)
+#   webcheck_scans_finished_total{status}         scans that reached completed|failed|cancelled (database-wide,
+#                                                 so every web instance reports the same value: use max, not sum)
+#   webcheck_info{version}                        1, labelled with the running version
+# and from the node-exporter textfile collector (deploy/scripts/backup.sh):
+#   webcheck_backup_last_success_timestamp_seconds{database}
+#
+# Thresholds are starting points: tune `for:` and the numbers to your RPO/RTO (docs/BACKUP_RECOVERY.md).
+groups:
+  - name: webcheck-availability
+    rules:
+      - alert: WebCheckAppDown
+        expr: up{job="webcheck-web"} == 0 or webcheck_up{job="webcheck-web"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "WebCheck web instance {{ $labels.instance }} is down or not scrapeable"
+          description: "Prometheus cannot scrape /metrics (or webcheck_up is 0) for 2 minutes. Check the web container/service, the monitoring token and docs/TROUBLESHOOTING.md."
+      - alert: WebCheckNoWebInstances
+        expr: absent(up{job="webcheck-web"} == 1)
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "No WebCheck web instance is being scraped successfully"
+          description: "Every web instance is down, or service discovery lost them."
+      - alert: WebCheckDatabaseDown
+        expr: webcheck_db_up{job="webcheck-web"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "WebCheck cannot reach PostgreSQL (seen by {{ $labels.instance }})"
+          description: "/healthz answers 503 while this lasts; scans cannot be started, saved or claimed. docs/TROUBLESHOOTING.md, database."
+      - alert: WebCheckVersionsMixed
+        expr: count(count by (version) (webcheck_info{job="webcheck-web"})) > 1
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "More than one WebCheck version has been running for 30 minutes"
+          description: "A rolling upgrade did not finish. Versions before P1 must never run beside later ones (docs/UPGRADE.md)."
+
+  - name: webcheck-workers
+    rules:
+      - alert: WebCheckQueueBacklogNoWorkers
+        expr: max(webcheck_queue_queued{job="webcheck-web"}) > 0 and max(webcheck_workers_live{job="webcheck-web"}) == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} scan(s) queued and no scan worker is alive"
+          description: "Scans stay queued until a worker runs. Start `python -m webcheck worker` / the worker service; check its logs for a refusal (docs/TROUBLESHOOTING.md, workers)."
+      - alert: WebCheckWorkerHeartbeatsMissing
+        expr: max(webcheck_workers_live{job="webcheck-web"}) == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "No scan-worker heartbeat for 10 minutes"
+          description: "No worker pool has written its heartbeat (scan_workers.last_seen_at) within 120 s for 10 minutes, even though nothing may be queued yet."
+      - alert: WebCheckWorkerCapacityDropped
+        expr: >-
+          max(webcheck_workers_live{job="webcheck-web"})
+          < 0.5 * max(max_over_time(webcheck_workers_live{job="webcheck-web"}[6h]))
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Live scan-worker threads fell below half of the last 6 hours' peak"
+          description: "Some worker processes stopped (crash loop, OOM kill, refused start). Compare with the replicas you run."
+      - alert: WebCheckQueueBacklogGrowing
+        expr: max(webcheck_queue_queued{job="webcheck-web"}) > 10 and max(webcheck_workers_live{job="webcheck-web"}) > 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} scans have been waiting for 30 minutes although workers are alive"
+          description: "Workers are too few or stuck; scale them (docs/OPERATIONS.md, scaling workers) or look for long-running scans."
+
+  - name: webcheck-scans
+    rules:
+      - record: webcheck:scans_finished:rate30m
+        expr: sum by (status) (max without (instance, pod) (rate(webcheck_scans_finished_total{job="webcheck-web"}[30m])))
+      - alert: WebCheckHighScanFailureRate
+        expr: >-
+          (
+            sum(webcheck:scans_finished:rate30m{status="failed"})
+            / sum(webcheck:scans_finished:rate30m)
+          ) > 0.25
+          and sum(webcheck:scans_finished:rate30m) * 1800 >= 5
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of scans failed over the last 30 minutes"
+          description: "At least 5 scans finished and more than 25 % failed. Look at the worker logs (egress refusals, timeouts, a sandbox or manifest refusal: docs/TROUBLESHOOTING.md)."
+
+  - name: webcheck-backups
+    rules:
+      - alert: WebCheckBackupTooOld
+        expr: time() - max by (database) (webcheck_backup_last_success_timestamp_seconds) > 26 * 3600
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "The last successful WebCheck backup of {{ $labels.database }} is older than 26 hours"
+          description: "The nightly deploy/scripts/backup.sh did not succeed. Run it by hand and read its log (docs/BACKUP_RECOVERY.md)."
+      - alert: WebCheckBackupMetricMissing
+        expr: absent(webcheck_backup_last_success_timestamp_seconds)
+        for: 2h
+        labels: {severity: warning}
+        annotations:
+          summary: "No WebCheck backup metric"
+          description: "backup.sh writes webcheck_backup.prom into node-exporter's textfile directory (TEXTFILE_DIR). Either backups never succeeded here or the collector does not read that directory."
