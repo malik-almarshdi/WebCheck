@@ -315,7 +315,92 @@ def clear_cache() -> None:
 
 # -- command line ------------------------------------------------------------------------------------------------
 USAGE = ("Usage: python -m webcheck browser-manifest write PATH [--browsers-path DIR]\n"
-         "       python -m webcheck browser-manifest verify PATH [--browsers-path DIR]")
+         "       python -m webcheck browser-manifest verify PATH [--browsers-path DIR]\n"
+         "       python -m webcheck browser-manifest compare FIRST SECOND\n"
+         "       python -m webcheck browser-manifest check-expected PATH [--lock requirements-worker-lock.txt]")
+
+
+# -- reviewing a recorded manifest (docs/IMAGE_BUILD.md) -----------------------------------------------------------
+def compare_manifests(first: dict, second: dict) -> list[str]:
+    """Two manifests recorded by independent builds: every difference except when and where they were made."""
+    for m in (first, second):
+        if m.get("manifest_version") != MANIFEST_VERSION:
+            return [f"unsupported manifest version {m.get('manifest_version')!r}"]
+    problems = []
+    if first.get("machine") != second.get("machine"):
+        problems.append(f"machine: {first.get('machine')!r} and {second.get('machine')!r}")
+    try:
+        problems += compare(first, second)
+    except (KeyError, TypeError, AttributeError) as exc:
+        problems.append(f"the second manifest is incomplete ({exc!r})")
+    return problems
+
+
+def locked_playwright_version(lock_path: str) -> str | None:
+    import re
+    try:
+        with open(lock_path, encoding="utf-8") as f:
+            m = re.search(r"^playwright==([0-9][^\s\\]*)", f.read(), re.M)
+    except OSError as exc:
+        raise PinError(f"cannot read {lock_path} ({exc.strerror or exc})") from None
+    return m.group(1) if m else None
+
+
+def check_expected(manifest: dict, lock_path: str, info: dict | None = None) -> list[str]:
+    """The manifest records the Playwright that the hash-locked requirements install, and exactly the Chromium
+    revisions that this Playwright package itself expects (its browsers.json, inside the hash-checked wheel):
+    so the recorded download is the build the locked, reviewed package asks for, not merely some build."""
+    problems = []
+    if manifest.get("manifest_version") != MANIFEST_VERSION:
+        return [f"unsupported manifest version {manifest.get('manifest_version')!r}"]
+    locked = locked_playwright_version(lock_path)
+    recorded = (manifest.get("playwright") or {}).get("version")
+    if locked is None:
+        problems.append(f"{lock_path} pins no playwright version")
+    elif recorded != locked:
+        problems.append(f"the manifest records Playwright {recorded}; {lock_path} pins {locked}")
+    info = info or playwright_info()
+    if info["version"] != recorded:
+        problems.append(f"the installed Playwright is {info['version']}, the manifest records {recorded} "
+                        "(run this where requirements-worker-lock.txt is installed)")
+    browsers = manifest.get("browsers") or {}
+    for name, want in sorted(info["browsers"].items()):
+        have = browsers.get(name)
+        if have is None:
+            if name == "chromium":
+                problems.append("the manifest records no Chromium build")
+            continue
+        for key in ("revision", "browser_version"):
+            if str(have.get(key)) != str(want[key]):
+                problems.append(f"{name}: the manifest records {key} {have.get(key)!r}; Playwright "
+                                f"{info['version']} expects {want[key]!r}")
+        files = have.get("files") or {}
+        exe = have.get("executable")
+        if not exe or exe not in files or files[exe].get("sha256") != have.get("executable_sha256"):
+            problems.append(f"{name}: the executable's SHA-256 is not the one recorded for its file")
+        if not files.get(exe, {}).get("exec"):
+            problems.append(f"{name}: the executable is not recorded as executable")
+    for name in sorted(set(browsers) - set(info["browsers"])):
+        problems.append(f"{name}: recorded, but Playwright {info['version']} does not use it")
+    if manifest.get("machine") not in ("x86_64", "aarch64"):
+        problems.append(f"unexpected machine {manifest.get('machine')!r}")
+    return problems
+
+
+def summary(manifest: dict) -> list[str]:
+    """What a reviewer reads before committing a manifest."""
+    pw = manifest.get("playwright") or {}
+    lines = [f"Playwright {pw.get('version')} (driver: {len(pw.get('driver') or {})} entries), "
+             f"machine {manifest.get('machine')}, recorded {manifest.get('created_at')}"]
+    for name, b in sorted((manifest.get("browsers") or {}).items()):
+        files = b.get("files") or {}
+        size = sum(v.get("size", 0) for v in files.values())
+        lines.append(f"{name} {b.get('browser_version')} (revision {b.get('revision')}): {b.get('executable')} "
+                     f"sha256 {b.get('executable_sha256')}; {len(files)} entries, {size / 1e6:.1f} MB")
+    digest = hashlib.sha256(json.dumps({k: v for k, v in manifest.items() if k not in ("created_at", "browsers_path")},
+                                       sort_keys=True).encode()).hexdigest()
+    lines.append(f"content SHA-256 (without created_at and browsers_path): {digest}")
+    return lines
 
 
 def cli(args: list[str]) -> int:
@@ -327,6 +412,53 @@ def cli(args: list[str]) -> int:
             return 2
         bp = args[i + 1]
         args = args[:i] + args[i + 2:]
+    if args and args[0] == "compare":
+        if len(args) != 3:
+            print(USAGE, file=sys.stderr)
+            return 2
+        try:
+            first, second = read_manifest(args[1]), read_manifest(args[2])
+        except PinError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        problems = compare_manifests(first, second)
+        for line in summary(first):
+            print(f"first:  {line}")
+        for line in summary(second):
+            print(f"second: {line}")
+        if problems:
+            print(f"The two builds DIFFER ({len(problems)} difference(s)):", file=sys.stderr)
+            for p in problems[:200]:
+                print(f"  - {p}", file=sys.stderr)
+            return 1
+        print("OK: the two independently recorded manifests are identical (apart from when and where).")
+        return 0
+    if args and args[0] == "check-expected":
+        lock = "requirements-worker-lock.txt"
+        if "--lock" in args:
+            i = args.index("--lock")
+            if i + 1 >= len(args):
+                print(USAGE, file=sys.stderr)
+                return 2
+            lock, args = args[i + 1], args[:i] + args[i + 2:]
+        if len(args) != 2:
+            print(USAGE, file=sys.stderr)
+            return 2
+        try:
+            manifest = read_manifest(args[1])
+            problems = check_expected(manifest, lock)
+        except PinError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        for line in summary(manifest):
+            print(line)
+        if problems:
+            print("The manifest is NOT the build the locked Playwright expects:", file=sys.stderr)
+            for p in problems:
+                print(f"  - {p}", file=sys.stderr)
+            return 1
+        print(f"OK: the manifest records the Playwright pinned in {lock} and the Chromium revisions it expects.")
+        return 0
     if len(args) != 2 or args[0] not in ("write", "verify"):
         print(USAGE, file=sys.stderr)
         return 2

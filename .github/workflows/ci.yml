@@ -166,6 +166,17 @@ jobs:
           WEBCHECK_TEST_APP_DATABASE_URL: postgresql://webcheck_app:webcheck-app-ci@127.0.0.1:5432/webcheck_test
           WEBCHECK_TEST_WORKER_DATABASE_URL: postgresql://webcheck_worker:webcheck-worker-ci@127.0.0.1:5432/webcheck_test
 
+  deploy-configs:
+    name: Deployment configuration (promtool, kubeconform, hadolint, shellcheck, systemd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      # every tool at a pinned version, each file checked against a SHA-256 written in the script
+      # the systemd units name /opt/webcheck/venv/bin/*: the script writes stubs there for systemd-analyze
+      - run: sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/webcheck /opt/webcheck/venv /opt/webcheck/venv/bin
+      - run: deploy/scripts/check-deploy-configs.sh "$RUNNER_TEMP/deploy-tools"
+
   audit:
     name: Dependency audit (pip-audit)
     runs-on: ubuntu-latest

@@ -73,7 +73,10 @@ END=$(date +%s)
 log "wrote $BACKUP_DIR/$NAME.dump ($SIZE bytes, $((END - START)) s) and its roles, checksums$( [ -e "$BACKUP_DIR/$NAME.verify.txt" ] && echo ', verify-db output')"
 
 # retention: keep the newest KEEP sets (by name: the stamp sorts by time)
-ls -1 "$BACKUP_DIR" | grep -E "^webcheck-$DB-[0-9]{8}T[0-9]{6}Z\.dump$" | sort -r | tail -n +"$((KEEP + 1))" | while read -r old; do
+# (a glob, not `ls | grep`: names are matched exactly and never word-split; shellcheck SC2010)
+for f in "$BACKUP_DIR"/webcheck-"$DB"-*.dump; do
+    [ -e "$f" ] && printf '%s\n' "${f##*/}"
+done | grep -E "^webcheck-$DB-[0-9]{8}T[0-9]{6}Z\.dump$" | sort -r | tail -n +"$((KEEP + 1))" | while read -r old; do
     base=${old%.dump}
     rm -f -- "$BACKUP_DIR/$base".dump "$BACKUP_DIR/$base".roles.sql "$BACKUP_DIR/$base".verify.txt "$BACKUP_DIR/$base".sha256
     log "removed old set $base"

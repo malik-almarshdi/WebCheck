@@ -34,6 +34,9 @@ Commands:
                          and the SHA-256 of every file of the Chromium builds it launches. verify exits 1 on any
                          difference. Workers with WEBCHECK_BROWSER_MANIFEST=PATH refuse browser runs that do not
                          match. Needs no database.
+    browser-manifest compare A B   two manifests recorded by independent builds must be identical (docs/IMAGE_BUILD.md)
+    browser-manifest check-expected PATH [--lock FILE]   the manifest records the Playwright pinned in
+                         requirements-worker-lock.txt and the Chromium revisions that Playwright expects
 
 The database URL comes from WEBCHECK_DATABASE_URL and is never printed.
 """

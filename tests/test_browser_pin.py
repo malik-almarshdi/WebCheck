@@ -244,3 +244,81 @@ def test_production_browser_worker_must_not_be_host_root(tmp_path):
     assert host_root_refusal({"WEBCHECK_ENV": "development"}, euid=0, uid_map=str(identity))     # every environment
     assert host_root_refusal({**prod, "WEBCHECK_BROWSER_ALLOW_HOST_ROOT": "1"}, euid=0, uid_map=str(identity)) is None
     assert host_root_refusal(prod, euid=0, uid_map=str(tmp_path / "missing"))     # unknown: refused
+
+
+# -- reviewing a recorded manifest: two builds compared, and the locked Playwright's expectation (IMAGE_BUILD) ---
+def _second_build(install, tmp_path, change=None):
+    """A second, independent recording of the same installation (optionally changed first)."""
+    _cli("write", install["manifest"], "--browsers-path", install["bp"])
+    if change:
+        change(install)
+    second = str(tmp_path / "second.json")
+    _cli("write", second, "--browsers-path", install["bp"])
+    return second
+
+
+def test_two_identical_builds_compare_equal(install, tmp_path, capsys):
+    second = _second_build(install, tmp_path)
+    capsys.readouterr()
+    assert _cli("compare", install["manifest"], second) == 0
+    out = capsys.readouterr().out
+    assert "identical" in out and out.count("content SHA-256") == 2
+    digests = {line.rsplit(" ", 1)[1] for line in out.splitlines() if "content SHA-256" in line}
+    assert len(digests) == 1                                        # same content digest for both
+
+
+@pytest.mark.parametrize("change,expect", [
+    (lambda i: (i["full"] / "libEGL.so").write_bytes(b"other lib"), "libEGL.so: SHA-256"),
+    (lambda i: (i["full"] / "extra.so").write_bytes(b"x"), "extra.so: not in the manifest"),
+    (lambda i: (i["shell"] / "chrome-headless-shell").write_bytes(b"headless shell v2"), "executable_sha256"),
+    (lambda i: (i["pkg"] / "driver" / "package" / "cli.js").write_text("// other driver\n"), "driver/package/cli.js"),
+])
+def test_any_difference_between_two_builds_fails(install, tmp_path, capsys, change, expect):
+    second = _second_build(install, tmp_path, change)
+    assert _cli("compare", install["manifest"], second) == 1
+    assert expect in capsys.readouterr().err
+
+
+def test_compare_refuses_a_different_machine_or_bad_input(install, tmp_path, capsys):
+    second = _second_build(install, tmp_path)
+    m = json.loads(Path(second).read_text())
+    m["machine"] = "aarch64"
+    Path(second).write_text(json.dumps(m))
+    assert _cli("compare", install["manifest"], second) == 1
+    assert "machine" in capsys.readouterr().err
+    assert _cli("compare", install["manifest"]) == 2
+    assert _cli("compare", install["manifest"], str(tmp_path / "missing.json")) == 2
+
+
+def _lock(tmp_path, version="1.63.0"):
+    p = tmp_path / "lock.txt"
+    p.write_text(f"greenlet==3.2.4 \\\n    --hash=sha256:aa\nplaywright=={version} \\\n    --hash=sha256:bb\n")
+    return str(p)
+
+
+def test_check_expected_accepts_the_locked_build(install, tmp_path, capsys):
+    _cli("write", install["manifest"], "--browsers-path", install["bp"])
+    capsys.readouterr()
+    assert _cli("check-expected", install["manifest"], "--lock", _lock(tmp_path)) == 0
+    assert "OK: the manifest records the Playwright pinned in" in capsys.readouterr().out
+
+
+def test_check_expected_refuses_another_playwright_or_revision(install, tmp_path, capsys, monkeypatch):
+    _cli("write", install["manifest"], "--browsers-path", install["bp"])
+    assert _cli("check-expected", install["manifest"], "--lock", _lock(tmp_path, "1.64.0")) == 1
+    assert "pins 1.64.0" in capsys.readouterr().err
+    m = json.loads(Path(install["manifest"]).read_text())
+    m["browsers"]["chromium"]["revision"] = "1200"                  # a build other than the locked package expects
+    Path(install["manifest"]).write_text(json.dumps(m))
+    assert _cli("check-expected", install["manifest"], "--lock", _lock(tmp_path)) == 1
+    assert "expects '1243'" in capsys.readouterr().err
+    m["browsers"]["chromium"]["revision"] = REVISION
+    m["browsers"]["chromium"]["executable_sha256"] = "0" * 64       # summary hash not the file's
+    Path(install["manifest"]).write_text(json.dumps(m))
+    assert _cli("check-expected", install["manifest"], "--lock", _lock(tmp_path)) == 1
+    assert "executable's SHA-256" in capsys.readouterr().err
+
+
+def test_check_expected_against_the_repository_lock(install, capsys):
+    _cli("write", install["manifest"], "--browsers-path", install["bp"])
+    assert _cli("check-expected", install["manifest"], "--lock", "requirements-worker-lock.txt") == 0

@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Checks the deployment files with the real tools, not only by reading them (production readiness):
+#   * promtool: alert rules and Prometheus configuration parse, and the alert unit tests pass
+#     (deploy/monitoring/webcheck-alerts.test.yml: every alert fires when it should and stays silent otherwise)
+#   * kustomize + kubeconform: the Kubernetes set renders and every resource is valid for the target version
+#   * hadolint: both Dockerfiles
+#   * shellcheck: the deployment scripts (warnings are errors), the lab scripts (errors only)
+#   * systemd-analyze: the units verify (with stub binaries in a scratch prefix if WebCheck is not installed)
+#
+# Usage: deploy/scripts/check-deploy-configs.sh [TOOLS_DIR]      (default: ./.deploy-tools, created if missing)
+# Tools are downloaded once, at pinned versions, and each file is checked against the SHA-256 written below
+# (taken from the projects' own published checksum files on 2027-01-01). Needs: curl, tar, python3, and for the
+# systemd check systemd-analyze (skipped with a note when absent). Exit status 1 if any check fails.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+TOOLS=${1:-.deploy-tools}
+K8S_VERSION=${K8S_VERSION:-1.31.0}
+mkdir -p "$TOOLS"
+TOOLS=$(cd "$TOOLS" && pwd)
+fail=0
+step() { printf '\n== %s\n' "$*"; }
+bad() { echo "FAIL: $*"; fail=1; }
+
+fetch() {   # fetch NAME URL SHA256
+    local name=$1 url=$2 sum=$3
+    if [ ! -f "$TOOLS/$name" ] || ! echo "$sum  $TOOLS/$name" | sha256sum -c --status -; then
+        curl -fsSL --retry 3 --max-time 300 -o "$TOOLS/$name.part" "$url"
+        echo "$sum  $TOOLS/$name.part" | sha256sum -c --status - || { echo "checksum mismatch: $url" >&2; exit 2; }
+        mv "$TOOLS/$name.part" "$TOOLS/$name"
+    fi
+}
+fetch kubeconform.tgz https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+    95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
+fetch kustomize.tgz https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.4.3/kustomize_v5.4.3_linux_amd64.tar.gz \
+    3669470b454d865c8184d6bce78df05e977c9aea31c30df3c669317d43bcc7a7
+fetch hadolint https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64 \
+    56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010
+fetch prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz \
+    e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a
+fetch shellcheck.whl https://files.pythonhosted.org/packages/py2.py3/s/shellcheck_py/shellcheck_py-0.10.0.1-py2.py3-none-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
+    c1c266f7f54cd286057c592ead3095f93d123acdcabf048879a7d8900c3aac7b
+[ -x "$TOOLS/kubeconform" ] || tar -xzf "$TOOLS/kubeconform.tgz" -C "$TOOLS" kubeconform
+[ -x "$TOOLS/kustomize" ] || tar -xzf "$TOOLS/kustomize.tgz" -C "$TOOLS" kustomize
+[ -x "$TOOLS/promtool" ] || tar -xzf "$TOOLS/prometheus.tgz" -C "$TOOLS" --strip-components=1 prometheus-3.5.0.linux-amd64/promtool
+chmod +x "$TOOLS/hadolint"
+if [ ! -x "$TOOLS/shellcheck" ]; then
+    python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(z.read('shellcheck_py-0.10.0.1.data/scripts/shellcheck'))" \
+        "$TOOLS/shellcheck.whl" "$TOOLS/shellcheck"
+    chmod +x "$TOOLS/shellcheck"
+fi
+
+step "promtool: rules, configuration, alert unit tests"
+"$TOOLS/promtool" check rules deploy/monitoring/webcheck-alerts.yml || bad "alert rules"
+"$TOOLS/promtool" check config --syntax-only deploy/monitoring/prometheus.yml || bad "prometheus.yml"
+(cd deploy/monitoring && "$TOOLS/promtool" test rules webcheck-alerts.test.yml) || bad "alert unit tests"
+
+step "kustomize build deploy/k8s | kubeconform (Kubernetes $K8S_VERSION, strict)"
+if "$TOOLS/kustomize" build deploy/k8s > "$TOOLS/rendered.yaml"; then
+    "$TOOLS/kubeconform" -strict -summary -kubernetes-version "$K8S_VERSION" "$TOOLS/rendered.yaml" || bad "kubeconform"
+else
+    bad "kustomize build"
+fi
+
+step "hadolint"
+"$TOOLS/hadolint" deploy/Dockerfile deploy/Dockerfile.worker && echo "clean" || bad "hadolint"
+
+step "shellcheck"
+mapfile -t DEPLOY_SH < <(git ls-files 'deploy/*.sh')
+mapfile -t OTHER_SH < <(git ls-files '*.sh' | grep -v '^deploy/')
+"$TOOLS/shellcheck" -S warning "${DEPLOY_SH[@]}" && echo "deploy scripts: clean (warnings are errors)" || bad "shellcheck deploy"
+"$TOOLS/shellcheck" -S error "${OTHER_SH[@]}" && echo "lab and demo scripts: no errors" || bad "shellcheck lab"
+
+step "systemd-analyze verify"
+if command -v systemd-analyze >/dev/null; then
+    stub=""
+    if [ ! -x /opt/webcheck/venv/bin/python ]; then
+        # the units name /opt/webcheck/venv/bin/{python,gunicorn}; verify checks they exist and are executable
+        if [ -w /opt ] || [ -w /opt/webcheck/venv/bin ] || [ "$(id -u)" = 0 ]; then
+            stub=/opt/webcheck/venv/bin
+            mkdir -p "$stub"
+            for b in python gunicorn; do [ -e "$stub/$b" ] || { printf '#!/bin/sh\nexit 0\n' > "$stub/$b"; chmod +x "$stub/$b"; }; done
+        else
+            echo "note: /opt/webcheck is not installed and /opt is not writable; executable checks may report missing binaries"
+        fi
+    fi
+    for u in webcheck-migrate.service webcheck-web.service webcheck-worker@.service; do
+        out=$(systemd-analyze verify --man=no "$PWD/deploy/systemd/$u" 2>&1 || true)
+        if [ -n "$out" ]; then echo "$out"; bad "systemd $u"; else echo "$u: ok"; fi
+        systemd-analyze security --offline=true --man=no "$PWD/deploy/systemd/$u" 2>/dev/null | tail -1 || true
+    done
+    [ -n "$stub" ] && echo "(stub binaries written to $stub for the check)"
+else
+    echo "note: systemd-analyze not available: units not verified"
+fi
+
+echo
+if [ "$fail" = 0 ]; then echo "ALL DEPLOYMENT CONFIGURATION CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
+exit "$fail"

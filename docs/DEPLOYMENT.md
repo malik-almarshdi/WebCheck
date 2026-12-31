@@ -279,12 +279,22 @@ of the demo shop with the browser enabled in that staging environment (OPERATION
 
 ## What was not verified, and why
 
-* No image was built or pulled (Docker Hub unreachable); the base, nginx and Prometheus digests are placeholders.
-  The Dockerfiles' steps were exercised separately: the locks install with `--require-hashes --only-binary=:all:`
-  on Python 3.12 and 3.13, the manifest write/verify, gunicorn with the production app.
-* `promtool check rules`, a live Prometheus, a Kubernetes cluster, AppArmor, userns-remap, IPv6 rules and systemd
-  units under a real systemd: not available where written. (`nginx -t` and the proxy's rules: verified since, see
-  "nginx" above.)
+* **No image was built or pulled** (Docker Hub unreachable); the base, nginx and Prometheus digests are
+  placeholders. The Dockerfiles' steps were exercised separately: the locks install with `--require-hashes
+  --only-binary=:all:` on Python 3.12 and 3.13, the manifest write/verify/compare/check-expected, gunicorn with the
+  production app. The build is to be done with `docs/IMAGE_BUILD.md` (`deploy/scripts/build-images.sh`).
+* **Verified with the real tools** (`deploy/scripts/check-deploy-configs.sh`, also a CI job; each tool at a pinned
+  version, checked against its published SHA-256):
+  * `promtool`: the alert rules and `prometheus.yml` parse, and `deploy/monitoring/webcheck-alerts.test.yml`
+    passes (every alert fires on its condition and stays silent otherwise; mutation-checked);
+  * `kustomize build deploy/k8s | kubeconform -strict` for Kubernetes 1.31: 9 resources, all valid;
+  * `hadolint` on both Dockerfiles (two justified, documented ignores);
+  * `shellcheck`: deployment scripts with warnings as errors, lab scripts for errors;
+  * `systemd-analyze verify` of the three units (with stub binaries), and `systemd-analyze security`:
+    exposure web 1.1, migrate 1.3, worker 2.7 ("OK").
+* **Still not verified here:** a live Prometheus and Alertmanager, a running Kubernetes cluster, AppArmor,
+  userns-remap or rootless Docker, IPv6 egress rules, the units under a booted systemd. These need the staging host
+  (`docs/IMAGE_BUILD.md`, step 8).
 
 ## Notes from the independent security review (PR #11)
 

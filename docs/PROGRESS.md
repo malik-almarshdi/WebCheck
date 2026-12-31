@@ -138,12 +138,16 @@ Branch from `feature/m1-quality-platform` (`2b76011`). Done:
   RV-05 (redirect leaks) fixed. Report: `docs/PRODUCTION_READINESS.md`.
 * Deployment files (`deploy/`), operations and user documentation, production-configuration check (51/51, with
   the real nginx and gunicorn configuration), backup/restore drill and upgrade/rollback at schema 0025.
+* Deployment files checked with the real tools, also in CI (promtool with alert unit tests, kubeconform, hadolint,
+  shellcheck, systemd-analyze); RV-02 fixed (full, pinned Public Suffix List); the image build and verification
+  procedure prepared and tested without Docker (`docs/IMAGE_BUILD.md`), **not yet carried out**.
 
 What still prevents a production release (outside this workspace or needing the organisation):
 
 1. **Container images were never built** here (Docker Hub is not reachable from this workspace): base, nginx and
    Prometheus digests are placeholders, and the **reviewed browser manifest (SEC-06, FR-07: Medium, partly fixed)**
-   can only be recorded from a clean image build checked against a second build.
+   can only be recorded from a clean image build checked against a second build: follow `docs/IMAGE_BUILD.md` on
+   two hosts with Docker Hub access. SEC-06 / FR-07 stay open until then.
 2. A staging deployment on the target platform (D-2): user-namespace remapping or rootless Docker, AppArmor, cgroup
    v2, IPv6 egress rules, a live Prometheus and alerting, Kubernetes if chosen; then the drill on staging.
 3. Organisation decisions: D-1 identity provider, D-8 mail server, D-9 use of the Saha name, D-10 company CA,

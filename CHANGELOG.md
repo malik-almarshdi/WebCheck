@@ -24,6 +24,12 @@
   into or sent to another origin; wildcards only inside the website's domain; the newest approval decides; every
   revocation audited.
 - A host nginx must be 1.25.1 or later (`http2 on;`); the container image pins 1.28.
+- Deployment checks with the real tools (`deploy/scripts/check-deploy-configs.sh`, CI job `deploy-configs`):
+  promtool with alert unit tests, kubeconform on the rendered Kubernetes files, hadolint, shellcheck,
+  systemd-analyze. Fixes in `backup.sh` (retention) and `drill.sh` (masked failures) found that way.
+- Image build and verification procedure (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`),
+  `browser-manifest compare` and `check-expected`. **Not yet carried out**: SEC-06 / FR-07 stay open.
+- Wildcard scopes checked against the full, pinned Public Suffix List (RV-02).
 - Docs: installation, deployment, configuration reference, administrator and user manuals, troubleshooting,
   backup and recovery, incident response, security policy, upgrade, monitoring.
 - Health score version 3 unchanged; history does not compare scores of different versions.

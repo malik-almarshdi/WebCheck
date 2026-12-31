@@ -30,9 +30,10 @@ PASSFILE="$WORK/pgpass"
 printf '%s:%s:*:%s:%s\n' "$(part "$DRILL_OWNER_URL" host)" "$(part "$DRILL_OWNER_URL" port)" \
     "$(part "$DRILL_OWNER_URL" user)" "$(part "$DRILL_OWNER_URL" password)" > "$PASSFILE"
 chmod 0600 "$PASSFILE"
-export PGHOST="$(part "$DRILL_OWNER_URL" host)" PGPORT="$(part "$DRILL_OWNER_URL" port)" \
-       PGUSER="$(part "$DRILL_OWNER_URL" user)" PGPASSFILE="$PASSFILE"
-export WEBCHECK_APP_DB_ROLE="$(role "$DRILL_APP_URL")" WEBCHECK_WORKER_DB_ROLE="$(role "$DRILL_WORKER_URL")"
+# assigned first, exported after: `export X="$(...)"` would hide a failing substitution from `set -e` (SC2155)
+PGHOST=$(part "$DRILL_OWNER_URL" host); PGPORT=$(part "$DRILL_OWNER_URL" port); PGUSER=$(part "$DRILL_OWNER_URL" user)
+WEBCHECK_APP_DB_ROLE=$(role "$DRILL_APP_URL"); WEBCHECK_WORKER_DB_ROLE=$(role "$DRILL_WORKER_URL")
+export PGHOST PGPORT PGUSER PGPASSFILE="$PASSFILE" WEBCHECK_APP_DB_ROLE WEBCHECK_WORKER_DB_ROLE
 export WEBCHECK_APP_DIR="$APP_DIR" WEBCHECK_PYTHON="$PY"
 
 psql_admin() { "${PG_BIN:+$PG_BIN/}psql" -X -q -v ON_ERROR_STOP=1 -d postgres "$@"; }

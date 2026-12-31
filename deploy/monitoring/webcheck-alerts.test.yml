@@ -1,0 +1,230 @@
+# Unit tests for deploy/monitoring/webcheck-alerts.yml (production readiness: alerting verified, not only parsed).
+#   promtool test rules deploy/monitoring/webcheck-alerts.test.yml
+# Each alert has a case where it fires and one where it must stay silent. Times are minutes from the start.
+rule_files:
+  - webcheck-alerts.yml
+evaluation_interval: 1m
+
+tests:
+  # ---- availability --------------------------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'up{job="webcheck-web", instance="web-1"}'
+        values: '1 1 0 0 0 0 0 0'
+      - series: 'webcheck_up{job="webcheck-web", instance="web-1"}'
+        values: '1 1 1 1 1 1 1 1'
+      - series: 'up{job="webcheck-web", instance="web-2"}'
+        values: '1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m          # down for 1 minute: still pending
+        alertname: WebCheckAppDown
+        exp_alerts: []
+      - eval_time: 5m          # down for 3 minutes (for: 2m)
+        alertname: WebCheckAppDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: webcheck-web, instance: web-1}
+            exp_annotations:
+              summary: "WebCheck web instance web-1 is down or not scrapeable"
+              description: "Prometheus cannot scrape /metrics (or webcheck_up is 0) for 2 minutes. Check the web container/service, the monitoring token and docs/TROUBLESHOOTING.md."
+      - eval_time: 7m          # web-2 still up: some instance is scraped
+        alertname: WebCheckNoWebInstances
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="webcheck-web", instance="web-1"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: WebCheckNoWebInstances
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: WebCheckNoWebInstances
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No WebCheck web instance is being scraped successfully"
+              description: "Every web instance is down, or service discovery lost them."
+
+  - interval: 1m
+    input_series:
+      - series: 'webcheck_db_up{job="webcheck-web", instance="web-1"}'
+        values: '1 0 0 0 0 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WebCheckDatabaseDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: webcheck-web, instance: web-1}
+            exp_annotations:
+              summary: "WebCheck cannot reach PostgreSQL (seen by web-1)"
+              description: "/healthz answers 503 while this lasts; scans cannot be started, saved or claimed. docs/TROUBLESHOOTING.md, database."
+      - eval_time: 6m          # recovered
+        alertname: WebCheckDatabaseDown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'webcheck_info{job="webcheck-web", instance="web-1", version="2.0.0a3"}'
+        values: '1x40'
+      - series: 'webcheck_info{job="webcheck-web", instance="web-2", version="2.0.0a4"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WebCheckVersionsMixed
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: WebCheckVersionsMixed
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than one WebCheck version has been running for 30 minutes"
+              description: "A rolling upgrade did not finish. Versions before P1 must never run beside later ones (docs/UPGRADE.md)."
+
+  # ---- workers -------------------------------------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'webcheck_queue_queued{job="webcheck-web", instance="web-1"}'
+        values: '3x20'
+      - series: 'webcheck_workers_live{job="webcheck-web", instance="web-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: WebCheckQueueBacklogNoWorkers
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Scans are queued and no scan worker is alive"
+              description: "Scans stay queued until a worker runs. Start `python -m webcheck worker` / the worker service; check its logs for a refusal (docs/TROUBLESHOOTING.md, workers)."
+      - eval_time: 7m
+        alertname: WebCheckWorkerHeartbeatsMissing
+        exp_alerts: []                        # for: 10m
+      - eval_time: 12m
+        alertname: WebCheckWorkerHeartbeatsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No scan-worker heartbeat for 10 minutes"
+              description: "No worker thread has been seen in the last minute (webcheck_workers_live == 0) for 10 minutes, even though nothing may be queued yet."
+
+  - interval: 1m
+    input_series:
+      - series: 'webcheck_queue_queued{job="webcheck-web", instance="web-1"}'
+        values: '3x20'
+      - series: 'webcheck_workers_live{job="webcheck-web", instance="web-1"}'
+        values: '6x20'
+    alert_rule_test:
+      - eval_time: 10m                         # workers alive: no backlog alert
+        alertname: WebCheckQueueBacklogNoWorkers
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: WebCheckQueueBacklogGrowing  # 3 <= 10
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'webcheck_workers_live{job="webcheck-web", instance="web-1"}'
+        values: '6x30 2x30'
+    alert_rule_test:
+      - eval_time: 40m                         # 2 < 0.5 * 6 for 9 minutes: pending
+        alertname: WebCheckWorkerCapacityDropped
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: WebCheckWorkerCapacityDropped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Live scan-worker threads fell below half of the last 6 hours' peak"
+              description: "Some worker processes stopped (crash loop, OOM kill, refused start). Compare with the replicas you run."
+
+  - interval: 1m
+    input_series:
+      - series: 'webcheck_queue_queued{job="webcheck-web", instance="web-1"}'
+        values: '15x40'
+      - series: 'webcheck_workers_live{job="webcheck-web", instance="web-1"}'
+        values: '2x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WebCheckQueueBacklogGrowing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: WebCheckQueueBacklogGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "15 scans have been waiting for 30 minutes although workers are alive"
+              description: "Workers are too few or stuck; scale them (docs/OPERATIONS.md, scaling workers) or look for long-running scans."
+
+  # ---- scans ---------------------------------------------------------------------------------------------------
+  - interval: 1m
+    input_series:                              # two instances report the same database-wide gauge: max, not sum
+      - series: 'webcheck_scans_finished_last_hour{job="webcheck-web", instance="web-1", status="failed"}'
+        values: '4x30'
+      - series: 'webcheck_scans_finished_last_hour{job="webcheck-web", instance="web-2", status="failed"}'
+        values: '4x30'
+      - series: 'webcheck_scans_finished_last_hour{job="webcheck-web", instance="web-1", status="completed"}'
+        values: '6x30'
+      - series: 'webcheck_scans_finished_last_hour{job="webcheck-web", instance="web-2", status="completed"}'
+        values: '6x30'
+      - series: 'webcheck_scans_finished_last_hour{job="webcheck-web", instance="web-1", status="cancelled"}'
+        values: '50x30'
+    promql_expr_test:
+      - expr: webcheck:scans_finished_last_hour:max{status="failed"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'webcheck:scans_finished_last_hour:max{status="failed"}'
+            value: 4
+    alert_rule_test:
+      - eval_time: 20m                         # 4 / 10 = 40 % > 25 %, cancelled ignored
+        alertname: WebCheckHighScanFailureRate
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "40% of the scans finished in the last hour failed"
+              description: "At least 5 scans completed or failed in the last hour and more than 25 % failed (cancelled scans are not counted). Look at the worker logs (egress refusals, timeouts, a sandbox or manifest refusal: docs/TROUBLESHOOTING.md)."
+
+  - interval: 1m
+    input_series:                              # 2 of 4: too few scans to judge
+      - series: 'webcheck_scans_finished_last_hour{job="webcheck-web", instance="web-1", status="failed"}'
+        values: '2x30'
+      - series: 'webcheck_scans_finished_last_hour{job="webcheck-web", instance="web-1", status="completed"}'
+        values: '2x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WebCheckHighScanFailureRate
+        exp_alerts: []
+
+  # ---- backups -------------------------------------------------------------------------------------------------
+  - interval: 1m
+    input_series:                              # last success at t=0 (Unix time 0); time() is the evaluation time
+      - series: 'webcheck_backup_last_success_timestamp_seconds{database="webcheck"}'
+        values: '0x1700'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: WebCheckBackupTooOld
+        exp_alerts: []
+      - eval_time: 26h15m
+        alertname: WebCheckBackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: critical, database: webcheck}
+            exp_annotations:
+              summary: "The last successful WebCheck backup of webcheck is older than 26 hours"
+              description: "The nightly deploy/scripts/backup.sh did not succeed. Run it by hand and read its log (docs/BACKUP_RECOVERY.md)."
+      - eval_time: 3h
+        alertname: WebCheckBackupMetricMissing
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node"}'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: WebCheckBackupMetricMissing
+        exp_alerts: []
+      - eval_time: 2h30m
+        alertname: WebCheckBackupMetricMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No WebCheck backup metric"
+              description: "backup.sh writes webcheck_backup.prom into node-exporter's textfile directory (TEXTFILE_DIR). Either backups never succeeded here or the collector does not read that directory."

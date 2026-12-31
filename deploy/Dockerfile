@@ -15,6 +15,8 @@
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 # ---- build: a virtual environment from the hash-locked requirements ----------------------------------------------
+# (DL3006: the image is tagged and pinned by digest through the PYTHON_IMAGE argument above)
+# hadolint ignore=DL3006
 FROM ${PYTHON_IMAGE} AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
 COPY requirements-lock.txt /tmp/requirements-lock.txt
@@ -38,6 +40,8 @@ RUN /opt/venv/bin/python -m compileall -q /app /opt/venv \
  && chmod -R a+rX,go-w /app /opt/venv
 
 # ---- run -----------------------------------------------------------------------------------------------------------
+# (DL3006: the image is tagged and pinned by digest through the PYTHON_IMAGE argument above)
+# hadolint ignore=DL3006
 FROM ${PYTHON_IMAGE}
 ARG VERSION=2.0.0a3
 ARG VCS_REF=unknown

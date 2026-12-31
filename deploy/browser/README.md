@@ -1,9 +1,14 @@
 # Reviewed browser manifest (SEC-06)
 
+**The full procedure is `docs/IMAGE_BUILD.md`** (two independent recording builds compared file by file, checked
+against the locked Playwright, a tampered manifest that must fail the build, a second person's review). The notes
+below describe how the Dockerfile uses the manifest.
+
 `deploy/Dockerfile.worker` looks here for `browser-manifest.json`:
 
-* **absent** (as committed today): the build downloads Chromium for Playwright 1.63.0, records its manifest at
-  `/etc/webcheck/browser-manifest.json` in the image and prints a note;
+* **absent** (as committed today): the build **fails**, unless it is an explicit recording build
+  (`--build-arg RECORD_BROWSER_MANIFEST=1`), which records the manifest at `/etc/webcheck/browser-manifest.json`
+  and marks the image `UNPINNED-BROWSER` (never to be deployed);
 * **present**: the build copies it into the image and runs `python -m webcheck browser-manifest verify`; any
   difference in Playwright, its driver or any Chromium file fails the build.
 

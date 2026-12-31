@@ -1,0 +1,234 @@
+# Building and verifying the container images
+
+This is the procedure for the first production build of WebCheck's images, and for every later one. It is
+also the only way to close the open Medium finding **SEC-06 / FR-07**: the Chromium build that renders hostile
+pages must be pinned to a manifest that was **recorded by a clean image build, corroborated by a second
+independent build, and reviewed by a second person**.
+
+> **Status:** the procedure and its tooling are ready, and every step that does not need Docker has been tested.
+> **The images have not been built yet.** The workspace where this was written cannot reach Docker Hub. Until the
+> steps below have been carried out and their evidence committed, **SEC-06 / FR-07 stays "partly fixed"**.
+
+Everything is driven by `deploy/scripts/build-images.sh`. Every step can be shown first with `--dry-run`, which
+prints the exact Docker commands without running them:
+
+```sh
+deploy/scripts/build-images.sh --dry-run verify
+```
+
+## What you need
+
+* **Two build hosts** (A and B), Linux x86_64, run by different people or at least on different networks. Each
+  needs Docker 24 or later with buildx, git, `sha256sum`, `openssl` and `python3`.
+* Network access, on both hosts, to:
+  * Docker Hub (`registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`);
+  * PyPI (`files.pythonhosted.org`): wheels only, each checked against `requirements-*-lock.txt`;
+  * Playwright's browser download hosts (`cdn.playwright.dev`, `playwright.download.prss.microsoft.com`: the two
+    hosts named in Playwright 1.63.0's driver).
+* A clean checkout of the revision to build. Every step refuses to run on a tree with uncommitted changes.
+* Optional, but recommended: `trivy` (free, open source) for an image vulnerability scan (step 7).
+* A **reviewer**: a second person who did not run the builds (step 9).
+
+Nothing in this procedure pushes an image or deploys anything.
+
+## Step 1: preflight (host A)
+
+```sh
+deploy/scripts/build-images.sh preflight
+```
+
+This checks the tools and that the tree is clean. It prints the revision, the version and the Playwright version
+pinned in `requirements-worker-lock.txt`.
+
+## Step 2: pin the base images (host A)
+
+```sh
+deploy/scripts/build-images.sh pin-bases            # show the current digests
+deploy/scripts/build-images.sh pin-bases --write    # replace the all-zero placeholders
+git diff deploy/                                    # review
+git commit -am "Pin base image digests" && git push
+```
+
+* `pin-bases` resolves the digest of each base image: `python:3.12-slim-bookworm`, `nginx:1.28-alpine`,
+  `prom/prometheus:v3.5.0`, and `postgres:16` (that one is already pinned to the digest CI uses).
+* `--write` replaces **only the all-zero placeholders**, in `deploy/Dockerfile`, `deploy/Dockerfile.worker` and
+  `deploy/docker-compose.prod.yml`. A digest that is already pinned but differs upstream is reported, never
+  replaced. Review that upstream change separately.
+* Before committing, check on Docker Hub that each image is the official one: `library/python`, `library/nginx`,
+  `prom/prometheus`.
+
+The recording build and the production build both refuse to run while a placeholder remains.
+
+## Step 3: recording build on host A
+
+```sh
+deploy/scripts/build-images.sh record /tmp/record-A
+```
+
+* It builds the worker with `--no-cache --pull --build-arg RECORD_BROWSER_MANIFEST=1`. Playwright 1.63.0
+  (hash-locked) downloads Chromium, and the image records the SHA-256 of every file of the full browser, the
+  headless shell and Playwright's Node driver in `/etc/webcheck/browser-manifest.json`.
+* That manifest is written to `/tmp/record-A/manifest.json`.
+* It then checks the manifest against what the locked Playwright expects (`browser-manifest check-expected`):
+  * the Playwright version equals the one in `requirements-worker-lock.txt`;
+  * the Chromium and headless-shell revisions and browser versions equal those in Playwright's own
+    `browsers.json`, which sits inside the hash-checked wheel;
+  * each executable's recorded SHA-256 is that of its file.
+
+  The result goes to `/tmp/record-A/summary.txt`. The step stops if anything differs.
+
+The recording image carries `/etc/webcheck/UNPINNED-BROWSER` and **must not be deployed**.
+
+If `deploy/browser/browser-manifest.json` already exists (a re-pin after a Playwright upgrade), `git rm` it in a
+commit first. Otherwise the build verifies against the old manifest instead of recording a new one.
+
+## Step 4: an independent second recording on host B, and the comparison
+
+On host B, check out **the same commit** (with the pinned bases from step 2), then:
+
+```sh
+deploy/scripts/build-images.sh preflight
+deploy/scripts/build-images.sh record /tmp/record-B
+```
+
+Copy `/tmp/record-B/manifest.json` to host A (or the other way round). Then, on either host:
+
+```sh
+deploy/scripts/build-images.sh compare /tmp/record-A/manifest.json /tmp/record-B/manifest.json
+```
+
+The comparison checks, file by file:
+* the Playwright version and driver;
+* every Chromium and headless-shell file: hash, size, executable bit, links;
+* the revisions;
+* the machine type.
+
+It ignores only when and where each recording was made. Any difference fails the step. Then stop and find out why
+before going further. Each summary also prints a **content SHA-256**: the two must be equal.
+
+**What this proves, and what it does not.** Two builds on different hosts, from clean caches, downloaded the same
+bytes from Playwright's download host. A tampered build host, a manipulated network path, or a corrupted
+download on one side would show up as a difference.
+
+Playwright does not publish hashes of its browser archives, so a compromise of the download host itself would
+affect both builds the same way. What limits that risk:
+* the Chromium revision is the one fixed by the hash-checked Playwright wheel;
+* the manifest pins every later build and every worker (trust on first use, corroborated by two independent
+  downloads).
+
+That residual risk is accepted in `docs/SECURITY.md`.
+
+## Step 5: adopt the manifest (host A)
+
+```sh
+deploy/scripts/build-images.sh adopt /tmp/record-A/manifest.json
+```
+
+This writes `deploy/browser/browser-manifest.json` (mode 0644). **Do not commit it yet**: the reviewer checks it
+first (step 9).
+
+## Step 6: the production build
+
+```sh
+deploy/scripts/build-images.sh build
+```
+
+This builds `webcheck-web:<version>` and `webcheck-worker:<version>` with `--no-cache --pull`. The worker build
+copies the adopted manifest into the image and **fails unless the downloaded browser matches it**, in the build
+stage and again in the final stage.
+
+## Step 7: verify the images
+
+```sh
+deploy/scripts/build-images.sh verify
+```
+
+**Both images:**
+* they run as the unprivileged users: web 10001, worker 10002;
+* they carry the revision label of the commit;
+* their base is pinned by a real digest, not the placeholder;
+* `pip` is absent (it must fail with "No module named pip");
+* the application packages import on a read-only root with no network.
+
+**Worker:**
+* the manifest inside the image is byte-identical to `deploy/browser/browser-manifest.json`;
+* `browser-manifest verify` passes in the final image;
+* `check-expected` passes;
+* there is no `UNPINNED-BROWSER` marker;
+* `unshare` and `setpriv` are present (the sandbox needs them);
+* `WEBCHECK_BROWSER_MANIFEST` points at the manifest, so workers refuse browser runs if anything on disk changes.
+
+**Negative checks**, each of which must fail **for the stated reason** (a failure for any other reason fails
+the step):
+* `browser-manifest verify` against a copy of the manifest with one executable hash changed must report "does NOT
+  match";
+* building the worker from a copy of the commit with that tampered manifest must stop with "does NOT match".
+
+**Proxy:** `nginx -t` on `deploy/nginx/nginx.conf` in the pinned `nginx:1.28-alpine` image.
+
+**Vulnerability scan:** if `trivy` is installed, both images are scanned for fixable HIGH/CRITICAL
+vulnerabilities. Review any that it reports before release.
+
+## Step 8: staging smoke test (on the staging host, not in this procedure's scripts)
+
+This needs a staging host on the chosen platform (decision D-2). Follow `docs/INSTALL.md` with the built images:
+1. `deploy/scripts/make-secrets.sh`, a TLS certificate for the staging name, and vault keys;
+2. `docker compose -f deploy/docker-compose.prod.yml up -d`;
+3. `docker compose ... exec web python -m webcheck verify-db`;
+4. sign in and scan a website you own;
+5. a browser worker (`deploy/docker-compose.browser.yml`, with userns-remap or rootless Docker, AppArmor
+   profile loaded) running one authorised browser scan of a website whose owner authorised it;
+6. the restore drill (`deploy/scripts/drill.sh`) against the staging database server.
+
+Record what you ran and the results in the build record (step 10).
+
+## Step 9: independent review
+
+A second person, who did not run the builds, checks:
+* the base-image digest commit from step 2 (official images, expected tags);
+* both recordings' `summary.txt` and `host.txt`, and the `compare` output (identical, equal content SHA-256);
+* the adopted `deploy/browser/browser-manifest.json`: the Playwright version equals the lock, the Chromium revision
+  and version are what Playwright 1.63.0 expects, and the entry count and size are plausible (for comparison, a
+  development install of the same Playwright, laid out slightly differently from an image build, has 322 and 290
+  entries, 410 MB and 296 MB);
+* the `verify` output, including both negative checks;
+* the trivy output, if run.
+
+## Step 10: commit the evidence
+
+```sh
+deploy/scripts/build-images.sh record-evidence deploy/browser/BUILD-RECORD.md
+```
+
+Add to `deploy/browser/BUILD-RECORD.md`:
+* both recordings' `host.txt`;
+* the `compare` output;
+* the `verify` output;
+* the staging results (step 8);
+* the reviewer's name.
+
+Then commit `deploy/browser/browser-manifest.json` and `deploy/browser/BUILD-RECORD.md` together, in a PR that the
+reviewer approves.
+
+## When SEC-06 / FR-07 may be marked fixed
+
+All of these must be true and visible in the repository:
+
+1. no all-zero digest remains in `deploy/` (step 2);
+2. `deploy/browser/browser-manifest.json` is committed and equals both independent recordings, which compare
+   identical (step 4);
+3. `check-expected` passed for it (steps 3 and 7);
+4. the production worker image was built against it, and `verify` passed, **including both negative checks**
+   (steps 6 and 7);
+5. `deploy/browser/BUILD-RECORD.md` holds the evidence and names the reviewer (steps 9 and 10).
+
+Only then change SEC-06 and FR-07 in `docs/SECURITY.md` to "Fixed" (with the commit of the build record) and
+update `docs/PRODUCTION_READINESS.md`.
+
+## Later builds
+
+* **Same Playwright:** steps 1, 6 and 7. The committed manifest makes any change in the downloaded browser fail the
+  build.
+* **Upgrading Playwright:** a reviewed change of `requirements-worker-lock.txt`. Then `git rm` the old manifest and
+  repeat steps 3 to 10.
+* **New base digests** (security updates of the base images): step 2 for the changed image, then steps 6 and 7.

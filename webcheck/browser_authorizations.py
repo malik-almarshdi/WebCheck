@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
+from webcheck import public_suffix
 from webcheck.egress import TargetError, TargetService, _uuid
 from webcheck.models import BrowserAuthorization, Website
 from webcheck.policy import Forbidden, allows, platform_allows, require
@@ -70,26 +71,31 @@ def _clean(text, limit: int, what: str, required: bool = True) -> str:
     return value
 
 
-# Review NR-04: a wildcard may not cover a public suffix (*.co.uk, *.github.io): it must stay inside the website's
-# own registrable domain. Without a full public-suffix list, these common multi-label suffixes and shared hosting
-# domains are recognised; anything else is taken as "label.tld".
-MULTI_LABEL_SUFFIXES = frozenset({
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "co.kr", "co.in",
-    "com.br", "com.cn", "com.tr", "com.mx", "com.sg", "com.hk", "com.eg", "co.za",
-    "com.sa", "net.sa", "org.sa", "gov.sa", "edu.sa", "med.sa", "sch.sa", "com.ae", "gov.ae", "co.ae",
-    "github.io", "gitlab.io", "herokuapp.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
-    "appspot.com", "web.app", "firebaseapp.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev",
-    "blogspot.com", "wordpress.com", "onrender.com", "fly.dev"})
+# Review NR-04 / RV-02: a wildcard may not cover a public suffix (*.co.uk, *.co.il, *.github.io,
+# *.s3.amazonaws.com): it must stay inside the website's own registrable domain, taken from the full, pinned Public
+# Suffix List (webcheck/public_suffix.py). A few shared domains the list does not mark as suffixes are treated as
+# suffixes as well, which is only ever stricter.
+EXTRA_SUFFIXES = frozenset({"amazonaws.com", "wordpress.com", "com.ae"})
+
+
+def _suffix(host: str) -> str:
+    h = host.lower().rstrip(".")
+    best = public_suffix.public_suffix(h)
+    for extra in EXTRA_SUFFIXES:
+        if (h == extra or h.endswith("." + extra)) and extra.count(".") > best.count("."):
+            best = extra
+    return best
+
+
+def is_public_suffix(host: str) -> bool:
+    h = host.lower().rstrip(".")
+    return bool(h) and _suffix(h) == h
 
 
 def registrable_domain(host: str) -> str:
-    labels = host.lower().rstrip(".").split(".")
-    for n in (3, 2):
-        if len(labels) > n and ".".join(labels[-n:]) in MULTI_LABEL_SUFFIXES:
-            return ".".join(labels[-(n + 1):])
-        if len(labels) == n and ".".join(labels) in MULTI_LABEL_SUFFIXES:
-            return ".".join(labels)                 # the host IS a public suffix: nothing below it is shared
-    return ".".join(labels[-2:])
+    labels = [x for x in host.lower().rstrip(".").split(".") if x]
+    n = len(_suffix(host).split("."))
+    return ".".join(labels[-(n + 1):] if len(labels) > n else labels)
 
 
 def validate_scope(scope, website_host: str) -> list[str]:
@@ -110,7 +116,7 @@ def validate_scope(scope, website_host: str) -> list[str]:
             if _IPV4_RE.match(website_host):
                 raise TargetError("Wildcards are not allowed for a website addressed by IP.")
             base = registrable_domain(website_host)
-            if name in MULTI_LABEL_SUFFIXES or not (name == base or name.endswith("." + base)):
+            if is_public_suffix(name) or not (name == base or name.endswith("." + base)):
                 raise TargetError(f"A wildcard must stay inside the website's own domain ({base}): "
                                   f"{raw!r} is not allowed.")
         if h not in out:

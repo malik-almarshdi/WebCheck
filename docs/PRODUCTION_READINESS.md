@@ -14,7 +14,9 @@ operating organisation:
 1. **The container images have never been built** (Docker Hub is not reachable from this workspace). Their base,
    nginx and Prometheus digests are placeholders, and the **reviewed browser manifest (SEC-06 / FR-07, Medium,
    partly fixed)** can only be recorded from a clean image build compared with a second build. This is the one
-   open Medium finding.
+   open Medium finding. The exact build-and-verification procedure is ready and its tooling tested without Docker
+   (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`); it has **not been carried out**, and SEC-06 / FR-07
+   stay open until it has, on two hosts, with a second person's review.
 2. **No staging deployment** on the chosen platform (D-2): user-namespace remapping or rootless Docker, AppArmor,
    cgroup v2, IPv6 egress rules, a live Prometheus with alerting, and Kubernetes if chosen were not available here.
    The drill and the production-configuration check must be repeated there.
@@ -79,12 +81,25 @@ operating organisation:
   known-device allowance, second-factor limits), authorisation boundaries for every route and role, row-level
   security across projects, large reports and API specifications, restore drill.
 
+## Added after the RV review (no Docker Hub needed)
+
+* `deploy/scripts/check-deploy-configs.sh`, also a CI job (`deploy-configs`): `promtool` (rules, configuration and
+  alert unit tests: every alert fires on its condition and stays silent otherwise), `kustomize` + `kubeconform
+  -strict` (Kubernetes 1.31, 9 resources), `hadolint`, `shellcheck`, `systemd-analyze verify` and `security`
+  (web 1.1, migrate 1.3, worker 2.7). Each tool is downloaded at a pinned version and checked against its SHA-256.
+* Two script fixes found by `shellcheck`: `backup.sh` retention no longer parses `ls`; `drill.sh` no longer masks a
+  failing command behind `export`. The drill was re-run afterwards: passed at schema 0025.
+* `browser-manifest compare` and `check-expected` (two builds identical; manifest matches the locked Playwright,
+  its revisions, browser versions and executable hashes), and the scripted image procedure
+  (`deploy/scripts/build-images.sh`, with `--dry-run`), with tests.
+* RV-02 fixed: the full Public Suffix List, pinned.
+
 ## Known limitations (product)
 
 * Detection is measured, not complete: Juice Shop 6/11 in scope after tuning (0/11 independent); five weaknesses
   missed; no stored-XSS write-then-read probe; IDOR needs one of the account's own object ids. WebCheck does not
   claim comprehensive vulnerability detection.
 * Private websites cannot be registered; internal-target approvals widen only the isolated browser's egress.
-* Wildcard scopes are checked against a built-in list of common public suffixes, not the full list (RV-02); the
-  approver checks every wildcard.
+* Wildcard scopes are checked against a pinned copy of the full Public Suffix List (RV-02, fixed), which must be
+  refreshed from upstream from time to time; the approver still checks every wildcard.
 * Organisations are not a separate tenant level: isolation is per project (row-level security).
