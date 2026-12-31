@@ -1,0 +1,76 @@
+# WebCheck web app under gunicorn, for installs without containers (docs/INSTALL.md, "Without containers").
+# Layout: code in /opt/webcheck/app, virtual environment in /opt/webcheck/venv (pip install --require-hashes -r
+# requirements-lock.txt), settings in /etc/webcheck/web.env, secrets in /etc/webcheck/credentials/ (root, 0600),
+# handed over with LoadCredential= (the service reads them as /run/credentials/webcheck-web.service/<name>).
+# nginx on the same host forwards to 127.0.0.1:8000 (deploy/nginx/nginx.conf with `server 127.0.0.1:8000`).
+#
+# Check the hardening on the target host:  systemd-analyze security webcheck-web.service
+[Unit]
+Description=WebCheck web app (gunicorn)
+Documentation=file:///opt/webcheck/app/docs/DEPLOYMENT.md
+After=network-online.target postgresql.service webcheck-migrate.service
+Wants=network-online.target
+Requires=webcheck-migrate.service
+
+[Service]
+Type=exec
+User=webcheck
+Group=webcheck
+WorkingDirectory=/opt/webcheck/app
+EnvironmentFile=/etc/webcheck/web.env
+Environment=WEBCHECK_ENV=production WEBCHECK_EMBEDDED_WORKERS=0 PYTHONDONTWRITEBYTECODE=1
+Environment=GUNICORN_BIND=127.0.0.1:8000 WEBCHECK_TRUST_PROXY=1 GUNICORN_FORWARDED_ALLOW_IPS=127.0.0.1
+LoadCredential=app_database_url:/etc/webcheck/credentials/app_database_url
+LoadCredential=secret_key:/etc/webcheck/credentials/secret_key
+LoadCredential=monitoring_token:/etc/webcheck/credentials/monitoring_token
+Environment=WEBCHECK_DATABASE_URL_FILE=/run/credentials/webcheck-web.service/app_database_url
+Environment=WEBCHECK_SECRET_KEY_FILE=/run/credentials/webcheck-web.service/secret_key
+Environment=WEBCHECK_MONITORING_TOKEN_FILE=/run/credentials/webcheck-web.service/monitoring_token
+ExecStart=/opt/webcheck/venv/bin/gunicorn --config /opt/webcheck/app/deploy/gunicorn.conf.py app:app
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+KillMode=mixed
+
+# resources (cgroup)
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=512
+
+# hardening: the web app needs only TCP to the database and its clients
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# checked with the kernel's equivalent (prctl PR_SET_MDWE) running gunicorn and the app: no JIT needed
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+UMask=0077
+# network: loopback (nginx, a local PostgreSQL) plus the database server; add it below if it is remote
+IPAddressDeny=any
+IPAddressAllow=localhost
+# IPAddressAllow=10.20.0.10/32
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,296 @@
+# WebCheck on one host: nginx (TLS) -> gunicorn web app -> PostgreSQL 16, plus scan workers.
+# docs/DEPLOYMENT.md explains every choice; docs/INSTALL.md is the step-by-step.
+#
+#   deploy/scripts/make-secrets.sh                      # once: random passwords, URLs and keys in deploy/secrets/
+#   docker compose -f deploy/docker-compose.prod.yml build
+#   docker compose -f deploy/docker-compose.prod.yml up -d
+#
+# Images: python and nginx base images are pinned by digest in placeholders (all zeros) that MUST be replaced
+# before the first build (deploy/Dockerfile header); postgres:16 is pinned to the digest CI uses.
+#
+# Managed PostgreSQL instead of the `db` service: delete `db` (and the `depends_on: db` entries), put the managed
+# server's URLs (with ?sslmode=verify-full&sslrootcert=...) in the three *_database_url secrets, create the roles
+# in SQL as described in docs/OPERATIONS.md §1, and give the backend network a route to it (docs/DEPLOYMENT.md).
+
+name: webcheck
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# what every WebCheck container shares: read-only root, no privilege gain, no capabilities, an init that reaps
+x-hardening: &hardening
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+
+x-app-env: &app-env
+  WEBCHECK_ENV: production
+  WEBCHECK_LOG_FORMAT: json
+  WEBCHECK_EMBEDDED_WORKERS: "0"
+
+services:
+  # ---- TLS-terminating reverse proxy ------------------------------------------------------------------------------
+  proxy:
+    <<: *hardening
+    # PLACEHOLDER DIGEST: replace with the reviewed nginx 1.28 (stable) digest before the first start
+    image: nginx:1.28-alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: ["nginx", "-g", "daemon off;"]      # skip the image's entrypoint scripts (they write config)
+    user: "101:101"                                  # the image's nginx account; listens on 8080/8443 only
+    ports:
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/webcheck_proxy.conf:/etc/nginx/webcheck_proxy.conf:ro
+      - ./secrets/tls:/etc/nginx/tls:ro              # fullchain.pem, privkey.pem (readable by uid 101)
+      - acme-webroot:/var/www/acme:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/cache/nginx:size=16m
+    networks:
+      edge: {}
+      frontend:
+        ipv4_address: 172.31.251.10                  # = GUNICORN_FORWARDED_ALLOW_IPS below
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M, pids: 256}
+
+  # ---- web application (gunicorn, deploy/gunicorn.conf.py) --------------------------------------------------------
+  web:
+    <<: *hardening
+    image: webcheck-web:2.0.0a3
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      <<: *app-env
+      WEBCHECK_TRUST_PROXY: "1"                      # exactly one proxy: nginx
+      GUNICORN_FORWARDED_ALLOW_IPS: 172.31.251.10
+      WEB_CONCURRENCY: "3"
+      WEBCHECK_REGISTRATION: closed
+      WEBCHECK_DATABASE_URL_FILE: /run/secrets/app_database_url
+      WEBCHECK_SECRET_KEY_FILE: /run/secrets/web_secret_key
+      # read by the /metrics and /healthz/details endpoints (monitoring workstream); any WEBCHECK_X_FILE fills
+      # WEBCHECK_X (config.apply_secret_files)
+      WEBCHECK_MONITORING_TOKEN_FILE: /run/secrets/web_monitoring_token
+      WEBCHECK_VAULT_KEY_DIR: /run/webcheck/vault    # public keys only (*.pub): the web app never opens credentials
+    secrets: [app_database_url, web_secret_key, web_monitoring_token]
+    volumes:
+      - ./secrets/vault-public:/run/webcheck/vault:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    networks: [frontend, backend, monitoring]       # all internal: the web app has no route to the internet
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 35s                           # gunicorn graceful_timeout 30 s
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 1G, pids: 512}
+
+  # ---- scan workers (python -m webcheck worker) -----------------------------------------------------------------
+  # HTTP scans as the unprivileged image user. Isolated browser runs need more (user namespaces): see
+  # deploy/docker-compose.browser.yml and docs/DEPLOYMENT.md "Browser worker".
+  worker:
+    <<: *hardening
+    image: webcheck-worker:2.0.0a3
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    environment:
+      <<: *app-env
+      WORKER_THREADS: "3"
+      WEBCHECK_DATABASE_URL_FILE: /run/secrets/worker_database_url
+      WEBCHECK_SECRET_KEY_FILE: /run/secrets/worker_secret_key
+      WEBCHECK_VAULT_KEY_DIR: /run/webcheck/vault    # private *.key (mode 600, owned by the worker's uid) + *.pub
+      WEBCHECK_BROWSER_MANIFEST: /etc/webcheck/browser-manifest.json
+    secrets: [worker_database_url, worker_secret_key]
+    volumes:
+      - ./secrets/vault:/run/webcheck/vault:ro
+    tmpfs:
+      - /tmp:size=512m,mode=1777                     # browser run directories (wcb-*) when browser runs are on
+    networks: [backend, worker_egress]               # egress filtered on the host: deploy/egress/
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 75s                           # > the worker's 60 s grace (docs/OPERATIONS.md, stop timeout)
+    deploy:
+      replicas: 1                                    # scale with: docker compose ... up -d --scale worker=3
+      resources:
+        limits: {cpus: "2.0", memory: 2G, pids: 1024}
+
+  # ---- one-shot: schema migration and role grants, as the owner role ---------------------------------------------
+  migrate:
+    <<: *hardening
+    image: webcheck-web:2.0.0a3
+    command: ["sh", "-c", "python -m webcheck migrate && python -m webcheck verify-db"]
+    environment:
+      <<: *app-env
+      WEBCHECK_DATABASE_URL_FILE: /run/secrets/owner_database_url
+      WEBCHECK_APP_DB_ROLE: webcheck_app
+      WEBCHECK_WORKER_DB_ROLE: webcheck_worker
+    secrets: [owner_database_url]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks: [backend]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M, pids: 128}
+
+  # ---- PostgreSQL 16 (single-host option) ---------------------------------------------------------------------
+  db:
+    <<: *hardening
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084  # as in CI (R-13)
+    # the entrypoint starts as root to own the data directory, then runs postgres as uid 999
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+      - -c
+      - shared_buffers=256MB
+    secrets: [postgres_superuser_password, db_owner_password, db_app_password, db_worker_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m,mode=1777
+    shm_size: 256m
+    networks: [backend]                              # internal only; no published port
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "webcheck", "-d", "webcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 2G, pids: 512}
+
+  # ---- on demand: nightly logical backup (docs/BACKUP_RECOVERY.md) -----------------------------------------------
+  #   docker compose -f deploy/docker-compose.prod.yml run --rm backup      (from a systemd timer or cron)
+  backup:
+    <<: *hardening
+    profiles: [backup]
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084  # client = server major
+    user: "999:999"
+    entrypoint: ["/opt/webcheck-scripts/backup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: webcheck
+      PGDATABASE: webcheck
+      PGPASSWORD_FILE: /run/secrets/db_owner_password
+      BACKUP_DIR: /backups
+      KEEP: "14"
+      TEXTFILE_DIR: /textfile
+    secrets: [db_owner_password]
+    volumes:
+      - ./scripts:/opt/webcheck-scripts:ro
+      - ${BACKUP_HOST_DIR:-/var/backups/webcheck}:/backups
+      - ${TEXTFILE_HOST_DIR:-/var/lib/node_exporter/textfile_collector}:/textfile
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks: [backend]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # ---- optional: Prometheus on the internal monitoring network (docs/MONITORING.md) ------------------------------
+  prometheus:
+    <<: *hardening
+    profiles: [monitoring]
+    # PLACEHOLDER DIGEST: replace with the reviewed prom/prometheus digest
+    image: prom/prometheus:v3.5.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    user: "65534:65534"
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=30d", "--web.listen-address=127.0.0.1:9090"]
+    secrets: [prometheus_monitoring_token]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/webcheck-alerts.yml:/etc/prometheus/webcheck-alerts.yml:ro
+      - prometheus-data:/prometheus
+    networks: [monitoring]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1G, pids: 256}
+
+networks:
+  edge: {}                                           # published ports only
+  frontend:                                          # proxy <-> web
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.251.0/28
+  backend:                                           # web, workers, migrate <-> db
+    internal: true
+  monitoring:                                        # Prometheus <-> web:8000 (/metrics, /healthz/details)
+    internal: true
+  worker_egress:                                     # the workers' only way out; filtered by deploy/egress/
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: wc-egress0
+      com.docker.network.bridge.enable_icc: "false"  # workers cannot reach each other over it
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+volumes:
+  pgdata: {}
+  acme-webroot: {}
+  prometheus-data: {}
+
+# deploy/scripts/make-secrets.sh writes these (mode 0400, owned by the consuming container's uid)
+secrets:
+  postgres_superuser_password: {file: ./secrets/postgres_superuser_password}
+  db_owner_password: {file: ./secrets/db_owner_password}
+  db_app_password: {file: ./secrets/db_app_password}
+  db_worker_password: {file: ./secrets/db_worker_password}
+  owner_database_url: {file: ./secrets/owner_database_url}
+  app_database_url: {file: ./secrets/app_database_url}
+  worker_database_url: {file: ./secrets/worker_database_url}
+  web_secret_key: {file: ./secrets/web_secret_key}
+  worker_secret_key: {file: ./secrets/worker_secret_key}
+  web_monitoring_token: {file: ./secrets/web_monitoring_token}
+  prometheus_monitoring_token: {file: ./secrets/prometheus_monitoring_token}   # same value, owned by 65534

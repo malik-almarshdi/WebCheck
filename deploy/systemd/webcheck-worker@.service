@@ -1,0 +1,78 @@
+# WebCheck scan worker, one process per instance: systemctl enable --now webcheck-worker@1 webcheck-worker@2
+# HTTP scans as the unprivileged `webcheck-worker` account (all production allows today). For isolated browser
+# runs add the drop-in deploy/systemd/webcheck-worker@.service.d/browser.conf.example (root, minimal capabilities).
+#
+# The hardening below is chosen to stay compatible with the browser sandbox (webcheck/browser/sandbox.py), which
+# creates user, mount, PID and network namespaces, mounts tmpfs/proc/binds inside them and pivots its root.
+# Tested on a host by emulating each mount-namespace setting: ProtectKernelTunables= and ProtectKernelLogs= BREAK
+# it (they overmount parts of /proc, after which the kernel refuses the sandbox's fresh /proc in its PID
+# namespace), so both stay off; PrivateDevices=, ProtectControlGroups= and a hidepid /proc did not. Chromium (V8)
+# needs writable+executable memory, so MemoryDenyWriteExecute= stays off. Namespaces used (strace of a run):
+# user, mnt, pid, net only. Verify on the target with `systemd-analyze security webcheck-worker@1` and the browser
+# test procedure in docs/DEPLOYMENT.md.
+[Unit]
+Description=WebCheck scan worker %i
+Documentation=file:///opt/webcheck/app/docs/WORKER_ARCHITECTURE.md
+After=network-online.target postgresql.service webcheck-migrate.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=webcheck-worker
+Group=webcheck-worker
+WorkingDirectory=/opt/webcheck/app
+EnvironmentFile=/etc/webcheck/worker.env
+Environment=WEBCHECK_ENV=production PYTHONDONTWRITEBYTECODE=1 PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+Environment=WEBCHECK_BROWSER_MANIFEST=/etc/webcheck/browser-manifest.json WEBCHECK_VAULT_KEY_DIR=/etc/webcheck/vault
+LoadCredential=worker_database_url:/etc/webcheck/credentials/worker_database_url
+LoadCredential=secret_key:/etc/webcheck/credentials/secret_key
+Environment=WEBCHECK_DATABASE_URL_FILE=/run/credentials/webcheck-worker@%i.service/worker_database_url
+Environment=WEBCHECK_SECRET_KEY_FILE=/run/credentials/webcheck-worker@%i.service/secret_key
+ExecStart=/opt/webcheck/venv/bin/python -m webcheck worker --threads 3
+Restart=on-failure
+RestartSec=10
+# SIGTERM: stop claiming, give running scans 60 s, requeue the rest; then SIGKILL to the whole cgroup, which also
+# ends every browser sandbox of this worker (KillMode=control-group, review P3-17)
+KillSignal=SIGTERM
+KillMode=control-group
+TimeoutStopSec=75
+
+# resources: cgroup limits, never per-process address-space limits (they break Chromium)
+MemoryMax=2G
+CPUQuota=200%
+TasksMax=1024
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=no
+ProtectKernelLogs=no
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=user mnt pid net
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @mount @sandbox
+SystemCallErrorNumber=EPERM
+UMask=0077
+# Egress, defence in depth beside webcheck/egress.py (cgroup BPF; covers the browser sandboxes too, which run in
+# this cgroup). Loopback stays allowed: each sandbox talks to its relay over its own namespace's loopback.
+# Add the database server if it is remote, and the networks of approved internal targets.
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::ffff:0:0/96 fc00::/7 fe80::/10 ff00::/8
+IPAddressAllow=localhost
+# IPAddressAllow=10.20.0.10/32
+
+[Install]
+WantedBy=multi-user.target

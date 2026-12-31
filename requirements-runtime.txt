@@ -14,4 +14,5 @@ alembic>=1.16,<2             # versioned database migrations (tested with 1.20)
 psycopg[binary]>=3.2,<4      # PostgreSQL driver (psycopg 3; tested with 3.3)
 # Phase 4 credential vault: X25519 + AES-256-GCM (PyCA cryptography, Apache-2.0 OR BSD-3-Clause)
 cryptography>=42,<52
-
+# Production WSGI server (deploy/gunicorn.conf.py). Not imported by the application itself.
+gunicorn>=23,<28
