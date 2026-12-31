@@ -204,3 +204,24 @@ def test_category_with_nothing_to_measure_says_so():
     s = compute({"checks": checks, "findings": [], "availability": {"state": "available"}})
     acc = [c for c in s["categories"] if c["key"] == "accessibility"][0]
     assert SCORE_VERSION == 3 and acc["measured"] is False and "nothing to measure" in acc["explanation"]
+
+
+# ---------------------------------------------------------------- FR-09
+def test_specification_without_operations_is_a_warning_not_passed():
+    checks, log = _run(_Api(_spec(0)))
+    spec = [c for c in checks if c.check_id == "api_spec"][0].to_dict()
+    assert spec["status"] == WARNING and spec["issue_count"] == 1
+    assert log["operations"] == []
+
+
+def test_paths_beyond_the_read_limit_are_counted_and_listed():
+    from scanner.api_tests import MAX_OPERATIONS, MAX_PATHS
+    checks, log = _run(_Api(_spec(MAX_PATHS + 3)))
+    ops = log["operations"]
+    assert len(ops) == MAX_PATHS + 3 and len({o["operation"] for o in ops}) == len(ops)
+    unread = [o for o in ops if "not read" in (o["reason"] or "")]
+    assert [o["operation"] for o in unread] == [f"GET /r{i}" for i in range(MAX_PATHS, MAX_PATHS + 3)]
+    by = {c.check_id: c for c in checks}
+    assert f"{MAX_PATHS + 3} operation(s)" in by["api_spec"].summary and "not read" in by["api_spec"].summary
+    assert by["api_spec"].to_dict()["status"] == PASSED
+    assert by["api_contract"].summary.startswith(f"{MAX_OPERATIONS} of {MAX_PATHS + 3} documented operation(s)")

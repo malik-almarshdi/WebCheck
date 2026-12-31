@@ -354,7 +354,20 @@ commit after it changes documentation only. CI is reported for the exact head of
 summary, not here, because this file is part of that head.
 
 **Independent review of PR #9 and PR #10 (final).** PR #9: ready to merge, no finding. PR #10: ready after
-fixes FR-01 to FR-04, with FR-05 to FR-08 recommended. All of FR-01 to FR-08 were fixed in `367ded9`; FR-09
-(Info: `api_spec` stays "passed" with a Low "no operations" finding, which predates these PRs; specifications
-over 500 paths are cut silently) is left open and recorded here. The reviewer could not run the database and
+fixes FR-01 to FR-04, with FR-05 to FR-08 recommended. All of FR-01 to FR-08 were fixed in `367ded9`. FR-09
+(Info, older than these PRs: `api_spec` stayed "passed" with its own Low "no operations" finding; operations
+under paths beyond the first 500 disappeared from the counts and the report) was fixed afterwards: the check's
+status now follows its findings, and unread operations are counted and listed as "not read" (§16, FR-09). The reviewer could not run the database and
 browser tests or see the demo output; those were run here (above, and the demo re-run from `367ded9`).
+
+**FR-09 (fixed after the review).** Two reporting defects in `scanner/api_tests.py`, present since `e3cc0ab`,
+before PR #9:
+
+1. `api_spec` was created as "passed" and its status was never recomputed, so an empty specification showed a
+   Passed check carrying a Low finding. It is now a warning.
+2. `operations()` reads the first 500 paths only (a bound on work per scan, kept). Operations under the remaining
+   paths were not counted, so "N of M documented operations" understated M and the operations list did not
+   mention them. They are now counted in the summary and listed as not executed ("not read").
+
+No request, probe or limit changed: only the status and what the report says. Regression tests:
+`tests/test_not_tested.py` (both mutation-checked).

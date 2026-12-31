@@ -24,7 +24,9 @@ Self-testing turned into product fixes; full report in `docs/QA_REPORT.md`.
 - Final verification pass: a check that tested nothing (zero pages, requests, parameters, cookies or
   components, or probes none of which got an answer; HSTS over HTTP) is reported "Not tested" (skipped) and is never Passed or
   counted as passed; each check records how many items it tested (`tested`). The API report lists every
-  documented operation as tested (with its HTTP status) or not executed (with the reason), in HTML and PDF.
+  documented operation as tested (with its HTTP status) or not executed (with the reason), in HTML and PDF,
+  including operations under paths beyond the first 500, which are not read; an empty specification is a
+  warning, not Passed.
 
 ## Self-testing (`feature/self-testing`, 2026-12-30)
 

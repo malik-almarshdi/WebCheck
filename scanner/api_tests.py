@@ -146,9 +146,12 @@ def _param_value(p: dict, resolve):
     return example_for(p.get("schema") or {"type": p.get("type", "string")}, resolve)
 
 
+MAX_PATHS = 500                      # paths read from a specification; the rest are listed as not read (FR-09)
+
+
 def operations(doc: dict):
     resolve = Resolver(doc)
-    for path, item in list(doc["paths"].items())[:500]:
+    for path, item in list(doc["paths"].items())[:MAX_PATHS]:
         if not isinstance(item, dict):
             continue
         shared = item.get("parameters") or []
@@ -350,10 +353,18 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         return [spec_check], log
     resolve = Resolver(doc)
     ops = list(operations(doc))
-    spec_check.summary = f"{len(ops)} operation(s) in {doc.get('info', {}).get('title', 'the API')!s:.80}"
-    if not ops:
+    # operations under paths beyond the first MAX_PATHS are not read; they are counted and listed as not executed
+    # instead of disappearing from the report (independent review FR-09)
+    unread = [(path, m) for path, item in list(doc["paths"].items())[MAX_PATHS:] if isinstance(item, dict)
+              for m in (*SAFE, *UNSAFE) if isinstance(item.get(m), dict)]
+    documented = len(ops) + len(unread)
+    spec_check.summary = f"{documented} operation(s) in {doc.get('info', {}).get('title', 'the API')!s:.80}" + \
+        (f"; {len(unread)} under paths beyond the first {MAX_PATHS} not read" if unread else "")
+    if not ops and not unread:
         spec_check.findings.append(Finding("api_spec", "Specification has no operations", "API", LOW, spec_url,
                                            "No operations were found under 'paths'.", "Document the API's operations."))
+    # the status follows the findings (FR-09: a Low "no operations" finding had left the check "passed")
+    spec_check.status = status_from_findings(spec_check.findings)
     global_security = doc.get("security") or []
     contract, auth, errors, perf = ([] for _ in range(4))
     timings, called, skipped_unsafe = [], 0, 0
@@ -548,6 +559,9 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                 break
     for path, method, _op, _p in ops[MAX_OPERATIONS:]:           # after the ones that ran, in specification order
         op_record(path, method, False, reason=f"over the limit of {MAX_OPERATIONS} operations per scan")
+    for path, method in unread:
+        op_record(path, method, False, reason=f"under a path beyond the first {MAX_PATHS} of the specification; "
+                                              "not read")
     # unknown path
     probe = f"{base}/webcheck-nonexistent-{secrets.token_hex(4)}"
     r404, _ = call("get", probe, auth_headers)
@@ -571,7 +585,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
     not_run = sum(1 for o in log["operations"] if not o["executed"])
     other = not_run - skipped_unsafe                     # includes requests that got no answer
     executed = len(log["operations"]) - not_run
-    note = f"{executed} of {len(ops)} documented operation(s) called" + \
+    note = f"{executed} of {documented} documented operation(s) called" + \
         (f"; {skipped_unsafe} data-changing operation(s) not run (not authorised)" if skipped_unsafe else "") + \
         (f"; {other} other operation(s) not executed (see the API log)" if other else "")
     avg = round(sum(timings) / len(timings)) if timings else 0
