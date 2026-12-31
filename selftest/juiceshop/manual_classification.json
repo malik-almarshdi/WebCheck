@@ -1,0 +1,32 @@
+{
+ "authentication|Sign-in with the configured credential failed|http://127.0.0.1:3000/": {
+  "label": "fp",
+  "why": "The credential is valid (Juice Shop's seeded demo customer); WebCheck's form sign-in waited for a page navigation, which a single-page app does not make. A WebCheck defect.",
+  "round": "js0"
+ },
+ "access_control|Restricted page reachable with this role|http://127.0.0.1:3000/#/accounting": {
+  "label": "fp",
+  "why": "Hash routes are rendered by the client; the server answers the same page for every fragment, and sign-in had failed. Not evidence of access.",
+  "round": "js0"
+ },
+ "access_control|Restricted page reachable with this role|http://127.0.0.1:3000/#/administration": {
+  "label": "fp",
+  "why": "As above.",
+  "round": "js0"
+ },
+ "forms|Password field on a page without HTTPS|http://127.0.0.1:3000/#/login": {
+  "label": "env",
+  "why": "True of the lab (plain HTTP on loopback), not a Juice Shop defect.",
+  "round": "js0"
+ },
+ "https|Site not served over HTTPS|http://127.0.0.1:3000/": {
+  "label": "env",
+  "why": "True of the lab.",
+  "round": "js0"
+ },
+ "header_csp|Missing Content-Security-Policy header|http://127.0.0.1:3000/": {
+  "label": "tp",
+  "why": "Juice Shop sends no Content-Security-Policy; a real weakness outside the in-scope list.",
+  "round": "js0"
+ }
+}
