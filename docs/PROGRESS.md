@@ -96,21 +96,42 @@ requiring their separate confirmation. Until then the safe default stands.
 
 ## Self-testing (2026-12-30)
 
-Branch `feature/self-testing`, draft PR into `feature/m1-quality-platform` (not merged). See `docs/SELFTEST.md`.
-Final round: only environmental findings about WebCheck; 33/33 script checks.
+Branch `feature/self-testing`, PR #9, **merged** (see Final integration). See `docs/SELFTEST.md`.
 
-## QA phase (2026-12-31)
+## QA phase and final verification (2026-12-31)
 
-Branch `feature/qa-hardening` from `feature/self-testing` (`74d63e9`); draft PR into
-`feature/m1-quality-platform` (not merged; it contains PR #9's commits, so PR #9 should be decided first).
-Report: `docs/QA_REPORT.md`. Final round js4: WebCheck scans itself with no findings in the HTTPS lab; Juice Shop
-6/11 (after tuning; 0/11 independent); blind 27/28 (after tuning).
+Branch `feature/qa-hardening` from `feature/self-testing` (`74d63e9`), PR #10, **merged** (see Final
+integration). Report: `docs/QA_REPORT.md` (§16: final verification pass). Final round js7 (from `367ded9`):
+WebCheck scans itself with no finding above Info in the HTTPS lab; 33/33 script checks; Juice Shop 6/11 in scope
+(after tuning; 0/11 independent), each detection re-checked by hand against the lab; blind benchmark 27/28 (after
+tuning; 13/28 independent, earlier); shop 22/22 with 0 false positives on its fixed twin. No check is reported
+Passed without having tested something. Independent reviews: PR #9 ready; PR #10 FR-01..FR-09 fixed and
+confirmed (FR-09 and its follow-up N-1/N-2 by a second confirmation); two Info notes left open (QA report §16).
+
+## Final integration (2026-12-31, approved by the repository owner)
+
+| Order | PR | Branch → base | Merged as | CI on the merge commit |
+| --- | --- | --- | --- | --- |
+| 1 | #9 | `feature/self-testing` (`74d63e9`) → `feature/m1-quality-platform` (`4ad5fb0`) | merge commit `b9eca48` | 9/9 passed |
+| 2 | #10 | `feature/qa-hardening` (`1f3e800`) → `feature/m1-quality-platform` (`b9eca48`) | merge commit `6111239` | 9/9 passed |
+
+Merge commits, no squash or rebase; each merge was pinned to the reviewed head. Each merge commit's tree is
+identical to its PR's head. Before PR #10 was merged its diff against the new base was checked to be the same
+as before PR #9's merge (21 commits, 83 files, merge base `74d63e9`). After both merges: migrations 0001–0023 in
+one chain (single head, applied to an empty database); full suites at `6111239`: Python 3.10, 3.11, 3.12, 3.14
+each 1136 passed, 14 skipped; 3.13 with the browser tests 1168 passed, 14 skipped; 0 failures. `main` is
+unchanged (`4918352`); nothing is deployed.
 
 ## Next steps (resume here)
 
-Phases 1–11 are complete and integrated. Remaining, each needing a decision or a separate change:
+Phases 1–11, the self-testing phase and the QA phase are complete and integrated in
+`feature/m1-quality-platform`. Remaining, each needing a decision or a separate change:
 
 1. Real-target browser testing under the owner's conditions above (authorisation record, enforced in code).
-2. Merging `feature/m1-quality-platform` into `main` (the owner's decision).
+2. Merging `feature/m1-quality-platform` into `main` (the owner's decision; not done).
 3. Deployment (D-2) and the pending decisions D-1, D-5, D-7, D-8 in `docs/SECURITY.md`.
-4. Accepted residual risks: `docs/SECURITY.md` (P5-01…05, R3-02/03; Info items).
+4. Accepted residual risks: `docs/SECURITY.md` (P5-01…05, R3-02/03; Info items), and the QA phase's open items:
+   SEC-03 (D-11), SEC-04 (D-8), SEC-05 (accepted), SEC-06 (partly), SEC-10, SEC-12 (accepted); decisions D-9
+   (Saha name) and D-10 (company CA).
+5. Before any deployment: a scan of the production configuration (SR-14); independent re-labelling of the
+   Juice Shop findings.
