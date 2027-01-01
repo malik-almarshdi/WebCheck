@@ -16,7 +16,7 @@
 # worker", and deploy/docker-compose.browser.yml. The browser itself always runs as `wcbrowser` (uid 10003).
 #
 # PLACEHOLDER DIGEST: replace the zeros with the reviewed python:3.12-slim-bookworm digest (same as deploy/Dockerfile).
-ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000000
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 # ---- build: virtual environment, application code, browsers and their manifest -----------------------------------
 # (DL3006: the image is tagged and pinned by digest through the PYTHON_IMAGE argument above)

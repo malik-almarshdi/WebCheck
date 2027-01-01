@@ -12,7 +12,7 @@
 # zeros with the digest of the python:3.12-slim-bookworm image you reviewed:
 #   docker buildx imagetools inspect python:3.12-slim-bookworm --format '{{json .Manifest.Digest}}'
 # and keep deploy/Dockerfile.worker on the same digest.
-ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000000
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 # ---- build: a virtual environment from the hash-locked requirements ----------------------------------------------
 # (DL3006: the image is tagged and pinned by digest through the PYTHON_IMAGE argument above)
