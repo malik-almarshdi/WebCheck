@@ -144,8 +144,9 @@ workstation), following step 4 by hand. The comparison runs on host B, with the 
   container fetches the vulnerability database into a Docker volume (network, no host folder); the scanning
   containers have **no network**, the archives read-only and **no writable host folder**: reports come back on
   standard output and the host writes them as ordinary files (a writable folder would let a malicious scanner plant
-  a link that the host's upload would follow, review WB-13). Report text is printed with workflow commands
-  neutralised, and a missing SBOM fails the job. Its release process was compromised in March 2026 (CVE-2026-33634, malicious v0.69.4
+  a link that the host's upload would follow, review WB-13). The reports and the scanner's own log are printed with
+  workflow commands neutralised, and a missing SBOM fails the job. The checker compares every `docker` command of
+  the scan job with an exact list of allowed options and volumes (review WB-21). Its release process was compromised in March 2026 (CVE-2026-33634, malicious v0.69.4
   and Docker Hub images), and a checksum only proves the download is the published file; a GitHub-hosted runner
   gives passwordless `sudo` and holds the job's runtime token, so a job's `permissions: {}` alone would not contain a
   malicious scanner (review WB-03). The build job sets `WEBCHECK_NO_TRIVY=1`, so `verify` never runs a trivy found on

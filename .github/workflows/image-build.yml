@@ -299,9 +299,11 @@ jobs:
         run: |
           set -eu
           docker volume create webcheck-trivy-cache >/dev/null
+          set -o pipefail
+          # (the scanner's own log is printed with workflow commands neutralised, review WB-24)
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
             --memory 2g --tmpfs /tmp:rw,size=1g --env HOME=/tmp --volume webcheck-trivy-cache:/cache \
-            webcheck-scan-trivy:local image --cache-dir /cache --download-db-only
+            webcheck-scan-trivy:local image --cache-dir /cache --download-db-only 2>&1 | sed 's/::/: :/g'
       - name: Vulnerabilities (HIGH, CRITICAL, fixable) and CycloneDX SBOMs, in containers without network
         run: |
           set -eu
@@ -315,10 +317,12 @@ jobs:
                 out="webcheck-$img.vulns.txt"; else args="--format cyclonedx"; out="webcheck-$img.cdx.json"; fi
               # shellcheck disable=SC2086
               docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
-                --memory 4g --tmpfs /tmp:rw,size=6g --env HOME=/tmp --network none \
+                --memory 8g --tmpfs /tmp:rw,size=6g --env HOME=/tmp --network none \
                 --volume webcheck-trivy-cache:/cache --volume "$PWD/artifact:/in:ro" \
                 webcheck-scan-trivy:local image --cache-dir /cache --skip-db-update --quiet \
-                --input "/in/webcheck-$img.tar" $args > "scan/$out"
+                --input "/in/webcheck-$img.tar" $args > "scan/$out" 2> "$RUNNER_TEMP/scan-$img-$mode.log" || {
+                  sed 's/::/: :/g' "$RUNNER_TEMP/scan-$img-$mode.log" >&2; exit 1; }
+              sed 's/::/: :/g' "$RUNNER_TEMP/scan-$img-$mode.log"
             done
             test -s "scan/webcheck-$img.cdx.json" || { echo "no SBOM for $img" >&2; exit 1; }
             sed 's/::/: :/g' "scan/webcheck-$img.vulns.txt"   # no workflow commands from the report (WB-20)

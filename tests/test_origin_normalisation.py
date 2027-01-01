@@ -164,3 +164,44 @@ def test_metadata_fields_are_not_compared(pw):
              "origins": [{"origin": "https://shop.example", "localStorage": [{"name": "k", "value": "v"}]}]}
     out, dropped, wiped = _without_secret(state, [pw])
     assert out == state and dropped == 0 and not wiped
+
+
+def test_unknown_fields_are_not_carried_and_metadata_copies_drop():
+    """Review WB-22: only Playwright's known fields are carried; an exact copy in a metadata field drops the entry."""
+    from webcheck.browser.child import _without_secret
+    pw = "Pw-Ex4mple/secret"
+    state = {"cookies": [{"name": "a", "value": "b", "path": pw}, {"name": "c", "value": "d", "extra": pw}],
+             "origins": [{"origin": "https://a.example", "sessionStorage": [{"name": "k", "value": pw}],
+                          "localStorage": [], "indexedDB": [{"name": "app", "version": 1, "stores": [
+                              {"name": "s", "keyPath": "id", "records": [], "extra": pw}]}]}]}
+    out, dropped, wiped = _without_secret(state, [pw])
+    assert pw not in repr(out) and not wiped
+    assert out["cookies"] == [{"name": "c", "value": "d"}] and dropped == 1
+    assert "sessionStorage" not in out["origins"][0]
+    assert out["origins"][0]["indexedDB"][0]["stores"][0] == {"name": "s", "keyPath": "id", "records": []}
+
+
+def test_too_deep_json_in_a_string_and_huge_values_are_dropped():
+    """Review WB-22: JSON nested past the cap inside a string value, and values too large to decode."""
+    import json as _json
+    from webcheck.browser.child import MAX_DECODE, _without_secret
+    pw = "my pass!"
+    deep = pw
+    for _ in range(70):
+        deep = [deep]
+    state = {"cookies": [], "origins": [{"origin": "https://a.example", "localStorage": [
+        {"name": "deep", "value": _json.dumps(deep)}, {"name": "big", "value": "x" * (MAX_DECODE + 1)},
+        {"name": "ok", "value": "1"}]}]}
+    out, dropped, wiped = _without_secret(state, [pw])
+    assert dropped == 2 and not wiped and out["origins"][0]["localStorage"] == [{"name": "ok", "value": "1"}]
+
+
+def test_a_state_too_costly_to_check_carries_nothing(monkeypatch):
+    """Review WB-23: many costly values exhaust the budget; nothing is carried and the wipe is reported."""
+    import webcheck.browser.child as child
+    monkeypatch.setattr(child, "DECODE_BUDGET", 10_000)
+    value = ("%25" * 100 + "+" * 100 + "&amp;" * 100)
+    state = {"cookies": [], "origins": [{"origin": "https://a.example",
+                                         "localStorage": [{"name": f"k{i}", "value": value + str(i)} for i in range(50)]}]}
+    out, dropped, wiped = child._without_secret(state, ["my pass!"])
+    assert wiped and out == {"cookies": [], "origins": []}

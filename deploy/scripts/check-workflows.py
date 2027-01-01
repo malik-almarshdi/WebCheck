@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,7 @@ UPLOADS = {"resolve": {"resolve-"}, "record": {"record-"}, "build": {"build-", "
 DOWNLOADS = {"attest": {"${{ needs.plan.outputs.stage }}-", "images-"}, "scan": {"images-"},
              "publish": {"build-", "images-"}}
 SCAN_VOLUMES = {"webcheck-trivy-cache:/cache", '"$PWD/artifact:/in:ro"'}
+SCAN_VOLUMES_PLAIN = frozenset({"webcheck-trivy-cache:/cache", "$PWD/artifact:/in:ro"})   # after shlex
 NEVER_WRITE = {"contents", "packages", "actions", "deployments", "pull-requests", "issues", "statuses", "checks",
                "security-events", "pages"}
 
@@ -239,26 +241,57 @@ def image_build(doc: dict) -> None:
             bad(f"{name}/scan: trivy must run in the isolated container ({flag!r} missing)")
     if re.search(r"(^|[\s\"'])(\S*/)?trivy[\"']?\s+(image|fs|rootfs|repo|sbom|config)\b", st):
         bad(f"{name}/scan: trivy is run directly on the runner, not in the container")
-    # every container of the scan job: exactly the isolation, exactly these volumes, no network when scanning (WB-14)
-    runs_ = re.findall(r"docker run [^\n]*", st)
+    # every docker command of the scan job, parsed with shlex and compared with an exact allowlist (WB-14, WB-21)
+    code = "\n".join(re.sub(r"(^|\s)#.*$", "", ln) for ln in st.splitlines())      # comments out
+    docker_cmds = re.findall(r"(?:^|[\s;|&(])(docker\s[^\n]*)", code)
+    runs_ = []
+    for cmd in docker_cmds:
+        try:
+            tok = [t for t in shlex.split(cmd.split("||")[0].split("&&")[0].split("|")[0])
+                   if not re.match(r"^\d?>", t)]                                   # no redirections
+        except ValueError:
+            bad(f"{name}/scan: cannot parse: {cmd}")
+            continue
+        if tok and tok[-1].startswith("scan/"):                                     # "> scan/..." target
+            tok = tok[:-1]
+        sub = tok[1:3]
+        if sub[:1] == ["run"] or sub == ["container", "run"]:
+            runs_.append(tok[tok.index("run") + 1:])
+        elif tok[1:5] != ["build", "--quiet", "--tag", "webcheck-scan-trivy:local"] and \
+                tok[1:] != ["volume", "create", "webcheck-trivy-cache"]:
+            bad(f"{name}/scan: docker command not allowed here: {' '.join(tok[:4])}")
     if len(runs_) < 2:
         bad(f"{name}/scan: expected the database and the scanning containers")
-    for line in runs_:
-        for forbidden in ("--privileged", "--pid", "--ipc", "--uts", "--userns", "--user", " -u ", "--cap-add",
-                          "--device", "--mount", "--security-opt seccomp", "--security-opt apparmor", "--group-add",
-                          "--network host", "--net=host", "--network=host", " -v ", "--volumes-from", "docker.sock"):
-            f = forbidden.strip()
-            pattern = re.escape(f) + (r"(?=[\s=]|$)" if f.startswith("-") and " " not in f else "")
-            if re.search(r"(^|\s)" + pattern if f.startswith("-") else re.escape(f), line):
-                bad(f"{name}/scan: the container may not use {f}")
-        vols = set(re.findall(r"--volume (\S+)", line))
-        if vols - SCAN_VOLUMES:
-            bad(f"{name}/scan: container volumes other than {sorted(SCAN_VOLUMES)}: {sorted(vols - SCAN_VOLUMES)}")
-        if "--input" in line and "--network none" not in line:
+    with_value = {"--cap-drop": {"ALL"}, "--security-opt": {"no-new-privileges"}, "--pids-limit": None,
+                  "--memory": None, "--tmpfs": "tmp", "--env": {"HOME=/tmp"}, "--network": {"none"},
+                  "--volume": SCAN_VOLUMES_PLAIN}
+    for args in runs_:
+        opts, k = [], 0
+        while k < len(args) and args[k].startswith("-"):
+            a = args[k]
+            if a in ("--rm", "--read-only"):
+                opts.append(a)
+                k += 1
+                continue
+            if a not in with_value or k + 1 >= len(args):
+                bad(f"{name}/scan: container option not allowed: {a}")
+                k += 1
+                continue
+            v, allowed = args[k + 1], with_value[a]
+            if (allowed == "tmp" and not re.fullmatch(r"/tmp:rw,size=\d+[mg]", v)) or \
+                    (isinstance(allowed, (set, frozenset)) and v not in allowed) or \
+                    (allowed is None and not re.fullmatch(r"\d+[kmg]?", v)):
+                bad(f"{name}/scan: container option not allowed: {a} {v}")
+            opts.append(f"{a} {v}")
+            k += 2
+        image = args[k] if k < len(args) else ""
+        if image != "webcheck-scan-trivy:local":
+            bad(f"{name}/scan: containers must run the local FROM-scratch image, not {image!r}")
+        for need in ("--rm", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
+            if need not in opts:
+                bad(f"{name}/scan: every container needs {need}")
+        if "--input" in args and "--network none" not in opts:
             bad(f"{name}/scan: the scanning container must have no network")
-        for flag in ("--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
-            if flag not in line:
-                bad(f"{name}/scan: every container needs {flag}")
     if ">" not in st or "/out" in st:
         bad(f"{name}/scan: reports must come back on standard output, with no writable host folder (WB-13)")
     if str((jobs.get("build", {}).get("env") or {}).get("WEBCHECK_NO_TRIVY")) != "1":

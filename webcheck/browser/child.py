@@ -564,12 +564,17 @@ def _backslash_in_authority(url: str) -> bool:
     return "\\" in rest[:end] or "\\" in s[:i]
 
 
-MAX_DEPTH = 64                  # deeper values are treated as holding a secret (dropped), not walked (WB-18)
-MAX_DECODE = 1_000_000          # longer strings are searched as they are, not decoded
+MAX_DEPTH = 64                  # deeper values are treated as holding a secret (dropped), not walked (WB-18, WB-22)
+MAX_DECODE = 256 * 1024         # longer values are treated as holding a secret (dropped), not decoded (WB-22)
+DECODE_BUDGET = 50_000_000      # characters decoded per storage state; beyond, nothing is carried (WB-23)
 
 
 class _TooDeep(ValueError):
-    pass
+    """Too deep or too large to check: the entry counts as holding a secret."""
+
+
+class _OverBudget(Exception):
+    """The whole state costs too much to check: nothing is carried."""
 
 
 def _leaves(obj):
@@ -590,15 +595,17 @@ def _leaves(obj):
 _TOKEN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
 
 
-def _value_holds(value, secrets: list[str]) -> bool:
+def _value_holds(value, secrets: list[str], budget: list[int] | None = None) -> bool:
     """Does this value hold one of the secrets, plainly or decoded? Decodings, also of tokens inside a value (such
-    as "Basic <base64>", a query string or a JWT-like "a.b.c"): percent and form encoding, HTML entities, JSON (also
-    nested), base64 and base64url, hex. Only values are looked at, never key names (review WB-05, WB-06, WB-15).
-    Raises _TooDeep for a value nested beyond MAX_DEPTH."""
+    as "Basic <base64>", a query string or a JWT-like "a.b.c"), up to four layers: percent and form encoding, HTML
+    entities, JSON (also nested), base64 and base64url, hex. Only values are looked at, never key names (review
+    WB-05, WB-06, WB-15). Raises _TooDeep for a value nested beyond MAX_DEPTH or longer than MAX_DECODE, and
+    _OverBudget when the shared budget (characters decoded) runs out."""
     import base64
     import binascii
     import html
     from urllib.parse import unquote, unquote_plus
+    budget = budget if budget is not None else [DECODE_BUDGET]
     seen: set[str] = set()
 
     def decodings(text: str):
@@ -606,9 +613,13 @@ def _value_holds(value, secrets: list[str]) -> bool:
         t = text.strip()
         if t[:1] in "[{\"":
             try:
-                out.update(_leaves(json.loads(t)))
-            except (ValueError, RecursionError):
-                pass
+                parsed = json.loads(t)
+            except RecursionError:
+                raise _TooDeep("JSON nested too deeply") from None
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                out.update(_leaves(parsed))           # _TooDeep propagates (WB-22)
         for tok in {t, *_TOKEN.findall(t)}:
             if len(tok) < 8:
                 continue
@@ -633,61 +644,90 @@ def _value_holds(value, secrets: list[str]) -> bool:
         seen.add(text)
         if any(sec in text for sec in secrets):
             return True
-        if depth < 4 and len(text) <= MAX_DECODE:
+        if len(text) > MAX_DECODE:
+            raise _TooDeep("too large to check")
+        if depth < 4:
+            budget[0] -= len(text)
+            if budget[0] < 0:
+                raise _OverBudget("the storage state is too costly to check")
             todo.extend((d, depth + 1) for d in decodings(text))
     return False
 
 
-# the fields of Playwright's storage state that hold the site's own data (not domains, paths, expiry, flags)
-_DATA_FIELDS = {"cookies": ("name", "value"), "localStorage": ("name", "value"),
-                "records": ("key", "value", "keyEncoded", "valueEncoded")}
+# Playwright's storage-state layout: the fields each level may have (anything else is not carried, WB-22), and the
+# fields that hold the site's own data (decoded and searched); the others are metadata, searched plainly
+_LAYOUT = {
+    "cookie": ({"name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite", "partitionKey"},
+               ("name", "value")),
+    "item": ({"name", "value"}, ("name", "value")),
+    "origin": ({"origin", "localStorage", "indexedDB"}, ()),
+    "db": ({"name", "version", "stores"}, ("name",)),
+    "store": ({"name", "autoIncrement", "keyPath", "keyPathArray", "records", "indexes"}, ("name",)),
+    "record": ({"key", "keyEncoded", "value", "valueEncoded"}, ("key", "value", "keyEncoded", "valueEncoded")),
+}
 
 
 def _without_secret(state, secrets):
-    """The storage state without every whole cookie, local-storage item and IndexedDB record whose data fields hold
-    a secret (see _value_holds), following Playwright's layout (cookies[], origins[].localStorage[],
-    origins[].indexedDB[].stores[].records[]); an entry too deeply nested to check is dropped too. A secret in a
-    database or store name, or any failure, carries nothing (fails closed: the crawl starts signed out, and the
-    result says so). Returns (state, number dropped, wiped)."""
+    """The storage state rebuilt with Playwright's known fields only, and without every whole cookie, local-storage
+    item and IndexedDB record whose data hold a secret (see _value_holds) or that is too deep or large to check, or
+    whose metadata contain a secret plainly. A secret in an origin's, database's or store's own fields, a state too
+    costly to check, or any failure carries nothing (fails closed: the crawl starts signed out, and the result says
+    so). Returns (state, number dropped, wiped)."""
     secrets = [str(x) for x in ([secrets] if isinstance(secrets, str) else secrets) if x and len(str(x)) >= 4]
     if not secrets:
         return state, 0, False
     dropped = 0
+    budget = [DECODE_BUDGET]
 
-    def holds(entry, kind) -> bool:
+    def known(entry, kind) -> dict:
+        return {k: v for k, v in entry.items() if k in _LAYOUT[kind][0]} if isinstance(entry, dict) else {}
+
+    def holds(entry: dict, kind) -> bool:
+        data = _LAYOUT[kind][1]
+        meta = [v for k, v in entry.items() if k not in data and not isinstance(v, (list, dict))]
+        if any(str(m) == sec for m in meta for sec in secrets):     # metadata: an exact copy only (WB-18, WB-22)
+            return True
         try:
-            return _value_holds([entry.get(f) for f in _DATA_FIELDS[kind]] if isinstance(entry, dict) else entry,
-                                secrets)
+            return _value_holds([entry.get(f) for f in data], secrets, budget)
         except _TooDeep:
             return True
 
     def keep(items, kind):
         nonlocal dropped
-        out = [x for x in (items or []) if not holds(x, kind)]
-        dropped += len(items or []) - len(out)
+        out = []
+        for x in items or []:
+            entry = known(x, kind)
+            if holds(entry, kind):
+                dropped += 1
+            else:
+                out.append(entry)
         return out
     try:
-        state = {"cookies": keep(list(state.get("cookies") or []), "cookies"),
-                 "origins": [dict(o) for o in state.get("origins") or []]}
-        for origin in state["origins"]:
-            origin["localStorage"] = keep(origin.get("localStorage"), "localStorage")
-            dbs = []
-            for db in origin.get("indexedDB") or []:
-                db = dict(db)
-                stores = []
-                for store in db.get("stores") or []:
-                    store = dict(store)
-                    store["records"] = keep(store.get("records"), "records")
-                    stores.append(store)
-                db["stores"] = stores
-                dbs.append(db)
-            if "indexedDB" in origin:
+        out = {"cookies": keep(state.get("cookies"), "cookie"), "origins": []}
+        for o in state.get("origins") or []:
+            origin = known(o, "origin")
+            origin["localStorage"] = keep(o.get("localStorage"), "item")
+            if "indexedDB" in o:
+                dbs = []
+                for d in o.get("indexedDB") or []:
+                    db = known(d, "db")
+                    stores = []
+                    for st in d.get("stores") or []:
+                        store = known(st, "store")
+                        store["records"] = keep(st.get("records"), "record")
+                        if holds({k: v for k, v in store.items() if k != "records"}, "store"):
+                            return {"cookies": [], "origins": []}, dropped, True
+                        stores.append(store)
+                    db["stores"] = stores
+                    if holds({k: v for k, v in db.items() if k != "stores"}, "db"):
+                        return {"cookies": [], "origins": []}, dropped, True
+                    dbs.append(db)
                 origin["indexedDB"] = dbs
-            names = [db.get("name") for db in dbs] + [st.get("name") for db in dbs for st in db["stores"]]
-            if _value_holds(names, secrets):
+            if str(origin.get("origin", "")) in secrets:
                 return {"cookies": [], "origins": []}, dropped, True
-        return state, dropped, False
-    except Exception:                                          # noqa: BLE001 - whatever it was: carry nothing
+            out["origins"].append(origin)
+        return out, dropped, False
+    except Exception:                                          # noqa: BLE001 - over budget or anything else
         return {"cookies": [], "origins": []}, dropped, True
 
 

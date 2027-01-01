@@ -152,19 +152,36 @@ def test_every_workflow_is_checked(tmp_path, other, expect):
 
 
 SCAN_RUN = ("docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \\\n"
-            "                --memory 4g --tmpfs /tmp:rw,size=6g --env HOME=/tmp --network none \\\n")
+            "                --memory 8g --tmpfs /tmp:rw,size=6g --env HOME=/tmp --network none \\\n")
 
 
 @pytest.mark.parametrize("old,new,expect", [
     # review WB-14: the scan container's isolation, exactly
-    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --privileged"), "may not use --privileged"),
-    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --pid host"), "may not use --pid"),
-    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --user 0"), "may not use --user"),
-    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --volume /:/host"), "container volumes other than"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --privileged"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --pid host"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --user 0"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --volume /:/host"), "container option not allowed"),
     (SCAN_RUN, SCAN_RUN.replace(" --network none", ""), "must have no network"),
     # review WB-13: no writable host folder for the scanner
     (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --volume \"$PWD/scan:/out\""),
-     "container volumes other than"),
+     "container option not allowed"),
+    # review WB-21: the reformulations a denylist missed
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --volume=/:/host"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none -v/:/host"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--net host"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network container:x"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --security-opt=seccomp=unconfined"),
+     "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none -u0"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --env-file /proc/self/environ"),
+     "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none -e ACTIONS_RUNTIME_TOKEN"),
+     "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --tmpfs /proc"), "container option not allowed"),
+    (SCAN_RUN, SCAN_RUN.replace("docker run --rm", "docker container run --rm --privileged"),
+     "container option not allowed"),
+    ("webcheck-scan-trivy:local image --cache-dir /cache --skip-db-update",
+     "aquasec/trivy:latest image --cache-dir /cache --skip-db-update", "local FROM-scratch image"),
     # action inputs, shells, artifact names, tools
     ("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0\n        with:\n"
      "          persist-credentials: false\n      - name: Docker Hub sign-in (optional, read-only token; only against the pull rate limit)\n"
