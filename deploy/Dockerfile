@@ -8,10 +8,9 @@
 # either stage), and the final image holds no pip, no build tools and no tests. It runs as an unprivileged
 # user and works with a read-only root filesystem (writable: /tmp and /dev/shm as tmpfs).
 #
-# PLACEHOLDER DIGEST: images cannot be pulled where this file was written. Before the first build, replace the
-# zeros with the digest of the python:3.12-slim-bookworm image you reviewed:
-#   docker buildx imagetools inspect python:3.12-slim-bookworm --format '{{json .Manifest.Digest}}'
-# and keep deploy/Dockerfile.worker on the same digest.
+# Base digest: resolved by image-build resolve run 53198636646 and reviewed (docs/IMAGE_BUILD.md, handoff step 1).
+# Keep deploy/Dockerfile.worker on the same digest. To move to a newer one, see docs/IMAGE_BUILD.md ("Later builds"):
+# `build-images.sh pin-bases --write` fills only all-zero placeholders and reports a pin that differs.
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 # ---- build: a virtual environment from the hash-locked requirements ----------------------------------------------

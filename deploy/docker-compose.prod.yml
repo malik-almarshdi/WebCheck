@@ -38,7 +38,7 @@ services:
   # ---- TLS-terminating reverse proxy ------------------------------------------------------------------------------
   proxy:
     <<: *hardening
-    # PLACEHOLDER DIGEST: replace with the reviewed nginx 1.30 (stable) digest before the first start
+    # nginx 1.30 (stable): digest from resolve run 53198636646, checked against Docker's published metadata
     image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     entrypoint: ["nginx", "-g", "daemon off;"]      # skip the image's entrypoint scripts (they write config)
     user: "101:101"                                  # the image's nginx account; listens on 8080/8443 only
@@ -240,7 +240,7 @@ services:
   prometheus:
     <<: *hardening
     profiles: [monitoring]
-    # PLACEHOLDER DIGEST: replace with the reviewed prom/prometheus digest
+    # digest from resolve run 53198636646; not an official image, so host B's `pin-bases --check` must confirm it
     image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
     user: "65534:65534"
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
