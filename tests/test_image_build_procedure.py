@@ -221,3 +221,19 @@ def test_every_negative_check_names_its_reason(tree):
         assert f'must fail with "{reason}"' in r.stdout
     assert "Dockerfile.worker -t webcheck-worker:must-not-exist" in r.stdout          # tampered manifest build
     assert "nginx -t" in r.stdout and "nginx:1.28-alpine@sha256:" + "2" * 64 in r.stdout     # the pinned image
+
+
+def test_no_trivy_switch_skips_any_trivy_on_path(tree, tmp_path):
+    """Review WB-08: in the workflow's build job, verify must not run a trivy it finds on PATH."""
+    t, env = tree
+    _pinned(tree)
+    fake = tmp_path / "bin" / "trivy"
+    fake.write_text("#!/bin/sh\necho TRIVY-RAN\n")
+    fake.chmod(0o755)
+
+    def verify(extra):
+        return subprocess.run(["bash", "deploy/scripts/build-images.sh", "--dry-run", "verify"], cwd=t,
+                              capture_output=True, text=True, timeout=60, env={**env, **extra})
+    r = verify({"WEBCHECK_NO_TRIVY": "1"})
+    assert r.returncode == 0 and "TRIVY-RAN" not in r.stdout and "WEBCHECK_NO_TRIVY=1" in r.stdout, r.stdout + r.stderr
+    assert "WEBCHECK_NO_TRIVY=1" not in verify({}).stdout

@@ -289,7 +289,9 @@ PY
         -v "$PWD/deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
         -v "$PWD/deploy/nginx/webcheck_proxy.conf:/etc/nginx/webcheck_proxy.conf:ro" \
         -v "$tmp/tls:/etc/nginx/tls:ro" "$nginx_ref" nginx -t
-    if command -v trivy >/dev/null && [ "$DRY" = 0 ]; then
+    if [ "${WEBCHECK_NO_TRIVY:-0}" = 1 ]; then     # review WB-08: scanned elsewhere, isolated (the CI workflow)
+        echo "note: WEBCHECK_NO_TRIVY=1: no vulnerability scan here (the workflow's isolated scan job runs it)"
+    elif command -v trivy >/dev/null && [ "$DRY" = 0 ]; then
         for img in "$WEB_IMAGE" "$WORKER_IMAGE"; do
             trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed "$img" || \
                 echo "NOTE: trivy reported HIGH/CRITICAL fixable vulnerabilities in $img: review before release"

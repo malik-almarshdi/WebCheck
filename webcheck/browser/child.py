@@ -252,9 +252,16 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
                     # review SR-05: a copy of the password a script put in a cookie, local storage or IndexedDB
                     # is not carried to the crawl (where nothing guards it any more)
                     if state is not None:
-                        state, dropped = _without_secret(state, str(cred.get("password") or ""))
+                        # every secret of the credential (not the user name, an identifier)
+                        held = [str(v) for k, v in cred.items()
+                                if k in SECRET_FIELDS and k != "username" and isinstance(v, str)]
+                        state, dropped, wiped = _without_secret(state, held)
                         if dropped:
                             result["login"]["storage_dropped"] = dropped
+                        if wiped:                  # WB-06: say so, rather than a crawl that is silently signed out
+                            result["login"]["storage_wiped"] = ("a copy of the credential was found in the signed-in "
+                                                                "state outside cookies and storage entries, so none of "
+                                                                "the state was carried: the crawl is not signed in")
                 closed = False
                 try:
                     signin_ctx.close()
@@ -557,25 +564,71 @@ def _backslash_in_authority(url: str) -> bool:
     return "\\" in rest[:end] or "\\" in s[:i]
 
 
-def _without_secret(state, secret: str):
-    """The storage state without every whole cookie, local-storage item and IndexedDB record whose text holds the
-    secret (plainly, URL- or JSON-escaped), following Playwright's layout (cookies[], origins[].localStorage[],
-    origins[].indexedDB[].stores[].records[]). If the secret is still anywhere after that, nothing is carried
-    (fails closed: the crawl starts signed out). Returns (state, number dropped)."""
-    from urllib.parse import quote
-    if len(secret) < 4:
-        return state, 0
-    needles = {secret, quote(secret, safe=""), json.dumps(secret)[1:-1]}
+def _value_holds(value, secrets: list[str]) -> bool:
+    """Does this value (any nesting) hold one of the secrets, plainly or decoded: percent-encoding (both
+    encodeURIComponent and form encoding), JSON (also JSON inside JSON), base64 (such as "user:password")?
+    Only values are looked at, never key names (review WB-05, WB-06)."""
+    import base64
+    import binascii
+    from urllib.parse import unquote, unquote_plus
+    seen: set[str] = set()
 
-    def holds(obj) -> bool:
-        text = json.dumps(obj, ensure_ascii=False)
-        return any(n in text for n in needles)
+    def forms(text: str, depth: int = 0):
+        if text in seen or depth > 4:
+            return
+        seen.add(text)
+        yield text
+        for f in (unquote(text), unquote_plus(text)):
+            if f != text:
+                yield from forms(f, depth + 1)
+        t = text.strip()
+        if t[:1] in "[{\"":
+            try:
+                parsed = json.loads(t)
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                for leaf in _leaves(parsed):
+                    yield from forms(leaf, depth + 1)
+        compact = t.replace("-", "+").replace("_", "/")
+        if len(compact) >= 8 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", compact):
+            try:
+                raw = base64.b64decode(compact + "=" * (-len(compact) % 4), validate=True)
+                yield from forms(raw.decode("utf-8"), depth + 1)
+            except (binascii.Error, UnicodeDecodeError, ValueError):
+                pass
 
+    for leaf in _leaves(value):
+        for form in forms(leaf):
+            if any(sec in form for sec in secrets):
+                return True
+    return False
+
+
+def _leaves(obj):
+    if isinstance(obj, dict):
+        for v in obj.values():
+            yield from _leaves(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _leaves(v)
+    elif obj is not None and not isinstance(obj, bool):
+        yield str(obj)
+
+
+def _without_secret(state, secrets):
+    """The storage state without every whole cookie, local-storage item and IndexedDB record whose values hold a
+    secret (see _value_holds), following Playwright's layout (cookies[], origins[].localStorage[],
+    origins[].indexedDB[].stores[].records[]). If a secret is still in any value after that, nothing is carried
+    (fails closed: the crawl starts signed out, and the result says so). Returns (state, number dropped, wiped)."""
+    secrets = [str(x) for x in ([secrets] if isinstance(secrets, str) else secrets) if x and len(str(x)) >= 4]
+    if not secrets:
+        return state, 0, False
     dropped = 0
 
     def keep(items):
         nonlocal dropped
-        out = [x for x in (items or []) if not holds(x)]
+        out = [x for x in (items or []) if not _value_holds(x, secrets)]
         dropped += len(items or []) - len(out)
         return out
     state = json.loads(json.dumps(state))          # a copy
@@ -585,9 +638,9 @@ def _without_secret(state, secret: str):
         for db in origin.get("indexedDB") or []:
             for store in db.get("stores") or []:
                 store["records"] = keep(store.get("records"))
-    if holds(state):
-        return {"cookies": [], "origins": []}, dropped + 1
-    return state, dropped
+    if _value_holds(state, secrets):
+        return {"cookies": [], "origins": []}, dropped, True
+    return state, dropped, False
 
 
 def _new_context(browser, job: dict, api_calls: list, secrets: list, storage_state=None):

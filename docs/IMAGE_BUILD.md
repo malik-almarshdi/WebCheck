@@ -117,7 +117,7 @@ below applies there too.
 | Both negative checks, `nginx -t`, users, labels, no pip | Yes: `verify` in full |
 | Build evidence | Yes: host facts (runner image and version, run link), every log, `BUILD-RECORD.md`, SHA-256 of everything, kept as run artifacts |
 | Provenance | Yes: GitHub artifact attestations (Sigstore, public transparency log) for the image archives, the build record and the recorded manifest |
-| No credentials exposed, no public push, no paid infrastructure | Yes: see "Security design" below; standard GitHub-hosted runners are free for public repositories (artifact storage uses the account's shared allowance: image archives are kept 3 days) |
+| No credentials exposed, no public push, no paid infrastructure | Yes: see "Security design" below. Standard GitHub-hosted runners are free for public repositories; the image archives (about a gigabyte) are kept only 3 days so that artifact storage stays small (check the account's billing settings: GitHub's limits on artifact storage are documented for private repositories) |
 | **Two independent hosts (step 4)** | **No, not on its own.** See "Independence" |
 
 ### Independence: a GitHub-hosted runner is ONE of the two hosts
@@ -139,10 +139,17 @@ workstation), following step 4 by hand. The comparison runs on host B, with the 
   sign** (`id-token`, `attestations`), it checks the artifacts' SHA-256 against what the build job recorded, and it
   runs no code but GitHub's own attestation action. No job may write contents or packages.
 * **Scanner isolation:** trivy is pinned (0.77.0) and checksum-checked, and runs in a job with **no rights and no
-  secrets**: its release process was compromised in March 2026 (CVE-2026-33634, malicious v0.69.4 and Docker Hub
-  images), and a checksum only proves the download is the published file.
-* **Secrets:** only the optional read-only Docker Hub token (build stages) and the registry credentials (publish,
-  in a protected environment). The repository is public, so every log and artifact is public: none holds a secret.
+  secrets**, after the attestations, **inside a container** built `FROM scratch` (only the checked binary and CA
+  certificates), as `nobody`, with a read-only root, no capabilities, `no-new-privileges`, no Docker socket and the
+  archives mounted read-only. Its release process was compromised in March 2026 (CVE-2026-33634, malicious v0.69.4
+  and Docker Hub images), and a checksum only proves the download is the published file; a GitHub-hosted runner
+  gives passwordless `sudo` and holds the job's runtime token, so a job's `permissions: {}` alone would not contain a
+  malicious scanner (review WB-03). The build job sets `WEBCHECK_NO_TRIVY=1`, so `verify` never runs a trivy found on
+  its `PATH` there.
+* **Secrets:** only the optional Docker Hub token (build stages) and the registry credentials (publish, in a
+  protected environment). Anyone with write access can push an `image-build/...` branch with an edited workflow,
+  so the Docker Hub token must be one whose exposure is harmless: **read-only, public repositories only**. The
+  repository is public, so every log and artifact is public: none holds a secret.
 * **No injection:** no expression is expanded inside a shell script; inputs reach scripts through environment
   variables. Actions are pinned to full commit SHAs (checkout, upload-artifact, download-artifact,
   attest-build-provenance only). Checkout does not keep the token.
@@ -165,7 +172,12 @@ nothing is merged). Starting a stage requires write access and, for the organisa
 2. **Recording build (host A = GitHub).** `git push origin "$PINNED:refs/heads/image-build/record/$(date +%Y%m%d)"`,
    where `$PINNED` is the digest commit. The job runs `pin-bases --check` (the runner must resolve the same digests)
    and `record`. Download `record-<run id>`, then verify its provenance:
-   `gh attestation verify manifest.json --repo malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml`.
+   `gh attestation verify manifest.json --repo malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml --source-digest "$PINNED" --signer-digest "$PINNED" --source-ref "refs/heads/image-build/record/<date>" --deny-self-hosted-runners`.
+   The digest options tie the signature to that commit and to the workflow file **as it is in that commit**: anyone
+   with write access could run an edited workflow on another `image-build/...` branch, and a check of the workflow
+   path alone would accept what it signed (review WB-02). So also confirm that the workflow is the reviewed one:
+   `git diff <reviewed commit> "$PINNED" -- .github/workflows/image-build.yml deploy/scripts/build-images.sh`
+   must be empty.
 3. **Independent recording (host B = an ordinary host, not GitHub).** On host B, at `$PINNED`:
    `deploy/scripts/build-images.sh preflight`, `pin-bases --check`, `record /tmp/record-B`, then
    `deploy/scripts/build-images.sh compare <GitHub's manifest.json> /tmp/record-B/manifest.json`. Identical, with
@@ -176,9 +188,11 @@ nothing is merged). Starting a stage requires write access and, for the organisa
    Jobs: `build` (`pin-bases --check`, `build`, `verify` with both negative checks, `record-evidence`, image archives),
    `attest` (provenance for both archives and `BUILD-RECORD.md`), `scan` (trivy report and CycloneDX SBOMs).
    Download `build-<run id>` (evidence, 90 days), `images-<run id>` (archives, **3 days**) and `scan-<run id>`.
-6. **Verify what you downloaded:** `sha256sum -c SHA256SUMS`; `gh attestation verify webcheck-worker.tar --repo
-   malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml` (and the
-   same for `webcheck-web.tar` and `BUILD-RECORD.md`). The attested archive is what carries the proof. After
+6. **Verify what you downloaded**, with the same options as in step 2 and `"$MANIFEST_COMMIT"` as the digest:
+   `gh attestation verify webcheck-worker.tar --repo malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml --source-digest "$MANIFEST_COMMIT" --signer-digest "$MANIFEST_COMMIT" --source-ref "refs/heads/image-build/build/<date>" --deny-self-hosted-runners`,
+   and the same for `webcheck-web.tar` and `BUILD-RECORD.md`; and the empty `git diff` of the workflow and
+   `build-images.sh` against the reviewed commit. **Only the attestation proves where a file came from**:
+   `SHA256SUMS` travels with the artifacts and is only a convenience check against damage. The attested archive is what carries the proof. After
    `docker load -i webcheck-worker.tar`, the image id equals `webcheck-worker.image-id` when your Docker engine uses
    the same image store as the runner (classic or containerd); with the other store the id is written differently,
    so rely on the archive's attestation.
@@ -196,13 +210,19 @@ Nothing is published by the stages above. Two ways, both only to a **private reg
   `docker tag webcheck-web:<version> <registry>/webcheck-web:<version>-<rev>`, `docker push ...`, and the same for
   the worker. Record the digest that `docker push` prints for each image in the build record, and deploy by that
   digest (`<registry>/webcheck-worker@sha256:...`, as `deploy/k8s` and the compose file expect).
-* **From GitHub Actions (optional):** an administrator creates the environment **`image-registry`** with required
-  reviewers and deployments allowed from the default branch only, the variable `IMAGE_REGISTRY` (for example
-  `registry.example.org/webcheck`) and the secrets `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` (a push-only robot
-  account for these two repositories). Then, with the workflow on the default branch: *Run workflow*, stage `build`,
-  `publish` ticked. The `publish` job starts only after the build, verification and attestations succeeded and a
-  reviewer approved it; it checks the archives' hashes and image ids again, refuses Docker Hub and malformed
-  registry names, pushes, and records the pushed digests (`publish-<run id>`).
+* **From GitHub Actions (optional, later):** this needs the workflow **and the commit to publish on the default
+  branch** (`workflow_dispatch` runs only from there, and the environment should allow deployments from it only),
+  so it is for builds after PR #11 and the manifest commit have been merged; until then, use the way above. An
+  administrator creates the environment **`image-registry`** with required reviewers and deployments allowed from the
+  default branch only, the variables `IMAGE_REGISTRY` (for example `registry.example.org/webcheck`) and
+  `IMAGE_REGISTRY_APPROVED` (set to the same value, as the record of the approval), and the secrets
+  `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` (a push-only robot account for these two repositories). Then: *Run
+  workflow*, stage `build`, `publish` ticked. The `publish` job starts only after the build, verification and
+  attestations succeeded and a reviewer approved it; it checks the archives' hashes and image ids again, refuses
+  Docker Hub, names Docker would read as Docker Hub namespaces, malformed names and a registry that differs from the
+  approved one, pushes, and records the pushed digests (`publish-<run id>`). **Approve within 3 days**: the image
+  archives expire then (run the build again otherwise). The registry must be private: the check cannot see a
+  registry's visibility.
 
 ### What needs approval or action outside this repository
 

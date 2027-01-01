@@ -74,21 +74,47 @@ def test_signed_in_state_is_carried_without_the_password():
                           "localStorage": [{"name": "k", "value": pw}, {"name": "keep", "value": "ok"}],
                           "indexedDB": [{"name": "app", "stores": [{"name": "s", "records": [
                               {"key": "k", "value": {"nested": [pw]}}, {"key": "t", "value": "fine"}]}]}]}]}
-    out, dropped = _without_secret(state, pw)
-    assert pw not in repr(out) and "Pw-Ex4mple%2Fsecret" not in repr(out)
+    out, dropped, wiped = _without_secret(state, [pw])
+    assert pw not in repr(out) and "Pw-Ex4mple%2Fsecret" not in repr(out) and not wiped
     assert out["cookies"] == [{"name": "sid", "value": "abc"}]
     o = out["origins"][0]
     assert o["localStorage"] == [{"name": "keep", "value": "ok"}]
     assert o["indexedDB"][0]["stores"][0]["records"] == [{"key": "t", "value": "fine"}]
-    assert dropped >= 3
-    same, n = _without_secret(state, "x")           # too short to search for: unchanged
-    assert same is state and n == 0
-    clean, n = _without_secret({"cookies": [{"name": "a", "value": "b"}], "origins": []}, pw)
-    assert n == 0 and clean == {"cookies": [{"name": "a", "value": "b"}], "origins": []}
+    assert dropped == 3
+    same, n, w = _without_secret(state, ["x"])      # too short to search for: unchanged
+    assert same is state and n == 0 and not w
+
+
+@pytest.mark.parametrize("stored", [
+    "my pass!",                                               # plain
+    "my%20pass!",                                             # encodeURIComponent (leaves ! unescaped)
+    "my+pass%21",                                             # form encoding
+    '{"pw":"my pass!"}',                                      # JSON
+    '"{\\"pw\\":\\"my pass!\\"}"',                            # JSON inside JSON
+    "dXNlcjpteSBwYXNzIQ==",                                   # base64 of "user:my pass!"
+    "dXNlcjpteSBwYXNzIQ",                                     # base64 without padding
+])
+def test_encoded_copies_are_recognised(stored):
+    """Review WB-05."""
+    from webcheck.browser.child import _without_secret
+    state = {"cookies": [], "origins": [{"origin": "https://a.example",
+                                         "localStorage": [{"name": "k", "value": stored}, {"name": "ok", "value": "1"}]}]}
+    out, dropped, wiped = _without_secret(state, ["my pass!"])
+    assert dropped == 1 and not wiped and out["origins"][0]["localStorage"] == [{"name": "ok", "value": "1"}], out
+
+
+@pytest.mark.parametrize("pw", ["name", "value", "true", "origin", "secure"])
+def test_a_password_equal_to_a_key_name_wipes_nothing(pw):
+    """Review WB-06: only values are compared, so a password that looks like the layout's key names is harmless."""
+    from webcheck.browser.child import _without_secret
+    state = {"cookies": [{"name": "sid", "value": "abc", "secure": True}],
+             "origins": [{"origin": "https://a.example", "localStorage": [{"name": "k", "value": "v"}]}]}
+    out, dropped, wiped = _without_secret(state, [pw])
+    assert out == state and dropped == 0 and not wiped
 
 
 def test_a_password_outside_the_known_places_carries_nothing():
     from webcheck.browser.child import _without_secret
     pw = "Pw-Ex4mple/secret"
-    out, n = _without_secret({"cookies": [{"name": "a", "value": "b"}], "origins": [{"origin": pw}]}, pw)
-    assert out == {"cookies": [], "origins": []} and n >= 1
+    out, n, wiped = _without_secret({"cookies": [{"name": "a", "value": "b"}], "origins": [{"origin": pw}]}, [pw])
+    assert out == {"cookies": [], "origins": []} and wiped

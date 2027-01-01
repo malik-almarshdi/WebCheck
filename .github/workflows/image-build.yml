@@ -110,6 +110,7 @@ jobs:
           path: ${{ runner.temp }}/out/
           retention-days: 90
           if-no-files-found: error
+          overwrite: true
 
   record:
     needs: plan
@@ -153,6 +154,7 @@ jobs:
           path: ${{ runner.temp }}/record-gha/
           retention-days: 90
           if-no-files-found: error
+          overwrite: true
 
   build:
     needs: plan
@@ -161,6 +163,8 @@ jobs:
     timeout-minutes: 150
     permissions:
       contents: read
+    env:
+      WEBCHECK_NO_TRIVY: "1"        # verify must not run any trivy here: it runs isolated in the scan job (WB-08)
     outputs:
       sha256: ${{ steps.save.outputs.sha256 }}
     steps:
@@ -217,12 +221,14 @@ jobs:
             !${{ runner.temp }}/out/*.tar
           retention-days: 90
           if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: images-${{ github.run_id }}
           path: ${{ runner.temp }}/out/*.tar
           retention-days: 3
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
 
   attest:
@@ -263,49 +269,61 @@ jobs:
           subject-path: "artifact/manifest.json, artifact/summary.txt"
 
   scan:
-    needs: [plan, build]
-    if: needs.build.result == 'success'
+    # after the attestations, so nothing here can race them; trivy itself runs in a container (below), so even a
+    # compromised trivy cannot reach the runner (which has passwordless sudo and the job's runtime token)
+    needs: [plan, build, attest]
+    if: needs.build.result == 'success' && needs.attest.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions: {}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          name: build-${{ github.run_id }}
-          path: artifact
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
-        with:
           name: images-${{ github.run_id }}
           path: artifact
-      - name: Install trivy (pinned, checksum-checked; no rights or secrets in this job)
+      - name: Fetch trivy (pinned, checksum-checked) and wrap it in an image built FROM scratch
         run: |
           set -eu
           f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          ctx="$RUNNER_TEMP/trivy-image"
+          mkdir -p "$ctx"
           curl -sSfL -o "$RUNNER_TEMP/$f" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f"
           echo "$TRIVY_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/trivy" && tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/trivy" trivy
-      - name: Vulnerabilities (HIGH, CRITICAL, fixable) and CycloneDX SBOMs
+          tar -xzf "$RUNNER_TEMP/$f" -C "$ctx" trivy
+          cp /etc/ssl/certs/ca-certificates.crt "$ctx/ca-certificates.crt"
+          printf '%s\n' 'FROM scratch' 'COPY trivy /trivy' 'COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt' \
+            'USER 65534:65534' 'ENTRYPOINT ["/trivy"]' > "$ctx/Dockerfile"
+          docker build --quiet --tag webcheck-scan-trivy:local "$ctx"
+      - name: Vulnerabilities (HIGH, CRITICAL, fixable) and CycloneDX SBOMs, in the isolated container
         run: |
           set -eu
-          mkdir -p scan
+          mkdir -p scan && chmod 0777 scan
+          chmod a+r artifact/*.tar               # docker save writes 0600; the container runs as nobody (tested)
           for img in web worker; do
-            "$RUNNER_TEMP/trivy/trivy" image --input "artifact/webcheck-$img.tar" --scanners vuln \
-              --severity HIGH,CRITICAL --ignore-unfixed --format table --output "scan/webcheck-$img.vulns.txt" || true
-            "$RUNNER_TEMP/trivy/trivy" image --input "artifact/webcheck-$img.tar" --format cyclonedx \
-              --output "scan/webcheck-$img.cdx.json"
-            cat "scan/webcheck-$img.vulns.txt"
+            for mode in vulns sbom; do
+              if [ "$mode" = vulns ]; then args="--scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format table"
+                out="webcheck-$img.vulns.txt"; else args="--format cyclonedx"; out="webcheck-$img.cdx.json"; fi
+              # shellcheck disable=SC2086
+              docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
+                --memory 4g --tmpfs /tmp:rw,size=3g --env HOME=/tmp --env TRIVY_CACHE_DIR=/tmp/cache \
+                --volume "$PWD/artifact:/in:ro" --volume "$PWD/scan:/out" \
+                webcheck-scan-trivy:local image --input "/in/webcheck-$img.tar" $args --output "/out/$out" || true
+            done
+            cat "scan/webcheck-$img.vulns.txt" 2>/dev/null || echo "no report for $img"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: scan-${{ github.run_id }}
           path: scan/
           retention-days: 90
+          overwrite: true
 
   publish:
     needs: [plan, build, attest]
+    # (always() and !cancelled(): the skipped record job would otherwise skip this one too, review WB-01)
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.publish && needs.plan.outputs.stage == 'build' &&
-      needs.build.result == 'success' && needs.attest.result == 'success'
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish &&
+      needs.plan.outputs.stage == 'build' && needs.build.result == 'success' && needs.attest.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # required reviewers, the registry and its credentials are configured on this environment by an administrator
@@ -325,6 +343,7 @@ jobs:
         env:
           EXPECTED: ${{ needs.build.outputs.sha256 }}
           IMAGE_REGISTRY: ${{ vars.IMAGE_REGISTRY }}
+          IMAGE_REGISTRY_APPROVED: ${{ vars.IMAGE_REGISTRY_APPROVED }}
         run: |
           set -eu
           cd artifact
@@ -332,10 +351,18 @@ jobs:
           sha256sum -c SHA256SUMS
           case "${IMAGE_REGISTRY:-}" in
             "") echo "vars.IMAGE_REGISTRY is not set on the image-registry environment" >&2; exit 1 ;;
-            docker.io|docker.io/*|index.docker.io*|registry-1.docker.io*|registry.hub.docker.com*)
+            docker.io|docker.io[/:]*|index.docker.io*|registry-1.docker.io*|registry.hub.docker.com*|hub.docker.com*)
               echo "refused: Docker Hub is a public registry; use the organisation-approved private registry" >&2; exit 1 ;;
-            *[!a-z0-9./:_-]*) echo "refused: unexpected characters in IMAGE_REGISTRY" >&2; exit 1 ;;
+            *[!a-z0-9./:_-]*|*..*|*//*|/*|*/) echo "refused: malformed IMAGE_REGISTRY" >&2; exit 1 ;;
           esac
+          host=${IMAGE_REGISTRY%%/*}
+          case "$host" in                          # a registry host (a dotless name would be a Docker Hub namespace)
+            *.*|*:*|localhost) ;;
+            *) echo "refused: '$host' is not a registry host name; Docker would read it as a Docker Hub namespace" >&2; exit 1 ;;
+          esac
+          # the approval: an administrator sets both; a changed IMAGE_REGISTRY alone does not publish (WB-07)
+          [ "$IMAGE_REGISTRY" = "${IMAGE_REGISTRY_APPROVED:-}" ] || {
+            echo "refused: IMAGE_REGISTRY does not equal IMAGE_REGISTRY_APPROVED" >&2; exit 1; }
       - name: Push to the organisation-approved registry
         env:
           IMAGE_REGISTRY: ${{ vars.IMAGE_REGISTRY }}
@@ -353,7 +380,7 @@ jobs:
             target="$IMAGE_REGISTRY/webcheck-$img:${loaded##*:}-${GITHUB_SHA:0:12}"
             docker tag "$loaded" "$target"
             docker push "$target"
-            echo "$target $(docker image inspect "$target" --format '{{join .RepoDigests " "}}') config=$id" >> out/pushed.txt
+            echo "$target $(docker image inspect "$target" --format '{{join .RepoDigests " "}}') image-id=$id" >> out/pushed.txt
           done
           cat out/pushed.txt
       - if: always()
@@ -365,3 +392,4 @@ jobs:
           name: publish-${{ github.run_id }}
           path: out/
           retention-days: 90
+          overwrite: true

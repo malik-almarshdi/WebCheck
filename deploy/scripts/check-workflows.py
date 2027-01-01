@@ -43,6 +43,13 @@ def load(path: str) -> dict:
         doc = yaml.safe_load(f)
     if True in doc and "on" not in doc:              # YAML 1.1 reads the key "on" as True
         doc["on"] = doc.pop(True)
+    on = doc.get("on")                               # review WB-04: "on: push" and "on: [push, ...]" too
+    if isinstance(on, str):
+        doc["on"] = {on: None}
+    elif isinstance(on, list):
+        doc["on"] = {str(x): None for x in on}
+    elif on is None:
+        doc["on"] = {}
     return doc
 
 
@@ -58,21 +65,36 @@ def runs_of(job: dict) -> str:
     return "\n".join(str(s.get("run", "")) for s in steps(job))
 
 
+def _joined(job: dict) -> str:
+    """The job's shell scripts with line continuations joined ("docker image p\\<newline>ush" is a push)."""
+    return re.sub(r"\\\n\s*", "", runs_of(job))
+
+
 def secrets_in(obj) -> set[str]:
     return set(re.findall(r"secrets\.([A-Za-z0-9_]+)", yaml.safe_dump(obj)))
 
 
+def _pinned(u: str) -> bool:
+    return u.startswith("./") or bool(SHA_PIN.match(u.split("#")[0].strip()))
+
+
 def general(name: str, doc: dict) -> None:
     on = doc.get("on") or {}
-    if isinstance(on, dict) and "pull_request_target" in on or on == "pull_request_target":
-        bad(f"{name}: pull_request_target runs untrusted code with repository rights")
+    if "pull_request_target" in on or "workflow_run" in on:
+        bad(f"{name}: pull_request_target / workflow_run run untrusted code with repository rights")
     if "permissions" not in doc:
         bad(f"{name}: no top-level permissions (defaults would apply)")
+    if isinstance(doc.get("permissions"), str) and doc["permissions"] != "read-all":
+        bad(f"{name}: top-level permissions '{doc['permissions']}'")
     for jname, job in (doc.get("jobs") or {}).items():
+        if isinstance(job.get("permissions"), str) and job["permissions"] != "read-all":
+            bad(f"{name}/{jname}: permissions '{job['permissions']}'")
+        if "uses" in job and not _pinned(str(job["uses"])):            # a reusable workflow (WB-04)
+            bad(f"{name}/{jname}: reusable workflow not pinned to a full commit SHA: {job['uses']}")
+        if job.get("secrets") == "inherit":
+            bad(f"{name}/{jname}: secrets: inherit passes every secret")
         for u in uses_of(job):
-            if u.startswith("./"):
-                continue
-            if not SHA_PIN.match(u.split("#")[0].strip()):
+            if not _pinned(u):
                 bad(f"{name}/{jname}: action not pinned to a full commit SHA: {u}")
 
 
@@ -93,9 +115,15 @@ def image_build(doc: dict) -> None:
     if set(jobs) != expected:
         bad(f"{name}: jobs must be {sorted(expected)}, not {sorted(jobs)}")
     for jname, job in jobs.items():
+        for key in ("uses", "secrets", "container", "services"):     # review WB-04
+            if key in job:
+                bad(f"{name}/{jname}: job-level '{key}' is not allowed in the image build")
         perms = job.get("permissions")
         if perms is None:
             bad(f"{name}/{jname}: no explicit permissions")
+            continue
+        if not isinstance(perms, dict):
+            bad(f"{name}/{jname}: permissions must be listed one by one, not '{perms}'")
             continue
         for k, v in (perms or {}).items():
             if v == "write" and (k in NEVER_WRITE or (k in SIGNING and jname != "attest")):
@@ -114,6 +142,20 @@ def image_build(doc: dict) -> None:
             jname, {"DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN"} if jname in ("resolve", "record", "build") else set())
         if sec - allowed:
             bad(f"{name}/{jname}: secrets not allowed here: {sorted(sec - allowed)}")
+        dump = yaml.safe_dump(job)
+        # every mention of "secrets" must be secrets.<allowed name>: no secrets[...], toJSON(secrets), secrets.* (WB-04)
+        if len(re.findall(r"\bsecrets\b", dump)) != len(re.findall(r"\bsecrets\.[A-Za-z0-9_]+\b", dump)):
+            bad(f"{name}/{jname}: secrets used other than as secrets.<name>")
+        for s_ in steps(job):
+            if s_.get("uses", "").startswith("actions/download-artifact@") and set(s_.get("with") or {}) - {"name",
+                                                                                                          "path"}:
+                bad(f"{name}/{jname}: download-artifact may take only name and path (no other run, token or pattern)")
+        text = _joined(job)
+        if jname != "scan" and re.search(r"\btrivy\b", text):
+            bad(f"{name}/{jname}: trivy may run only in the isolated scan job")
+        if jname != "publish" and re.search(r"(\b(docker|podman|buildah|crane|skopeo|oras|regctl)\b[^\n]*\bpush\b)"
+                                            r"|--push\b", text):
+            bad(f"{name}/{jname}: only the publish job may push")
     attest = jobs.get("attest", {})
     if (attest.get("permissions") or {}).get("id-token") != "write":
         bad(f"{name}/attest: needs id-token: write to sign")
@@ -146,8 +188,22 @@ def image_build(doc: dict) -> None:
         for w in want:
             if w not in text:
                 bad(f"{name}/{jname}: does not run '{w.replace(b, '').strip()}' of build-images.sh")
-    if "push" in runs_of(jobs.get("build", {})) + runs_of(jobs.get("record", {})):
-        bad(f"{name}: only the publish job may push")
+    want_if = ("always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish && "
+               "needs.plan.outputs.stage == 'build' && needs.build.result == 'success' && "
+               "needs.attest.result == 'success'")
+    if " ".join(str(pub.get("if", "")).split()) != want_if:                    # exactly (WB-04)
+        bad(f"{name}/publish: its condition must be exactly: {want_if}")
+    if "attest" not in (scan.get("needs") or []):
+        bad(f"{name}/scan: must wait for the attestations (so it cannot race them)")
+    st = _joined(scan)
+    for flag in ("FROM scratch", "docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges",
+                 "/in:ro", "USER 65534:65534"):
+        if flag not in st:
+            bad(f"{name}/scan: trivy must run in the isolated container ({flag!r} missing)")
+    if re.search(r"(^|[\s\"'])(\S*/)?trivy[\"']?\s+(image|fs|rootfs|repo|sbom|config)\b", st):
+        bad(f"{name}/scan: trivy is run directly on the runner, not in the container")
+    if str((jobs.get("build", {}).get("env") or {}).get("WEBCHECK_NO_TRIVY")) != "1":
+        bad(f"{name}/build: WEBCHECK_NO_TRIVY must be 1 (verify must not run a trivy from PATH)")
     behaviour(jobs)
 
 
@@ -174,20 +230,40 @@ def behaviour(jobs: dict) -> None:
         ok = (r.returncode == 0 and f"stage: {want}" in r.stdout) if want else r.returncode != 0
         if not ok:
             bad(f"{name}/plan: {env} gave rc={r.returncode} {r.stdout.strip()} {r.stderr.strip()} (wanted {want})")
-    check = next((s["run"] for s in steps(jobs.get("publish", {})) if "IMAGE_REGISTRY" in str(s.get("run", ""))
-                  and "case" in str(s.get("run", ""))), "")
-    case = check[check.index("case "):check.index("esac") + 4] if "case " in check and "esac" in check else ""
-    if not case:
-        bad(f"{name}/publish: the registry check is missing")
+    check = next((st for st in steps(jobs.get("publish", {})) if st.get("name") == "Check the artifacts and the registry"),
+                 None)
+    if check is None:
+        bad(f"{name}/publish: the registry check step is missing")
         return
-    for reg, allowed in [("", False), ("docker.io", False), ("docker.io/acme", False),
-                         ("index.docker.io/acme", False), ("registry-1.docker.io/acme", False),
-                         ("registry.hub.docker.com/acme", False), ("registry.example.com/webcheck", True),
-                         ("registry.example.com/web check", False), ("reg.example.com/a;curl x", False),
-                         ("registry.example.com:5000/team/webcheck", True)]:
-        r = _sh(case, {"IMAGE_REGISTRY": reg})
+    import hashlib
+    for reg, approved, allowed in [("", "", False), ("docker.io", "docker.io", False),
+                                   ("docker.io/acme", "docker.io/acme", False),
+                                   ("docker.io:443/acme", "docker.io:443/acme", False),
+                                   ("index.docker.io/acme", "index.docker.io/acme", False),
+                                   ("registry-1.docker.io/acme", "registry-1.docker.io/acme", False),
+                                   ("registry.hub.docker.com/acme", "registry.hub.docker.com/acme", False),
+                                   ("acme", "acme", False), ("acme/webcheck", "acme/webcheck", False),
+                                   ("registry.example.com/../x", "registry.example.com/../x", False),
+                                   ("registry.example.com/web check", "registry.example.com/web check", False),
+                                   ("reg.example.com/a;curl x", "reg.example.com/a;curl x", False),
+                                   ("registry.example.com/webcheck", "", False),
+                                   ("registry.example.com/webcheck", "registry.example.com/other", False),
+                                   ("registry.example.com/webcheck", "registry.example.com/webcheck", True),
+                                   ("registry.example.com:5000/team/webcheck", "registry.example.com:5000/team/webcheck",
+                                    True)]:
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "artifact"))
+            with open(os.path.join(d, "artifact", "x"), "w") as f:
+                f.write("x")
+            with open(os.path.join(d, "artifact", "SHA256SUMS"), "w") as f:
+                f.write(hashlib.sha256(b"x").hexdigest() + "  x\n")
+            expected = hashlib.sha256(open(os.path.join(d, "artifact", "SHA256SUMS"), "rb").read()).hexdigest()
+            r = subprocess.run(["bash", "-e", "-c", check["run"]], cwd=d, capture_output=True, text=True, timeout=30,
+                               env={"PATH": os.environ.get("PATH", ""), "EXPECTED": expected,
+                                    "IMAGE_REGISTRY": reg, "IMAGE_REGISTRY_APPROVED": approved})
         if (r.returncode == 0) != allowed:
-            bad(f"{name}/publish: registry {reg!r} {'refused' if allowed else 'accepted'} (rc={r.returncode})")
+            bad(f"{name}/publish: registry {reg!r} (approved {approved!r}) "
+                f"{'refused' if allowed else 'accepted'} (rc={r.returncode} {r.stderr.strip()[:120]})")
 
 
 def main(root: str) -> int:
