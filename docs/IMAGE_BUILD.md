@@ -158,7 +158,8 @@ deploy/scripts/build-images.sh record /tmp/record-B
 ```
 
 `pin-bases --check` resolves each base image on host B, independently of host A, and stops on any difference
-(`MISMATCH`). Do it soon after step 2: tags such as `python:3.12-slim-bookworm` are rebuilt upstream from time to
+(`MISMATCH`), including the postgres digest pinned in `.github/workflows/ci.yml`, and on any use of an image tag
+without a digest outside comments (`UNPINNED`). Do it soon after step 2: tags such as `python:3.12-slim-bookworm` are rebuilt upstream from time to
 time, and a new upstream digest is a reason to stop and find out, not to carry on.
 
 Copy `/tmp/record-B/manifest.json` to host A (or the other way round). Then, on either host:

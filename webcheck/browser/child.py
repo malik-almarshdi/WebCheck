@@ -29,11 +29,17 @@ CHROMIUM_ARGS = [
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--proxy-bypass-list=<-loopback>",
 ]
+# service workers and shared workers: their requests are not seen by the browser context's routes (review SR-04),
+# so pages get neither (the context is also created with service_workers="block")
 NO_SERVICE_WORKERS = """(() => {
   try { delete Navigator.prototype.serviceWorker; } catch (e) {}
   if ('serviceWorker' in navigator) {
     try { Object.defineProperty(Navigator.prototype, 'serviceWorker', {get: () => undefined, configurable: false}); }
     catch (e) {}
+  }
+  try { delete window.SharedWorker; } catch (e) {}
+  if ('SharedWorker' in window) {
+    try { Object.defineProperty(window, 'SharedWorker', {value: undefined, configurable: false}); } catch (e) {}
   }
 })();"""
 MAX_HTML = 2 * 1024 * 1024
@@ -491,8 +497,11 @@ def _origin(url: str) -> str:
     """scheme://host[:port], normalised like webcheck.browser_authorizations.origin_of_url (review NR-09): lower
     case, no default port, no user info, no trailing dot. An unparsable address gives "", which matches nothing."""
     from urllib.parse import urlsplit
+    raw = str(url or "").strip()
+    if _backslash_in_authority(raw):             # review SR-06: browsers and Python read these differently
+        return ""
     try:
-        p = urlsplit(str(url or "").strip())
+        p = urlsplit(raw)
         host, port = (p.hostname or "").lower().rstrip("."), p.port
     except ValueError:
         return ""
@@ -502,6 +511,18 @@ def _origin(url: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     return f"{scheme}://{host}" + (f":{port}" if port and port != (443 if scheme == "https" else 80) else "")
+
+
+def _backslash_in_authority(url: str) -> bool:
+    """For http(s) a browser reads "\\" as "/", so ``https://evil.example\\@app.example/`` is evil.example to
+    Chromium but app.example to Python's parser (review SR-06). Any backslash before the path is refused."""
+    s = url.lstrip()
+    i = s.find("://")
+    if i < 0:
+        return "\\" in s.split("/", 1)[0]
+    rest = s[i + 3:]
+    end = min([j for j in (rest.find("/"), rest.find("?"), rest.find("#")) if j >= 0] or [len(rest)])
+    return "\\" in rest[:end] or "\\" in s[:i]
 
 
 def _same_origin(url: str, origin: str) -> bool:
@@ -546,6 +567,21 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     login_url = cred.get("login_url") or job.get("login_url") or target + "/login"
     if _origin(login_url) != target:
         return {"kind": kind, "ok": False, "error": "the sign-in page is not on the target origin"}
+    pages_before = set(context.pages)           # review SR-01: every page opened from here on is closed in finally
+    guard_on = [False]                           # read by the WebSocket handler, which cannot be removed
+    blocked: list[str] = []
+
+    def _ws(ws):
+        # review SR-04: routes do not see WebSockets. Playwright routes sockets only of pages created after this
+        # call, so it is made before the sign-in page exists; afterwards every socket connects as usual
+        u = ws.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        if guard_on[0] and _origin(u) != target:
+            # not connected to its server: the socket never leaves the browser (calling close() from inside this
+            # handler blocks the sync API, so it is left unconnected)
+            blocked.append(f"WEBSOCKET {_origin(u)}"[:120])
+        else:
+            ws.connect_to_server()
+    context.route_web_socket(lambda _u: True, _ws)
     page = context.new_page()
     out: dict = {"kind": kind, "url": login_url}
     guard = None                                 # the credential guard, once the password is in the form
@@ -553,6 +589,7 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     def _popup(p):                               # noqa: E306
         popups.append(p)
     context.on("page", _popup)
+
     try:
         page.goto(login_url, wait_until="load")
         _settle(page, 5000)                      # a single-page app renders its form after "load"
@@ -580,13 +617,11 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         if _origin(page.url) != target:          # NR-02: moved while the form was being found
             out.update(ok=False, error="the sign-in page moved to another origin; the credential was not used")
             return out
-        blocked: list[str] = []
-
         def same_origin_submit(route, request):
-            # review NR-02: while the credential is in the form, nothing may carry it to another origin: no
-            # navigation, form post, fetch or XHR there (plain subresource GETs, such as CDN images, may load)
-            if _origin(request.url) != target and (request.method != "GET" or request.resource_type in
-                                                   ("document", "xhr", "fetch", "websocket", "eventsource", "other")):
+            # review NR-02 / SR-02: while the credential is in the form, nothing at all goes to another origin: no
+            # navigation, form post, fetch or XHR, and no subresource either (an image's address can carry the
+            # password as well as a form can). CDN content of the pages seen during sign-in may be missing.
+            if _origin(request.url) != target:
                 blocked.append(f"{request.method} {_origin(request.url)}"[:120])
                 route.abort()
             elif request.method != "GET":
@@ -622,6 +657,7 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         # every page that could hold the password (the sign-in page and its pop-ups) is closed (finally, below)
         context.route("**/*", same_origin_submit)
         guard = same_origin_submit
+        guard_on[0] = True
         user.fill(str(cred.get("username", "")))
         pw_field.fill(str(cred.get("password", "")))
         before = page.url
@@ -632,8 +668,6 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         except Exception:                        # noqa: BLE001 - judged below
             pass
         _settle(page, 5000)
-        if popups:
-            out["popups_closed"] = len(popups)
         if blocked:
             out["blocked_cross_origin"] = blocked[:10]
         out["final_url"] = page.url
@@ -651,21 +685,44 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
             out["ok"] = not (_route_of(page.url) == _route_of(login_url)
                              and page.locator("input[type=password]:visible").count() > 0)
         if out.get("ok"):
-            _carry_session_storage(context, page, target)
+            # review SR-05: never a value that holds the password (a script could have put it there)
+            _carry_session_storage(context, page, target, [str(cred.get("password") or "")])
         out.update(_screenshot(page, 900, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - reported
         out["ok"] = False
         out["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
     finally:
-        context.remove_listener("page", _popup)
-        for p in popups:                         # pop-ups go first: they may hold the password in their scripts
+        # review SR-01: the guard stays until every page opened since the sign-in began is closed. The sign-in page
+        # goes first, so it can open nothing more; then new pages (pop-ups, and pop-ups of pop-ups) are closed as
+        # they appear, until none has appeared for a quiet period. Waiting for the page event lets Playwright
+        # deliver one that was still on its way, which a plain look at context.pages would miss.
+        try:
+            page.close()
+        except Exception:                        # noqa: BLE001
+            pass
+        for _ in range(200):                     # at most about a minute, for a page that never stops opening
+            extra = [p for p in list(context.pages) + popups if p not in pages_before and not p.is_closed()]
+            for p in extra:
+                try:
+                    p.close()
+                except Exception:                # noqa: BLE001 - already closed
+                    pass
             try:
-                p.close()
-            except Exception:                    # noqa: BLE001 - already closed
-                pass
-        page.close()
-        if guard is not None:
+                context.wait_for_event("page", timeout=300)
+            except Exception:                    # noqa: BLE001 - quiet: no page event for 300 ms
+                if not extra:
+                    break
+        left = [p for p in context.pages if p not in pages_before and not p.is_closed()]
+        context.remove_listener("page", _popup)
+        if popups:
+            out["popups_closed"] = len(popups)
+        if left:                                 # fails closed: the guard is kept for the rest of the run
+            out["guard_kept"] = f"{len(left)} page(s) opened during sign-in could not be closed"
+        elif guard is not None:
+            guard_on[0] = False
             context.unroute("**/*", guard)
+        if blocked:
+            out["blocked_cross_origin"] = blocked[:10]
     return out
 
 
@@ -768,12 +825,15 @@ def _api_call(calls: list, request, origin: str, secrets: list) -> None:
         pass
 
 
-def _carry_session_storage(context, page, origin: str) -> None:
+def _carry_session_storage(context, page, origin: str, never: list[str] | None = None) -> None:
     """Session storage set at sign-in (Juice Shop keeps the basket id there) is per tab; the crawl opens a tab per
     page, so it is copied into each new tab of the target origin before the app's scripts run. Without it every
     page reported the app's own error about a missing basket (QA phase)."""
     try:
-        data = page.evaluate("() => JSON.stringify(Object.assign({}, window.sessionStorage))") or "{}"
+        items = json.loads(page.evaluate("() => JSON.stringify(Object.assign({}, window.sessionStorage))") or "{}")
+        bad = [s for s in (never or []) if len(s) >= 4]
+        items = {k: v for k, v in items.items() if not any(s in str(k) or s in str(v) for s in bad)}
+        data = json.dumps(items)
         if data != "{}" and len(data) < 20_000:
             context.add_init_script("(() => { if (location.origin !== " + json.dumps(origin.rstrip("/")) + ") return;"
                                     " const s = " + data + "; for (const k in s) { if (sessionStorage.getItem(k) === "

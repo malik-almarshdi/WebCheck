@@ -191,14 +191,17 @@ def generate_key(key_dir: str, key_id: str | None = None, dev: bool = False) -> 
 def normalize_origin(value: str) -> str:
     """scheme://host[:port] in lower case, the default port dropped; a URL's path, query and fragment are ignored."""
     from urllib.parse import urlsplit
+
+    from webcheck.browser_authorizations import origin_of_url
     try:
         p = urlsplit(str(value).strip())
         port = p.port
     except ValueError:
         raise VaultError("origin must be an http(s) URL such as https://app.example.com.") from None
-    if p.scheme.lower() not in ("http", "https") or not p.hostname or p.username or p.password:
+    if p.scheme.lower() not in ("http", "https") or not p.hostname or p.username or p.password \
+            or origin_of_url(str(value)) is None:          # review SR-06: also a backslash before the path
         raise VaultError("origin must be an http(s) URL such as https://app.example.com.")
-    host = p.hostname.lower()
+    host = p.hostname.lower().rstrip(".")                  # review SR-07: the same form as everywhere else
     host = f"[{host}]" if ":" in host else host
     default = {"http": 80, "https": 443}[p.scheme.lower()]
     return f"{p.scheme.lower()}://{host}" + (f":{port}" if port and port != default else "")

@@ -78,6 +78,17 @@ class EgressPolicy:
                 return True
         return False
 
+    def refuse_before_resolving(self, host: str) -> egress.Decision | None:
+        """Review SR-03: with third parties blocked, a host outside the scope is refused by its name, before any
+        DNS lookup. Resolving it first would already send the name (which a page can build from a secret, as in
+        ``<hex of the password>.attacker.example``) to the attacker's name server."""
+        h = host.lower().rstrip(".")
+        if not self.production and h in self.dev_loopback:
+            return None                          # test fixtures: decided after resolving, as before
+        if self.third_party == "block" and not self.in_scope(h):
+            return egress.Decision(False, "blocked", "outside the authorised scope")
+        return None
+
     def decide(self, host: str, port: int, addresses: list[str]) -> egress.Decision:
         if not addresses:
             return egress.Decision(False, "blocked", "the host did not resolve")
@@ -373,6 +384,10 @@ class EgressProxy:
         if is_metadata_host(host):
             self._event(host=host, port=port, method=method, allowed=False,
                         reason="cloud metadata services are never allowed")
+            return None
+        early = getattr(self.policy, "refuse_before_resolving", lambda h: None)(host)
+        if early is not None:                              # SR-03: no DNS lookup for a refused name
+            self._event(host=host, port=port, method=method, allowed=False, kind=early.kind, reason=early.reason)
             return None
         try:
             addresses = await asyncio.wait_for(self.resolver(host, port), 10)

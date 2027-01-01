@@ -38,6 +38,8 @@ ZERO=sha256:0000000000000000000000000000000000000000000000000000000000000000
 # base images, as written in the Dockerfiles and the compose file
 BASES=("python:3.12-slim-bookworm" "nginx:1.28-alpine" "prom/prometheus:v3.5.0" "postgres:16")
 BASE_FILES=(deploy/Dockerfile deploy/Dockerfile.worker deploy/docker-compose.prod.yml)
+# pin-bases --check also reads CI, which pins postgres:16 too (review SR-10)
+CHECK_FILES=("${BASE_FILES[@]}" .github/workflows/ci.yml)
 # the directories .dockerignore sends into the build context (keep in step with it)
 CONTEXT_DIRS=(webcheck scanner reporting migrations templates static deploy/healthcheck deploy/browser)
 
@@ -108,9 +110,21 @@ pin_bases() {
         [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$DRY" = 1 ] || die "no digest for $ref (got '$d')"
         current=$(grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${BASE_FILES[@]}" | sort -u | tr '\n' ' ')
         echo "$ref -> $d   (in the files: ${current:-not used})"
-        if [ "$check" = 1 ] && [ "$DRY" = 0 ] && [ "$current" != "$ref@$d " ]; then
-            echo "  MISMATCH: the files pin ${current:-nothing}; this host resolves $ref@$d" >&2
-            mismatch=1
+        if [ "$check" = 1 ] && [ "$DRY" = 0 ]; then
+            local all unpinned
+            all=$({ grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${CHECK_FILES[@]}" || true; } | sort -u | tr '\n' ' ')
+            # review SR-10: every use outside comments must carry a digest; a bare tag would build from whatever
+            # the tag points at
+            unpinned=$(grep -Hn "$ref" "${CHECK_FILES[@]}" | grep -vE "^[^:]+:[0-9]+:[[:space:]]*#" \
+                | grep -vE "$ref@sha256:[0-9a-f]{64}" || true)
+            if [ "$all" != "$ref@$d " ]; then
+                echo "  MISMATCH: the files pin ${all:-nothing}; this host resolves $ref@$d" >&2
+                mismatch=1
+            fi
+            if [ -n "$unpinned" ]; then
+                printf '  UNPINNED: %s\n' "$unpinned" >&2
+                mismatch=1
+            fi
         fi
         if [ "$write" = 1 ] && [ "$DRY" = 0 ]; then
             # only the all-zero placeholders are replaced; a pinned digest that differs is reported, not changed

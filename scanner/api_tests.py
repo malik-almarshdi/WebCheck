@@ -207,7 +207,7 @@ def origin_of(url: str) -> tuple[str, str, int]:
         port = p.port or {"http": 80, "https": 443}.get(scheme, 0)
     except ValueError:
         port = -1
-    return scheme, (p.hostname or "").lower(), port
+    return scheme, (p.hostname or "").lower().rstrip("."), port       # review SR-07: no trailing dot
 
 
 FORBIDDEN_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te",

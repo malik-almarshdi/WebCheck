@@ -21,7 +21,10 @@ def test_both_normalisers_agree(url, origin):
 
 
 @pytest.mark.parametrize("bad", ["", "ftp://example.com/", "javascript:alert(1)", "https://example.com:99999/",
-                                 "https:///nohost", "about:blank", "data:text/html,x"])
+                                 "https:///nohost", "about:blank", "data:text/html,x",
+                                 # review SR-06: Chromium reads these as evil.example
+                                 "https://evil.example\\@example.com/", "https://evil.example\\.example.com/",
+                                 "http://u:p\\@example.com/"])
 def test_malformed_addresses_match_nothing(bad):
     assert _origin(bad) == "" and origin_of_url(bad) is None
     assert not _same_origin(bad, bad)                 # "" == "" must not count as the same origin
@@ -45,3 +48,18 @@ def test_sign_in_refuses_a_malformed_target_origin():
     out = _authenticate(NoContext(), {"target_origin": "not an origin"},
                         {"kind": "form_login", "username": "u", "password": "p"}, "/tmp", [])
     assert out["ok"] is False and "not a valid" in out["error"]
+
+
+def test_a_backslash_in_the_path_is_harmless():
+    assert _origin("https://example.com/a\\b") == "https://example.com"
+    assert origin_of_url("https://example.com/a\\b?x=\\") == "https://example.com"
+
+
+def test_all_normalisers_agree_on_trailing_dots_and_backslashes():
+    """Review SR-07: the credential vault and the API tests use the same form."""
+    from scanner.api_tests import origin_of
+    from webcheck.vault import VaultError, normalize_origin
+    assert normalize_origin("https://Example.com.:443/x") == "https://example.com" == _origin("https://example.com./")
+    assert origin_of("https://example.com./a") == origin_of("https://example.com/b") == ("https", "example.com", 443)
+    with pytest.raises(VaultError):
+        normalize_origin("https://evil.example\\@example.com/")

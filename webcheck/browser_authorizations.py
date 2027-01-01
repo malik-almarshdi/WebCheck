@@ -50,8 +50,15 @@ def _now() -> datetime:
 
 def origin_of_url(url: str) -> str | None:
     """scheme://host[:port] with the default port left out, lower-cased; None if not http(s)."""
+    raw = str(url or "").strip()
+    i = raw.find("://")
+    if i >= 0:                                    # review SR-06: a backslash before the path reads differently in
+        rest = raw[i + 3:]                        # browsers ("\\" is "/") and in Python
+        end = min([j for j in (rest.find("/"), rest.find("?"), rest.find("#")) if j >= 0] or [len(rest)])
+        if "\\" in rest[:end]:
+            return None
     try:
-        p = urlsplit(str(url or "").strip())
+        p = urlsplit(raw)
         host = (p.hostname or "").lower().rstrip(".")
         port = p.port
     except ValueError:

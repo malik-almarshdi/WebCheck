@@ -35,7 +35,8 @@ def tree(tmp_path):
     """A committed copy of the repository's deploy files and locks, and a stub docker on PATH."""
     t = tmp_path / "tree"
     for rel in ("deploy/Dockerfile", "deploy/Dockerfile.worker", "deploy/docker-compose.prod.yml",
-                "deploy/scripts/build-images.sh", "requirements-worker-lock.txt", "version.py"):
+                "deploy/scripts/build-images.sh", "requirements-worker-lock.txt", "version.py",
+                ".github/workflows/ci.yml"):
         (t / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, t / rel)
     (tmp_path / "bin").mkdir()
@@ -86,8 +87,19 @@ def test_pin_bases_check_confirms_every_digest_independently(tree):
     compose = t / "deploy/docker-compose.prod.yml"
     compose.write_text(compose.read_text().replace(
         "8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084", "4" * 64))
+    r = run(tree, "pin-bases", "--check")             # CI still pins postgres:16 to the old digest (SR-10)
+    assert r.returncode != 0 and "postgres:16" in r.stderr, r.stderr
+    ci = t / ".github/workflows/ci.yml"
+    ci.write_text(ci.read_text().replace("8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084", "4" * 64))
     r = run(tree, "pin-bases", "--check")
     assert r.returncode == 0 and "equals the one this host resolves" in r.stdout, r.stderr
+    # a bare tag anywhere (not in a comment) fails, even when every pinned digest matches (SR-10)
+    w = t / "deploy/Dockerfile.worker"
+    w.write_text(w.read_text() + "\n# python:3.12-slim-bookworm in a comment is fine\n")
+    assert run(tree, "pin-bases", "--check").returncode == 0
+    w.write_text(w.read_text() + "FROM python:3.12-slim-bookworm AS extra\n")
+    r = run(tree, "pin-bases", "--check")
+    assert r.returncode != 0 and "UNPINNED" in r.stderr and "AS extra" in r.stderr, r.stderr
     assert run(tree, "pin-bases", "--bogus").returncode != 0
 
 
