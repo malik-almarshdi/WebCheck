@@ -7,6 +7,7 @@ placeholders, and that every negative check demands its specific reason.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -39,6 +40,13 @@ def tree(tmp_path):
                 ".github/workflows/ci.yml"):
         (t / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, t / rel)
+    # These tests walk the procedure from its start, so the copy gets back the all-zero placeholders of the bases
+    # that pin-bases fills (postgres:16 stays pinned, as before the procedure). This keeps them independent of
+    # whether the repository's own digests are committed yet.
+    for rel in ("deploy/Dockerfile", "deploy/Dockerfile.worker", "deploy/docker-compose.prod.yml"):
+        f = t / rel
+        f.write_text(re.sub(r"((?:python:3\.12-slim-bookworm|nginx:1\.30-alpine|prom/prometheus:v3\.5\.0)@sha256:)"
+                            r"[0-9a-f]{64}", r"\g<1>" + "0" * 64, f.read_text()))
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "docker").write_text(STUB)
     (tmp_path / "bin" / "docker").chmod(0o755)
