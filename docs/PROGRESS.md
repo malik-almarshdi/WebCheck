@@ -141,7 +141,7 @@ Branch from `feature/m1-quality-platform` (`2b76011`). Done:
 * Deployment files checked with the real tools, also in CI (promtool with alert unit tests, kubeconform, hadolint,
   shellcheck, systemd-analyze); RV-02 fixed (full, pinned Public Suffix List); the image build and verification
   procedure prepared and tested without Docker (`docs/IMAGE_BUILD.md`), **not yet carried out**.
-* Sign-in credential guard on the whole browser context (pop-ups, dedicated workers, subresources, WebSockets), plus an egress-proxy sign-in lock (only the target origin until the child lifts it); out-of-scope names refused before DNS; NR-09 fixed (review SR-01..SR-16).
+* Sign-in credential guard on the whole browser context (pop-ups, dedicated workers, subresources, WebSockets), plus an egress-proxy sign-in lock (only the target origin until the child lifts it); out-of-scope names refused before DNS; NR-09 fixed (review SR-01..SR-20).
 
 What still prevents a production release (outside this workspace or needing the organisation):
 

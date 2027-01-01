@@ -234,20 +234,38 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
             browser = pw.chromium.launch(chromium_sandbox=True, args=CHROMIUM_ARGS,
                                          proxy={"server": f"http://127.0.0.1:{relay.port}", "bypass": "<-loopback>"})
             result["browser"] = browser.version
-            context = browser.new_context(service_workers="block", accept_downloads=False, ignore_https_errors=False,
-                                          permissions=[], java_script_enabled=True,
-                                          viewport={"width": 1280, "height": 900})
-            # Playwright's "block" setting did not stop a registration in testing: remove the API itself before
-            # any page script runs (a service worker could intercept the run's request controls)
-            context.add_init_script(NO_SERVICE_WORKERS)
-            context.set_default_timeout(int(job.get("page_timeout_ms", 15000)))
             deadline = time.monotonic() + float(job.get("total_seconds", 120))
             api_calls: list[dict] = []
-            if job.get("target_origin"):                  # the app's own API calls (names of auth headers only)
-                context.on("request", lambda r: _api_call(api_calls, r, job["target_origin"], secrets))
-            if cred and job.get("target_origin"):
-                result["login"] = _authenticate(context, job, cred, out_dir, secrets)
+            if cred and job.get("target_origin") and cred.get("kind") == "form_login":
+                # review SR-17: the password is typed in a context of its own, closed before the egress proxy's
+                # sign-in lock is lifted. Closing it cancels anything of the sign-in still in flight (a keep-alive
+                # request the target holds open and later redirects elsewhere), which outlives its pages. The crawl
+                # context then starts from the signed-in cookies and storage.
+                signin_ctx = _new_context(browser, job, api_calls, secrets)
+                result["login"] = _authenticate(signin_ctx, job, cred, out_dir, secrets)
+                state = None
+                if result["login"].get("ok"):
+                    try:
+                        state = signin_ctx.storage_state()
+                    except Exception:                          # noqa: BLE001 - signed in without state
+                        state = None
+                try:
+                    signin_ctx.close()
+                except Exception:                              # noqa: BLE001
+                    pass
+                unlocked = _egress_unlock(job)       # SR-12: only now may anything but the target be reached
+                if unlocked is not None:
+                    result["login"]["egress_unlocked"] = unlocked
+                session_init = result["login"].pop("_session_init", None)
                 cred = {}                                           # not kept for the rest of the run
+                context = _new_context(browser, job, api_calls, secrets, storage_state=state)
+                if session_init:
+                    context.add_init_script(session_init)
+            else:
+                context = _new_context(browser, job, api_calls, secrets)
+                if cred and job.get("target_origin"):
+                    result["login"] = _authenticate(context, job, cred, out_dir, secrets)
+                    cred = {}                                       # not kept for the rest of the run
             queue = [u for u in job.get("pages", []) if isinstance(u, str)]
             seen = {_page_key(u) for u in queue}
             kinds: dict[str, int] = {}
@@ -528,6 +546,19 @@ def _backslash_in_authority(url: str) -> bool:
     return "\\" in rest[:end] or "\\" in s[:i]
 
 
+def _new_context(browser, job: dict, api_calls: list, secrets: list, storage_state=None):
+    context = browser.new_context(service_workers="block", accept_downloads=False, ignore_https_errors=False,
+                                  permissions=[], java_script_enabled=True, viewport={"width": 1280, "height": 900},
+                                  storage_state=storage_state)
+    # Playwright's "block" setting did not stop a registration in testing: remove the API itself before any page
+    # script runs (a service worker could intercept the run's request controls)
+    context.add_init_script(NO_SERVICE_WORKERS)
+    context.set_default_timeout(int(job.get("page_timeout_ms", 15000)))
+    if job.get("target_origin"):                  # the app's own API calls (names of auth headers only)
+        context.on("request", lambda r: _api_call(api_calls, r, job["target_origin"], secrets))
+    return context
+
+
 def _egress_unlock(job: dict) -> bool | None:
     """Lift the egress proxy's sign-in lock, through the relay, with the one-time token from the job file. None if
     the run has no lock."""
@@ -703,7 +734,7 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
                              and page.locator("input[type=password]:visible").count() > 0)
         if out.get("ok"):
             # review SR-05: never a value that holds the password (a script could have put it there)
-            _carry_session_storage(context, page, target, [str(cred.get("password") or "")])
+            out["_session_init"] = _carry_session_storage(page, target, [str(cred.get("password") or "")])
         out.update(_screenshot(page, 900, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - reported
         out["ok"] = False
@@ -735,16 +766,11 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
             out["popups_closed"] = len(popups)
         if left:                                 # fails closed: the guard is kept for the rest of the run
             out["guard_kept"] = f"{len(left)} page(s) opened during sign-in could not be closed"
-        else:
-            if guard is not None:
-                guard_on[0] = False
-                context.unroute("**/*", guard)
-            # review SR-12/SR-13: the egress proxy allowed only the target origin during the sign-in, covering what
-            # the browser's routes do not see (beacons and keep-alive requests on page close, a worker's
-            # WebSocket); lifted now, the same moment as the guard. Kept (only the target) if it fails.
-            unlocked = _egress_unlock(job)
-            if unlocked is not None:
-                out["egress_unlocked"] = unlocked
+        elif guard is not None:
+            # (the egress proxy's sign-in lock, SR-12/SR-13, is lifted by the caller, once this whole context,
+            # with anything of the sign-in still in flight, is closed: SR-17)
+            guard_on[0] = False
+            context.unroute("**/*", guard)
         if blocked:
             out["blocked_cross_origin"] = blocked[:10]
     return out
@@ -849,7 +875,7 @@ def _api_call(calls: list, request, origin: str, secrets: list) -> None:
         pass
 
 
-def _carry_session_storage(context, page, origin: str, never: list[str] | None = None) -> None:
+def _carry_session_storage(page, origin: str, never: list[str] | None = None) -> str | None:
     """Session storage set at sign-in (Juice Shop keeps the basket id there) is per tab; the crawl opens a tab per
     page, so it is copied into each new tab of the target origin before the app's scripts run. Without it every
     page reported the app's own error about a missing basket (QA phase)."""
@@ -858,12 +884,13 @@ def _carry_session_storage(context, page, origin: str, never: list[str] | None =
         bad = [s for s in (never or []) if len(s) >= 4]
         items = {k: v for k, v in items.items() if not any(s in str(k) or s in str(v) for s in bad)}
         data = json.dumps(items)
-        if data != "{}" and len(data) < 20_000:
-            context.add_init_script("(() => { if (location.origin !== " + json.dumps(origin.rstrip("/")) + ") return;"
-                                    " const s = " + data + "; for (const k in s) { if (sessionStorage.getItem(k) === "
-                                    "null) sessionStorage.setItem(k, s[k]); } })()")
+        if data != "{}" and len(data) < 20_000:        # the init script for the crawl's context (or None)
+            return ("(() => { if (location.origin !== " + json.dumps(origin.rstrip("/")) + ") return;"
+                    " const s = " + data + "; for (const k in s) { if (sessionStorage.getItem(k) === "
+                    "null) sessionStorage.setItem(k, s[k]); } })()")
     except Exception:                                          # noqa: BLE001
         pass
+    return None
 
 
 # real search fields only (independent review QA-02: "any text field outside a form" reached chat and comment

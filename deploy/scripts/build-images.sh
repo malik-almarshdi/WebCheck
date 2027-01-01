@@ -112,7 +112,9 @@ pin_bases() {
         echo "$ref -> $d   (in the files: ${current:-not used})"
         if [ "$check" = 1 ] && [ "$DRY" = 0 ]; then
             local all unpinned
-            all=$({ grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${CHECK_FILES[@]}" || true; } | sort -u | tr '\n' ' ')
+            # (comments ignored: a stale digest in a comment is not a pin, review SR-20)
+            all=$(for f in "${CHECK_FILES[@]}"; do sed -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*#.*$//' "$f"; done \
+                | { grep -o "$ref@sha256:[0-9a-f]\{64\}" || true; } | sort -u | tr '\n' ' ')
             # review SR-10: every use outside comments must carry a digest; a bare tag would build from whatever
             # the tag points at
             # (review SR-14: comments are cut off first, whole-line or trailing, and then every occurrence on the

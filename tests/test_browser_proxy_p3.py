@@ -423,3 +423,6 @@ def test_only_form_logins_get_a_lock():
     assert signin_lock_for(job, {"kind": "bearer_token", "token": "x"}) == (None, None)
     assert signin_lock_for(job, None) == (None, None)
     assert signin_lock_for({}, {"kind": "form_login"})[0] == ("invalid.", 0)
+    # review SR-18: the proxy's canonical form
+    assert signin_lock_for({"target_origin": "http://[0:0::1]:8080"}, {"kind": "form_login"})[0] == ("::1", 8080)
+    assert signin_lock_for({"target_origin": "https://App.Example./"}, {"kind": "form_login"})[0] == ("app.example", 443)

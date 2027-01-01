@@ -34,7 +34,7 @@
   (pop-ups, dedicated workers, subresources, WebSockets included); pop-ups are closed before the guard is lifted;
   service and shared workers are removed from pages; during the sign-in the egress proxy itself allows only the
   target origin (beacons and keep-alive requests on page close, a worker's WebSocket), lifted by the child with a
-  one-time token; out-of-scope names are refused before any DNS lookup (review SR-01..SR-16). Not covered: a
+  token once the sign-in's own browser context is closed (which cancels anything still in flight); out-of-scope names are refused before any DNS lookup (review SR-01..SR-20). Not covered: a
   password a script keeps in storage or a cookie of the target origin and sends from a later page.
 - NR-09: origins compared in one normalised form; a malformed origin matches nothing.
 - `docs/IMAGE_BUILD.md` states the exact blocker (the Claude workspace's proxy rejects the Docker Hub hosts with

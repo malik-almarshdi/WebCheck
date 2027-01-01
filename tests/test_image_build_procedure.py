@@ -113,6 +113,8 @@ def test_pin_bases_check_confirms_every_digest_independently(tree):
     c.write_text(text.replace("image: " + pinned, "image: " + pinned + " nginx:1.28-alpine", 1))
     r = run(tree, "pin-bases", "--check")
     assert r.returncode != 0 and "UNPINNED" in r.stderr, r.stderr
+    c.write_text(text + "\n# previously nginx:1.28-alpine@sha256:" + "9" * 64 + "\n")      # SR-20: not a pin
+    assert run(tree, "pin-bases", "--check").returncode == 0
     c.write_text(text)
     assert run(tree, "pin-bases", "--bogus").returncode != 0
 

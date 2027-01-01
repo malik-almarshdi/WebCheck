@@ -272,9 +272,13 @@ def signin_lock_for(job: dict, secret_input: dict | None) -> tuple[tuple[str, in
         return None, None
     import secrets as _secrets
     from urllib.parse import urlsplit
+    from webcheck.browser.proxy import normalise_host
     try:
         p = urlsplit(str(job.get("target_origin") or ""))
-        host, port = (p.hostname or "").lower().rstrip("."), p.port or (443 if p.scheme == "https" else 80)
+        # review SR-18: the same form the proxy compares with (IPv6 in its canonical form)
+        raw = p.hostname or ""
+        host = normalise_host(f"[{raw}]" if ":" in raw else raw) or ""
+        port = p.port or (443 if p.scheme == "https" else 80)
     except ValueError:
         host, port = "", 0
     if not host:                                  # no target: nothing may be reached until the child unlocks
