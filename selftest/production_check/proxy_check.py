@@ -4,7 +4,7 @@ configuration has been tested").
 Renders ``deploy/nginx/nginx.conf`` and ``deploy/nginx/webcheck_proxy.conf`` for this machine with only the
 substitutions an operator makes anyway (host name, certificate and temp paths, the web app's address, ports), plus
 two lab-only compatibility edits that are printed when used: nginx older than 1.25.1 spells ``http2 on;`` as
-``listen ... http2`` (production pins nginx 1.28), and IPv6 listeners are dropped on a kernel without IPv6. Then
+``listen ... http2`` (production pins nginx 1.30), and IPv6 listeners are dropped on a kernel without IPv6. Then
 runs ``nginx -t`` and checks the proxy's own rules against the running production web app:
 
 * port 8080 only redirects to HTTPS (308) and serves the health location to loopback;
@@ -83,7 +83,7 @@ def render(run: str, out: str, tls: str) -> str:
         conf = conf.replace(a, b)
     if nginx_version() < (1, 25, 1):
         print(f"NOTE  proxy: nginx {'.'.join(map(str, nginx_version()))} here: 'http2 on;' rendered as "
-              "'listen ... http2' (production pins nginx 1.28; a host install needs nginx >= 1.25.1)")
+              "'listen ... http2' (production pins nginx 1.30; a host install needs nginx >= 1.25.1)")
         conf = conf.replace("        http2 on;\n", "")
         conf = re.sub(rf"(listen \S+:{HTTPS_PORT} ssl);", r"\1 http2;", conf)
     if not ipv6_available():

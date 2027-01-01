@@ -38,8 +38,8 @@ services:
   # ---- TLS-terminating reverse proxy ------------------------------------------------------------------------------
   proxy:
     <<: *hardening
-    # PLACEHOLDER DIGEST: replace with the reviewed nginx 1.28 (stable) digest before the first start
-    image: nginx:1.28-alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # PLACEHOLDER DIGEST: replace with the reviewed nginx 1.30 (stable) digest before the first start
+    image: nginx:1.30-alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000
     entrypoint: ["nginx", "-g", "daemon off;"]      # skip the image's entrypoint scripts (they write config)
     user: "101:101"                                  # the image's nginx account; listens on 8080/8443 only
     ports:

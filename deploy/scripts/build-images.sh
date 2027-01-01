@@ -36,7 +36,9 @@ RECORD_IMAGE=${RECORD_IMAGE:-webcheck-worker:record-unpinned}
 MANIFEST=deploy/browser/browser-manifest.json
 ZERO=sha256:0000000000000000000000000000000000000000000000000000000000000000
 # base images, as written in the Dockerfiles and the compose file
-BASES=("python:3.12-slim-bookworm" "nginx:1.28-alpine" "prom/prometheus:v3.5.0" "postgres:16")
+# the proxy image (the nginx.org stable line; verify runs nginx -t in it): one place, used by BASES and verify
+NGINX_BASE="nginx:1.30-alpine"
+BASES=("python:3.12-slim-bookworm" "$NGINX_BASE" "prom/prometheus:v3.5.0" "postgres:16")
 BASE_FILES=(deploy/Dockerfile deploy/Dockerfile.worker deploy/docker-compose.prod.yml)
 # pin-bases --check also reads CI, which pins postgres:16 too (review SR-10)
 CHECK_FILES=("${BASE_FILES[@]}" .github/workflows/ci.yml)
@@ -104,24 +106,25 @@ pin_bases() {
         "") ;;
         *) die "usage: pin-bases [--write | --check]" ;;
     esac
-    local ref d current
+    local ref rx d current
     for ref in "${BASES[@]}"; do
+        rx=${ref//./\\.}        # the tag as a pattern: its dots are literal (a look-alike tag is not this image)
         if [ "$DRY" = 1 ]; then d="sha256:<digest of $ref>"; else d=$(digest_of "$ref"); fi
         [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$DRY" = 1 ] || die "no digest for $ref (got '$d')"
-        current=$({ grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${BASE_FILES[@]}" || true; } | sort -u | tr '\n' ' ')
+        current=$({ grep -ho "$rx@sha256:[0-9a-f]\{64\}" "${BASE_FILES[@]}" || true; } | sort -u | tr '\n' ' ')
         echo "$ref -> $d   (in the files: ${current:-not used})"
         if [ "$check" = 1 ] && [ "$DRY" = 0 ]; then
             local all unpinned
             # (comments ignored: a stale digest in a comment is not a pin, review SR-20)
             all=$(for f in "${CHECK_FILES[@]}"; do sed -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*#.*$//' "$f"; done \
-                | { grep -o "$ref@sha256:[0-9a-f]\{64\}" || true; } | sort -u | tr '\n' ' ')
+                | { grep -o "$rx@sha256:[0-9a-f]\{64\}" || true; } | sort -u | tr '\n' ' ')
             # review SR-10: every use outside comments must carry a digest; a bare tag would build from whatever
             # the tag points at
             # (review SR-14: comments are cut off first, whole-line or trailing, and then every occurrence on the
             # line is looked at, so a pinned copy elsewhere on the same line does not hide a bare one)
             unpinned=$(for f in "${CHECK_FILES[@]}"; do
-                sed -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*#.*$//' "$f" | { grep -n "$ref" || true; } | while IFS= read -r l; do
-                    bare=$(grep -o "${ref}[^[:space:]\"',]*" <<<"${l#*:}" | grep -vxE "$ref@sha256:[0-9a-f]{64}" || true)
+                sed -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*#.*$//' "$f" | { grep -n "$rx" || true; } | while IFS= read -r l; do
+                    bare=$(grep -o "${rx}[^[:space:]\"',]*" <<<"${l#*:}" | grep -vxE "$rx@sha256:[0-9a-f]{64}" || true)
                     [ -z "$bare" ] || echo "$f:$l"
                 done
             done)
@@ -136,8 +139,8 @@ pin_bases() {
         fi
         if [ "$write" = 1 ] && [ "$DRY" = 0 ]; then
             # only the all-zero placeholders are replaced; a pinned digest that differs is reported, not changed
-            sed -i "s|$ref@$ZERO|$ref@$d|g" "${BASE_FILES[@]}"
-            if [ -n "$current" ] && ! grep -q "$ref@$d" <<<"$current" && ! grep -q "$ref@$ZERO" <<<"$current"; then
+            sed -i "s|$rx@$ZERO|$ref@$d|g" "${BASE_FILES[@]}"
+            if [ -n "$current" ] && ! grep -qF "$ref@$d" <<<"$current" && ! grep -qF "$ref@$ZERO" <<<"$current"; then
                 echo "  NOTE: $ref is pinned to another digest in the files; review the upstream change before updating it"
             fi
         fi
@@ -276,10 +279,11 @@ PY
         docker build -q -f "$tmp/deploy/Dockerfile.worker" -t webcheck-worker:must-not-exist "$tmp"
     # the proxy configuration with the pinned nginx image
     local nginx_ref
-    nginx_ref=$(grep -ho "nginx:1.28-alpine@sha256:[0-9a-f]\{64\}" deploy/docker-compose.prod.yml | head -1)
+    # `|| true`: with pipefail, grep finding nothing would end the script here silently, before the message below
+    nginx_ref=$(grep -ho "${NGINX_BASE//./\\.}@sha256:[0-9a-f]\{64\}" deploy/docker-compose.prod.yml | head -1) || true
     if [ -z "$nginx_ref" ]; then           # review IR-07: never fall back to an unpinned tag
-        if [ "$DRY" = 1 ]; then nginx_ref="nginx:1.28-alpine@sha256:<pinned digest>"
-        else die "deploy/docker-compose.prod.yml pins no nginx:1.28-alpine digest"; fi
+        if [ "$DRY" = 1 ]; then nginx_ref="$NGINX_BASE@sha256:<pinned digest>"
+        else die "deploy/docker-compose.prod.yml pins no $NGINX_BASE digest"; fi
     fi
     run mkdir -p "$tmp/tls"
     run openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=webcheck.example.com \

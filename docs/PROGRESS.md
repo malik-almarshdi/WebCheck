@@ -142,6 +142,10 @@ Branch from `feature/m1-quality-platform` (`2b76011`). Done:
   shellcheck, systemd-analyze); RV-02 fixed (full, pinned Public Suffix List); the image build and verification
   procedure prepared and tested without Docker (`docs/IMAGE_BUILD.md`), **not yet carried out**.
 * Sign-in credential guard on the whole browser context (pop-ups, dedicated workers, subresources, WebSockets), plus an egress-proxy sign-in lock (only the target origin until the child lifts it); out-of-scope names refused before DNS; NR-09 fixed (review SR-01..SR-24).
+* Image build on GitHub Actions: the resolve stage ran and passed (run 53188359218, 2027-01-01; no image built
+  or pushed). The proxy moves from the ended 1.28 line to `nginx:1.30-alpine` (NG-01..NG-03; `nginx -t` and the
+  proxy check pass with 1.30.9 built from source). Next: a second resolve run for the new tag, then the digest
+  review and commit (awaiting the owner's approval).
 
 What still prevents a production release (outside this workspace or needing the organisation):
 

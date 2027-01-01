@@ -86,7 +86,7 @@ confirmed independently in step 4 on host B; it is **not** known yet, because th
 |---|---|---|
 | `postgres:16` (database, backup client) | `deploy/docker-compose.prod.yml`, `.github/workflows/ci.yml` | `sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084` (recorded by CI, 2026-12-29) |
 | `python:3.12-slim-bookworm` (both images' base) | `deploy/Dockerfile`, `deploy/Dockerfile.worker` | **to be pinned** (all-zero placeholder) |
-| `nginx:1.28-alpine` (proxy) | `deploy/docker-compose.prod.yml` | **to be pinned** (all-zero placeholder) |
+| `nginx:1.30-alpine` (proxy; the nginx.org stable line, replacing 1.28: see "The proxy image" below) | `deploy/docker-compose.prod.yml` | **to be pinned** (all-zero placeholder) |
 | `prom/prometheus:v3.5.0` (monitoring) | `deploy/docker-compose.prod.yml` | **to be pinned** (all-zero placeholder) |
 | Python dependencies, web | `requirements-lock.txt` (hashes for every wheel) | file SHA-256 `6b26c00bdea73885d9daee9aa6dc6ef9a0dcda8c20dfbdd8408b240b7fa35eeb` |
 | Python dependencies, worker | `requirements-worker-lock.txt` | file SHA-256 `ddf447894f5655c86d098be9be91262ab9b8cbac5dd4765dfde0bd472789614b` |
@@ -96,6 +96,73 @@ confirmed independently in step 4 on host B; it is **not** known yet, because th
 
 The lock-file hashes change whenever the locks are reviewed and updated; check them against the commit you build
 (`sha256sum requirements-lock.txt requirements-worker-lock.txt`).
+
+### The proxy image: nginx 1.30 stable (replaces 1.28)
+
+**Why.** The first resolve run (workflow run 53188359218, 2027-01-01, at `0f1f73f`) resolved `nginx:1.28-alpine` to
+`sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236`. That digest was **not** committed: the
+1.28 line has ended. Docker's official nginx tags (docker-library/repo-info, master @ `46dbc78d`) no longer
+include 1.28; the current ones are `1.30-alpine` / `stable-alpine` and `1.31-alpine` (mainline). 1.28.3
+(2026-03-24) is the last 1.28 release, and nginx's change log lists 34 security fixes in 1.30.1 to 1.30.9 that it
+does not have. The tag is set once, as `NGINX_BASE` in `deploy/scripts/build-images.sh`: `pin-bases` resolves it
+and `verify` runs `nginx -t` in exactly that pinned image. The compose file carries the same tag.
+
+**What to expect in step 2.** `nginx:1.30-alpine` is nginx 1.30.9 on Alpine 3.24.4 (uid/gid 101 `nginx`, busybox
+`wget` for the health check, `curl`), according to Docker's published metadata (repo-info @ `46dbc78d`), which
+lists the tag's index digest as `sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce`. Use
+that as the reference when checking the resolved digest (handoff step 1). If upstream has published a newer 1.30.x
+or rebuilt the image since, the digest differs: check it against repo-info **as of that day**, and the version must
+still be 1.30.x.
+
+**Compatibility, checked without Docker** (the workspace cannot pull the image; evidence kept with the build
+record):
+
+* nginx **1.30.9** and, for comparison, **1.28.3**, built from the official sources (github.com/nginx/nginx, tags
+  `release-1.30.9` @ `21dca23b` and `release-1.28.3` @ `9b958b00`), with the build options of nginx.org's Alpine
+  packages.
+* `nginx -t` on the **unmodified** `deploy/nginx/nginx.conf` and `webcheck_proxy.conf`, mounted at the container's
+  paths (`/etc/nginx/...`, `web` resolving as in `verify`): **syntax ok** on both versions, with no warnings. The
+  socket step then needs IPv6, which this workspace's kernel lacks (`socket() [::]:8080 failed (97)`, identical on
+  both versions). With only the three `listen [::]:...` lines removed, the test is **successful** on both.
+* `selftest/production_check/proxy_check.py` (unmodified) against the production gunicorn configuration:
+  **16/16 on both versions, same outcomes**: 308 redirect, loopback health location, no handshake for unknown
+  names, TLS 1.0/1.1 refused and 1.2/1.3 accepted, one HSTS header, no version in `Server`, monitoring endpoints
+  hidden, `POST /login` limited with 429, no tokens or query strings in the access log, `X-Forwarded-For` replaced.
+  HTTP/2 negotiated.
+* **Not covered here:** the image's own build (Alpine's OpenSSL and musl instead of this machine's OpenSSL 3.0.13
+  and glibc), and IPv6 listeners. `verify` (step 7) runs `nginx -t` in the pinned image, and the staging test
+  (step 8) covers the rest.
+
+**Changes from 1.28 to 1.30 that touch this configuration** (nginx's change log, 1.29.0 to 1.30.9):
+
+| Change | Effect here |
+|---|---|
+| upstream `keepalive` on by default; `proxy_http_version` 1.1 by default; `Connection` no longer sent by default | None: `keepalive 16`, `proxy_http_version 1.1` and `proxy_set_header Connection ""` are set explicitly |
+| `Host`, `:authority` and the request line's host and port validated as RFC 3986 says | Stricter: a malformed `Host` now gets 400 from nginx instead of reaching the app |
+| a single LF as a line terminator in a chunked body is an error | Stricter parsing (less room for request smuggling); standard clients are not affected |
+| TLS 1.3 certificate compression off by default | None (not configured) |
+| some SSL errors logged at `info` instead of `crit` (invalid alert, record layer failure, SSL alert number N, `ech_required`) | Fewer lines at `error_log ... warn`; no alert relies on them |
+| QUIC: transport parameters ignored on TLS connections, limits on stateless reset packets | None (no HTTP/3 listener) |
+
+**Security fixes after 1.28.3 that apply to this configuration** (a subset of the 34): the regex `map` with a
+capture used in the access-log format (CVE-2026-42533: exactly the `$webcheck_log_uri` map); string expressions in
+request logging (CVE-2026-93479); HTTP/2 (CVE-2026-123007 flow control, CVE-2026-123633); TLS 1.3 keepalive
+(CVE-2026-141128); an endless loop reading a request body over TLS (CVE-2026-118899); the rewrite module, which
+`return` belongs to (CVE-2026-42945, CVE-2026-9256). The other 26 concern modules, directives or settings this
+configuration does not use: mail, stream, mp4, SSI, HTTP/3, FastCGI/SCGI/uwsgi, `slice` and background cache
+updates, `charset_map` (`charset utf-8;` converts nothing), `alias`/`try_files`, `root` with variables,
+`ssl_ocsp`, `resolver`, `ssl_early_data`, session-ticket key rotation (tickets are off), `ignore_invalid_headers
+off`, `proxy_set_body`, and subrequests. The full list is in the evidence.
+
+**Image contents:** the `alpine` variant (the one pinned, as before) also ships dynamic modules (njs, acme, xslt,
+geoip, image-filter) and `curl`. This configuration loads no module (`load_module` is not used). `alpine-slim`
+would leave them out and still has busybox `wget`; that would be a separate, reviewed change (decision, not made
+here).
+
+**Re-checking a later nginx without Docker** (for example before moving to 1.32): build the release from the
+official tag with the package's options, run `nginx -t` on the configuration as above, and run
+`selftest/production_check/proxy_check.py` with that binary first on `PATH`. Then change `NGINX_BASE` and the
+compose tag together (a test checks that they agree), and repeat step 2.
 
 ## GitHub Actions as the external build environment (recommended for host A)
 
@@ -265,7 +332,7 @@ git diff deploy/                                    # review
 git commit -am "Pin base image digests" && git push
 ```
 
-* `pin-bases` resolves the digest of each base image: `python:3.12-slim-bookworm`, `nginx:1.28-alpine`,
+* `pin-bases` resolves the digest of each base image: `python:3.12-slim-bookworm`, `nginx:1.30-alpine`,
   `prom/prometheus:v3.5.0`, and `postgres:16` (that one is already pinned to the digest CI uses).
 * `--write` replaces **only the all-zero placeholders**, in `deploy/Dockerfile`, `deploy/Dockerfile.worker` and
   `deploy/docker-compose.prod.yml`. A digest that is already pinned but differs upstream is reported, never
@@ -397,7 +464,8 @@ the step):
   match";
 * building the worker from a copy of the commit with that tampered manifest must stop with "does NOT match".
 
-**Proxy:** `nginx -t` on `deploy/nginx/nginx.conf` in the pinned `nginx:1.28-alpine` image.
+**Proxy:** `nginx -t` on `deploy/nginx/nginx.conf` in the pinned `nginx:1.30-alpine` image (`NGINX_BASE`; a
+leftover pin of another tag is not used: `verify` stops if the compose file pins no `nginx:1.30-alpine` digest).
 
 **Vulnerability scan:** if `trivy` is installed, both images are scanned for fixable HIGH/CRITICAL
 vulnerabilities. Review any that it reports before release.
@@ -499,3 +567,5 @@ update `docs/PRODUCTION_READINESS.md`.
 * **Upgrading Playwright:** a reviewed change of `requirements-worker-lock.txt`. Then `git rm` the old manifest and
   repeat steps 3 to 10.
 * **New base digests** (security updates of the base images): step 2 for the changed image, then steps 6 and 7.
+* **A new nginx line** (when the 1.30 stable line ends): see "The proxy image" above, then step 2 for nginx and
+  steps 6 and 7.

@@ -22,7 +22,7 @@ case "$*" in
   "buildx version") echo "buildx v0.17.0" ;;
   "version --format"*) echo "Docker 27.0" ;;
   "buildx imagetools inspect python:3.12-slim-bookworm"*) echo '"sha256:%s"' ;;
-  "buildx imagetools inspect nginx:1.28-alpine"*) echo '"sha256:%s"' ;;
+  "buildx imagetools inspect nginx:1.30-alpine"*) echo '"sha256:%s"' ;;
   "buildx imagetools inspect prom/prometheus:v3.5.0"*) echo '"sha256:%s"' ;;
   "buildx imagetools inspect postgres:16"*) echo '"sha256:%s"' ;;
   *) echo "unexpected docker call: $*" >&2; exit 9 ;;
@@ -70,7 +70,7 @@ def test_pin_bases_writes_only_the_placeholders(tree):
                                                    "deploy/docker-compose.prod.yml"))
     assert "0" * 64 not in text
     assert text.count("python:3.12-slim-bookworm@sha256:" + "1" * 64) == 2
-    assert "nginx:1.28-alpine@sha256:" + "2" * 64 in text and "prom/prometheus:v3.5.0@sha256:" + "3" * 64 in text
+    assert "nginx:1.30-alpine@sha256:" + "2" * 64 in text and "prom/prometheus:v3.5.0@sha256:" + "3" * 64 in text
     # an already pinned digest is reported, never replaced
     assert (t / "deploy/docker-compose.prod.yml").read_text().count("postgres:16@sha256:8c56a5f8") == pg_before
     assert "postgres:16 is pinned to another digest" in r.stdout and "prom/prometheus:v3.5.0 is pinned" not in r.stdout
@@ -105,15 +105,15 @@ def test_pin_bases_check_confirms_every_digest_independently(tree):
     # review SR-14: a bare tag next to a pinned one on the same line (here in a trailing comment after it)
     c = t / "deploy/docker-compose.prod.yml"
     text = c.read_text()
-    pinned = "nginx:1.28-alpine@sha256:" + "2" * 64
+    pinned = "nginx:1.30-alpine@sha256:" + "2" * 64
     assert pinned in text
-    c.write_text(text.replace("image: " + pinned, "image: nginx:1.28-alpine  # was " + pinned, 1))
+    c.write_text(text.replace("image: " + pinned, "image: nginx:1.30-alpine  # was " + pinned, 1))
     r = run(tree, "pin-bases", "--check")
-    assert r.returncode != 0 and "UNPINNED" in r.stderr and "image: nginx:1.28-alpine" in r.stderr, r.stderr
-    c.write_text(text.replace("image: " + pinned, "image: " + pinned + " nginx:1.28-alpine", 1))
+    assert r.returncode != 0 and "UNPINNED" in r.stderr and "image: nginx:1.30-alpine" in r.stderr, r.stderr
+    c.write_text(text.replace("image: " + pinned, "image: " + pinned + " nginx:1.30-alpine", 1))
     r = run(tree, "pin-bases", "--check")
     assert r.returncode != 0 and "UNPINNED" in r.stderr, r.stderr
-    c.write_text(text + "\n# previously nginx:1.28-alpine@sha256:" + "9" * 64 + "\n")      # SR-20: not a pin
+    c.write_text(text + "\n# previously nginx:1.30-alpine@sha256:" + "9" * 64 + "\n")      # SR-20: not a pin
     assert run(tree, "pin-bases", "--check").returncode == 0
     c.write_text(text)
     assert run(tree, "pin-bases", "--bogus").returncode != 0
@@ -220,7 +220,35 @@ def test_every_negative_check_names_its_reason(tree):
     for reason in ("No module named pip", "does NOT match"):
         assert f'must fail with "{reason}"' in r.stdout
     assert "Dockerfile.worker -t webcheck-worker:must-not-exist" in r.stdout          # tampered manifest build
-    assert "nginx -t" in r.stdout and "nginx:1.28-alpine@sha256:" + "2" * 64 in r.stdout     # the pinned image
+    assert "nginx -t" in r.stdout and "nginx:1.30-alpine@sha256:" + "2" * 64 in r.stdout     # the pinned image
+
+
+def test_nginx_tag_is_defined_once_and_matches_the_compose_file():
+    """The proxy tag verify tests (NGINX_BASE) is the one pin-bases resolves and the one the compose file runs."""
+    text = SCRIPT.read_text()
+    tags = [ln.split('"')[1] for ln in text.splitlines() if ln.startswith("NGINX_BASE=")]
+    assert tags == ["nginx:1.30-alpine"]
+    assert 'BASES=("python:3.12-slim-bookworm" "$NGINX_BASE" ' in text
+    assert "nginx:1.28" not in text
+    compose = (ROOT / "deploy" / "docker-compose.prod.yml").read_text()
+    assert [ln.split()[1].split("@")[0] for ln in compose.splitlines() if ln.strip().startswith("image: nginx")] == tags
+
+
+@pytest.mark.parametrize("stale", ["nginx:1.28-alpine", "nginx:1x30-alpine"])
+def test_verify_never_tests_another_nginx_pin(tree, stale):
+    """A leftover 1.28 pin, or a look-alike tag (the dots in the tag are literal), is not the image nginx -t runs in."""
+    t, env = tree
+    _pinned(tree)
+    c = t / "deploy" / "docker-compose.prod.yml"
+    c.write_text(c.read_text().replace("nginx:1.30-alpine@sha256:", stale + "@sha256:"))
+    subprocess.run(["git", "commit", "-qam", "stale nginx pin"], cwd=t, check=True, env=env)
+    r = run(tree, "--dry-run", "verify")
+    assert r.returncode == 0, r.stderr
+    shown = r.stdout.replace("\\", "")                        # the dry run prints shell-quoted arguments
+    assert stale not in shown and "nginx:1.30-alpine@sha256:<pinned digest>" in shown, shown
+    r = run(tree, "pin-bases", "--check")                    # and host B's check fails: 1.30 is pinned nowhere
+    assert r.returncode != 0 and "MISMATCH: the files pin nothing; this host resolves nginx:1.30-alpine@" in r.stderr, \
+        r.stdout + r.stderr
 
 
 def test_no_trivy_switch_skips_any_trivy_on_path(tree, tmp_path):
@@ -237,3 +265,17 @@ def test_no_trivy_switch_skips_any_trivy_on_path(tree, tmp_path):
     r = verify({"WEBCHECK_NO_TRIVY": "1"})
     assert r.returncode == 0 and "TRIVY-RAN" not in r.stdout and "WEBCHECK_NO_TRIVY=1" in r.stdout, r.stdout + r.stderr
     assert "WEBCHECK_NO_TRIVY=1" not in verify({}).stdout
+
+
+def test_pin_bases_write_leaves_a_look_alike_placeholder_alone(tree):
+    """The dots in a tag are literal: --write fills only the exact tag's placeholder, so a look-alike line keeps
+    its zeros and pin-bases itself stops (record and build refuse the placeholder too)."""
+    t, env = tree
+    c = t / "deploy" / "docker-compose.prod.yml"
+    c.write_text(c.read_text().replace("image: nginx:1.30-alpine@sha256:", "image: nginx:1x30-alpine@sha256:"))
+    subprocess.run(["git", "commit", "-qam", "look-alike"], cwd=t, check=True, env=env)
+    r = run(tree, "pin-bases", "--write")
+    assert r.returncode != 0 and "all-zero placeholders remain" in r.stderr, r.stdout + r.stderr
+    assert "nginx:1.30-alpine -> sha256:" + "2" * 64 + "   (in the files: not used)" in r.stdout, r.stdout
+    text = c.read_text()
+    assert "nginx:1x30-alpine@sha256:" + "0" * 64 in text and "nginx:1.30-alpine@" not in text

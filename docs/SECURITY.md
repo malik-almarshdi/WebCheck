@@ -758,6 +758,17 @@ Confirmation of the follow-ups at `58c74d1` (verdict: **approve**; nothing weake
 | WB-27 | Info | The filter can drop legitimate state (a value over 256 KB, or a state over the decoding budget), turning an authenticated scan into an unauthenticated one | **Accepted, documented:** it fails closed and is reported in the result (`storage_dropped`, `storage_wiped`); a possible refinement is a plain search of over-size values instead of dropping them |
 | WB-28 | Info | Not every deliberate limit of the filter was documented | **Fixed (docs):** exact-match metadata, and the unchecked database layout fields |
 
+### The proxy image: nginx 1.28 replaced by 1.30 (NG-01 to NG-03)
+
+Found on the first resolve run (workflow run 53188359218) and while preparing the switch. Nothing was deployed, and
+no digest was committed.
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| NG-01 | Medium (not deployed) | The proxy pinned `nginx:1.28-alpine`: the 1.28 line has ended (1.28.3, 2026-03-24, is its last release; Docker's official tags no longer include it), and 34 security fixes from 1.30.1 to 1.30.9 are missing, several in features this configuration uses (the regex `map` in the access-log format, CVE-2026-42533; HTTP/2; TLS 1.3; the rewrite module) | **Fixed in configuration, digest open:** `nginx:1.30-alpine` (nginx 1.30.9). `nginx -t` passes with 1.30.9 built from the official source, and the proxy check passes 16/16 (`docs/IMAGE_BUILD.md`, "The proxy image"); the digest is resolved and reviewed with the other base images (SEC-06 / FR-07 stay open) |
+| NG-02 | Low | With `set -o pipefail`, `verify` ended silently when the compose file pinned no nginx digest: the IR-07 message was never printed (it still failed closed) | **Fixed:** the message is reachable; tests for a leftover 1.28 pin and a look-alike tag |
+| NG-03 | Low | Image tags were used as patterns in `pin-bases` and `verify` (`1.30` also matched `1x30`): `--write` would fill a look-alike line's placeholder with the real tag's digest, and `--check` named it as a pin (it still failed with MISMATCH) | **Fixed:** the dots are literal; a look-alike placeholder stays zero and `pin-bases --write` stops; tested |
+
 ## Self-testing results
 
 `docs/SELFTEST.md`. Accepted: HTTPS findings in the development lab (environmental), SR-11 (Low: `/healthz` and

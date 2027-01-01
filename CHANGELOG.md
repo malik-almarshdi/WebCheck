@@ -23,7 +23,12 @@
   probe also need the owner's separate authorisation for intrusive testing; a form-login credential is never typed
   into or sent to another origin; wildcards only inside the website's domain; the newest approval decides; every
   revocation audited.
-- A host nginx must be 1.25.1 or later (`http2 on;`); the container image pins 1.28.
+- A host nginx must be 1.25.1 or later (`http2 on;`); the container image pins the 1.30 stable line
+  (`nginx:1.30-alpine`; 1.28 has ended and lacks 34 later security fixes). `nginx -t` and the proxy check pass
+  with 1.30.9 built from source; the image digest is still to be resolved and reviewed (`docs/IMAGE_BUILD.md`,
+  "The proxy image"). In `build-images.sh`, the tag is set once (`NGINX_BASE`), image tags are matched
+  literally (their dots were patterns), and `verify` now prints why it stops when no nginx pin is found (review
+  NG-01..NG-03).
 - Deployment checks with the real tools (`deploy/scripts/check-deploy-configs.sh`, CI job `deploy-configs`):
   promtool with alert unit tests, kubeconform on the rendered Kubernetes files, hadolint, shellcheck,
   systemd-analyze. Fixes in `backup.sh` (retention) and `drill.sh` (masked failures) found that way.

@@ -19,8 +19,11 @@ operating organisation:
    (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`); it has **not been carried out**, and SEC-06 / FR-07
    stay open until it has, on two external build hosts, with a second person's review. Host A can be a
    GitHub-hosted runner: `.github/workflows/image-build.yml` runs the same checked steps there, with provenance
-   attestations and no credentials (prepared and policy-checked, **not run**); host B must be an ordinary host that
-   is not a GitHub-hosted runner.
+   attestations and no credentials (prepared and policy-checked); host B must be an ordinary host that
+   is not a GitHub-hosted runner. Its first stage, resolve, **ran and passed** on 2027-01-01 (run 53188359218;
+   nothing built or pushed). It showed that `nginx:1.28-alpine` is a tag whose line has ended, so the proxy now
+   pins `nginx:1.30-alpine` (NG-01, `docs/IMAGE_BUILD.md`, "The proxy image"). Resolve must run again for it
+   before the digests are reviewed and committed.
 2. **No staging deployment** on the chosen platform (D-2): user-namespace remapping or rootless Docker, AppArmor,
    cgroup v2, IPv6 egress rules, a live Prometheus with alerting, and Kubernetes if chosen were not available here.
    The drill and the production-configuration check must be repeated there.

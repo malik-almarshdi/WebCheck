@@ -45,7 +45,7 @@ variables; none is in the compose file or the environment of `docker inspect`.
 
 | Service | Image / unit | Runs as | Notes |
 | --- | --- | --- | --- |
-| proxy | `nginx:1.28-alpine@sha256:<placeholder>` | uid 101 | `deploy/nginx/nginx.conf`, `webcheck_proxy.conf` |
+| proxy | `nginx:1.30-alpine@sha256:<placeholder>` | uid 101 | `deploy/nginx/nginx.conf`, `webcheck_proxy.conf` |
 | web | `deploy/Dockerfile` / `webcheck-web.service` | uid 10001 | `gunicorn --config deploy/gunicorn.conf.py app:app` (app.py builds `app = create_app()` at import; the factory form `'app:create_app()'` works too) |
 | worker | `deploy/Dockerfile.worker` / `webcheck-worker@.service` | uid 10002 (HTTP scans); root + 6 capabilities for browser runs | `python -m webcheck worker --threads N`; `stop_grace_period: 75s` |
 | migrate | web image / `webcheck-migrate.service` / `deploy/k8s/migrate-job.yaml` | uid 10001, owner role | `python -m webcheck migrate && python -m webcheck verify-db` |
