@@ -6,6 +6,8 @@
 #   * hadolint: both Dockerfiles
 #   * shellcheck: the deployment scripts (warnings are errors), the lab scripts (errors only)
 #   * systemd-analyze: the units verify (with stub binaries in a scratch prefix if WebCheck is not installed)
+#   * actionlint (with shellcheck on every run: script) and deploy/scripts/check-workflows.py: the GitHub Actions
+#     workflows, including the image build's security policy (PyYAML installed with --require-hashes)
 #
 # Usage: deploy/scripts/check-deploy-configs.sh [TOOLS_DIR]      (default: ./.deploy-tools, created if missing)
 # Tools are downloaded once, at pinned versions, and each file is checked against the SHA-256 written below
@@ -39,6 +41,8 @@ fetch prometheus.tgz https://github.com/prometheus/prometheus/releases/download/
     e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a
 fetch shellcheck.whl https://files.pythonhosted.org/packages/py2.py3/s/shellcheck_py/shellcheck_py-0.10.0.1-py2.py3-none-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
     c1c266f7f54cd286057c592ead3095f93d123acdcabf048879a7d8900c3aac7b
+fetch actionlint.tgz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+    8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
 # Every run extracts the tools again from the archives just checked, so a binary left in TOOLS_DIR (changed, or
 # from an older pinned version) is never used unchecked (review IR-04). hadolint is the checked file itself.
 tar -xzf "$TOOLS/kubeconform.tgz" -C "$TOOLS" kubeconform
@@ -48,6 +52,7 @@ chmod +x "$TOOLS/hadolint"
 python3 -I -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(z.read('shellcheck_py-0.10.0.1.data/scripts/shellcheck'))" \
     "$TOOLS/shellcheck.whl" "$TOOLS/shellcheck"
 chmod +x "$TOOLS/shellcheck"
+tar -xzf "$TOOLS/actionlint.tgz" -C "$TOOLS" actionlint
 
 step "promtool: rules, configuration, alert unit tests"
 "$TOOLS/promtool" check rules deploy/monitoring/webcheck-alerts.yml || bad "alert rules"
@@ -99,5 +104,13 @@ else
 fi
 
 echo
+step "GitHub Actions workflows: actionlint, and the image build's security policy"
+"$TOOLS/actionlint" -shellcheck "$TOOLS/shellcheck" .github/workflows/*.yml || bad "actionlint"
+rm -rf "${TOOLS:?}/pyyaml"
+python3 -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: --target "$TOOLS/pyyaml" \
+    --require-hashes -r deploy/scripts/check-workflows-requirements.txt || bad "PyYAML (hash-checked install)"
+PYTHONPATH="$TOOLS/pyyaml" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import runpy; sys.argv = ["check-workflows", "."]; runpy.run_path("deploy/scripts/check-workflows.py", run_name="__main__")' \
+    "$TOOLS/pyyaml" || bad "workflow policy (deploy/scripts/check-workflows.py)"
+
 if [ "$fail" = 0 ]; then echo "ALL DEPLOYMENT CONFIGURATION CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
 exit "$fail"

@@ -9,7 +9,8 @@ independent build, and reviewed by a second person**.
 > step that does not need Docker has been tested. **The images have not been built.** They cannot be built in the
 > Claude workspace where WebCheck is developed: **the workspace's outbound proxy rejects the Docker Hub hosts with
 > HTTP 403, because of the workspace's network policy** (details below). The build must be done on two external
-> build hosts with this procedure. Until it has been carried out and its evidence committed, SEC-06 / FR-07 stay
+> build hosts with this procedure: host A can be a GitHub-hosted runner (`.github/workflows/image-build.yml`,
+> below), host B must be an ordinary host that is not. Until it has been carried out and its evidence committed, SEC-06 / FR-07 stay
 > open.
 
 ## Why the images are not built in the Claude workspace
@@ -95,6 +96,124 @@ confirmed independently in step 4 on host B; it is **not** known yet, because th
 
 The lock-file hashes change whenever the locks are reviewed and updated; check them against the commit you build
 (`sha256sum requirements-lock.txt requirements-worker-lock.txt`).
+
+## GitHub Actions as the external build environment (recommended for host A)
+
+`.github/workflows/image-build.yml` runs this procedure, unchanged, on a standard GitHub-hosted runner
+(`ubuntu-24.04`, x86_64). The runner reaches Docker Hub, PyPI and Playwright's download hosts directly: nothing
+goes through the Claude workspace or its proxy, nothing is mirrored, and the official images are pulled by their
+pinned digests exactly as on any other host. Every step calls `deploy/scripts/build-images.sh`, so every check
+below applies there too.
+
+### Evaluation against the requirements
+
+| Requirement | On a GitHub-hosted runner |
+|---|---|
+| Direct access to Docker Hub, PyPI, Playwright's hosts | Yes (Docker Hub's anonymous pull limit, 100 per 6 hours per address, applies; an optional read-only Docker Hub token, `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` repository secrets, raises it) |
+| Docker 24+ with buildx, git, sha256sum, openssl, python3 3.9+ | Yes (checked by `preflight` on every run) |
+| Official base images by pinned digest only | Yes: `record` and `build` refuse placeholders; `pin-bases --check` confirms on the runner that every committed digest is what Docker Hub serves |
+| Hash-checked Python wheels, locked Playwright, manifest verification | Yes: the same Dockerfiles and locks; `build` refuses without the committed manifest |
+| Clean, labelled revision; no cache | Yes: a fresh checkout at the exact commit; `--no-cache --pull`; the clean-tree checks run |
+| Both negative checks, `nginx -t`, users, labels, no pip | Yes: `verify` in full |
+| Build evidence | Yes: host facts (runner image and version, run link), every log, `BUILD-RECORD.md`, SHA-256 of everything, kept as run artifacts |
+| Provenance | Yes: GitHub artifact attestations (Sigstore, public transparency log) for the image archives, the build record and the recorded manifest |
+| No credentials exposed, no public push, no paid infrastructure | Yes: see "Security design" below; standard GitHub-hosted runners are free for public repositories (artifact storage uses the account's shared allowance: image archives are kept 3 days) |
+| **Two independent hosts (step 4)** | **No, not on its own.** See "Independence" |
+
+### Independence: a GitHub-hosted runner is ONE of the two hosts
+
+Step 4 requires two recordings from hosts that do not share a failure: different operators or at least different
+networks. Two GitHub-hosted runners share the provider, the runner image, the network path out of the provider's
+data centres and the people who can change them; a compromise of any of these would affect both recordings in the
+same way, so they would agree and prove nothing. **The requirement is therefore unchanged: host A may be a
+GitHub-hosted runner (the `record` stage), but host B must be an ordinary host that is not a GitHub-hosted runner**,
+run by a different person or on a different network (for example an organisation build server or a developer
+workstation), following step 4 by hand. The comparison runs on host B, with the checked-out code.
+
+### Security design of the workflow
+
+* **When it runs:** never on pull requests or ordinary pushes; only by hand (`workflow_dispatch`, available once the
+  file is on the default branch) or by pushing a branch named `image-build/<stage>/<anything>` at the commit to
+  build (needs write access; a deliberate act). Stages: `resolve`, `record`, `build`.
+* **Rights:** top-level `permissions: {}`; the build jobs may only read the repository; **only the `attest` job may
+  sign** (`id-token`, `attestations`), it checks the artifacts' SHA-256 against what the build job recorded, and it
+  runs no code but GitHub's own attestation action. No job may write contents or packages.
+* **Scanner isolation:** trivy is pinned (0.77.0) and checksum-checked, and runs in a job with **no rights and no
+  secrets**: its release process was compromised in March 2026 (CVE-2026-33634, malicious v0.69.4 and Docker Hub
+  images), and a checksum only proves the download is the published file.
+* **Secrets:** only the optional read-only Docker Hub token (build stages) and the registry credentials (publish,
+  in a protected environment). The repository is public, so every log and artifact is public: none holds a secret.
+* **No injection:** no expression is expanded inside a shell script; inputs reach scripts through environment
+  variables. Actions are pinned to full commit SHAs (checkout, upload-artifact, download-artifact,
+  attest-build-provenance only). Checkout does not keep the token.
+* **Publishing:** never automatic, never to Docker Hub (refused by name); see "Publishing" below.
+* These rules are checked on every push by `deploy/scripts/check-workflows.py` (run by
+  `deploy/scripts/check-deploy-configs.sh`, CI job `deploy-configs`, with actionlint), and each rule has a test that
+  breaks it (`tests/test_image_build_workflow.py`).
+
+### The procedure with GitHub Actions (handoff)
+
+The commands assume the commit to build is `$REV` on `feature/production-readiness` (PR #11 keeps it a draft;
+nothing is merged). Starting a stage requires write access and, for the organisation, approval to run the build
+(see "What needs approval").
+
+1. **Resolve the base digests (host A = GitHub).**
+   `git push origin "$REV:refs/heads/image-build/resolve/$(date +%Y%m%d)"`. Download the run's `resolve-<run id>`
+   artifact (`gh run download <run id>`): `pin-bases.txt`, `pin-bases.patch`, `host-facts.txt`. Check on Docker Hub
+   that each digest is the official image's, apply the patch on the branch, commit ("Pin base image digests") and
+   push. Delete the `image-build/...` branch afterwards.
+2. **Recording build (host A = GitHub).** `git push origin "$PINNED:refs/heads/image-build/record/$(date +%Y%m%d)"`,
+   where `$PINNED` is the digest commit. The job runs `pin-bases --check` (the runner must resolve the same digests)
+   and `record`. Download `record-<run id>`, then verify its provenance:
+   `gh attestation verify manifest.json --repo malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml`.
+3. **Independent recording (host B = an ordinary host, not GitHub).** On host B, at `$PINNED`:
+   `deploy/scripts/build-images.sh preflight`, `pin-bases --check`, `record /tmp/record-B`, then
+   `deploy/scripts/build-images.sh compare <GitHub's manifest.json> /tmp/record-B/manifest.json`. Identical, with
+   equal content SHA-256, or stop.
+4. **Adopt (step 5).** `deploy/scripts/build-images.sh adopt <the manifest>`, commit ("Reviewed browser manifest"),
+   push to the branch.
+5. **Production build and verification (GitHub).** `git push origin "$MANIFEST_COMMIT:refs/heads/image-build/build/$(date +%Y%m%d)"`.
+   Jobs: `build` (`pin-bases --check`, `build`, `verify` with both negative checks, `record-evidence`, image archives),
+   `attest` (provenance for both archives and `BUILD-RECORD.md`), `scan` (trivy report and CycloneDX SBOMs).
+   Download `build-<run id>` (evidence, 90 days), `images-<run id>` (archives, **3 days**) and `scan-<run id>`.
+6. **Verify what you downloaded:** `sha256sum -c SHA256SUMS`; `gh attestation verify webcheck-worker.tar --repo
+   malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml` (and the
+   same for `webcheck-web.tar` and `BUILD-RECORD.md`). The attested archive is what carries the proof. After
+   `docker load -i webcheck-worker.tar`, the image id equals `webcheck-worker.image-id` when your Docker engine uses
+   the same image store as the runner (classic or containerd); with the other store the id is written differently,
+   so rely on the archive's attestation.
+7. **Steps 8 to 10 as below** (staging, independent review, evidence commit). The build record gets: the runs' links
+   (in `host-facts.txt`), host B's `host.txt` and the `compare` output, the attestation verification output, and the
+   scan report.
+
+### Publishing to an organisation-approved registry
+
+Nothing is published by the stages above. Two ways, both only to a **private registry the organisation has approved**
+(never Docker Hub or another public registry):
+
+* **Recommended, no registry credentials in GitHub:** on an organisation machine, after step 6 (the archives'
+  SHA-256 and attestations verified): `docker load -i webcheck-web.tar`,
+  `docker tag webcheck-web:<version> <registry>/webcheck-web:<version>-<rev>`, `docker push ...`, and the same for
+  the worker. Record the digest that `docker push` prints for each image in the build record, and deploy by that
+  digest (`<registry>/webcheck-worker@sha256:...`, as `deploy/k8s` and the compose file expect).
+* **From GitHub Actions (optional):** an administrator creates the environment **`image-registry`** with required
+  reviewers and deployments allowed from the default branch only, the variable `IMAGE_REGISTRY` (for example
+  `registry.example.org/webcheck`) and the secrets `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` (a push-only robot
+  account for these two repositories). Then, with the workflow on the default branch: *Run workflow*, stage `build`,
+  `publish` ticked. The `publish` job starts only after the build, verification and attestations succeeded and a
+  reviewer approved it; it checks the archives' hashes and image ids again, refuses Docker Hub and malformed
+  registry names, pushes, and records the pushed digests (`publish-<run id>`).
+
+### What needs approval or action outside this repository
+
+| Item | Who |
+|---|---|
+| Running the build on GitHub-hosted runners (pushing `image-build/...` branches) | the repository owner / organisation |
+| Optional read-only Docker Hub token (only if the anonymous pull limit is hit) | the organisation (a Docker Hub account it controls) |
+| Host B (an ordinary, non-GitHub build host) and its operator | the organisation |
+| The reviewer of steps 2, 4 and 9 | the organisation |
+| The private registry, and (optionally) the `image-registry` environment with its reviewers and credentials | the organisation (a deployment decision, with D-2) |
+| Billing: standard runners are free for public repositories; artifact storage uses the account's allowance (spending limit stays at its default unless changed) | the repository owner |
 
 ## Step 1: preflight (host A)
 
@@ -321,7 +440,10 @@ Commit all of this in `deploy/browser/BUILD-RECORD.md` (step 10), or attach it t
 6. the staging results (step 8);
 7. the reviewer's name, and the date of the review (step 9);
 8. the commits: the digest commit (step 2), the manifest commit (step 5), which is the images' revision label, and
-   the record commit (step 10).
+   the record commit (step 10);
+9. where host A is a GitHub-hosted runner: the links of the `resolve`, `record` and `build` runs, their
+   `host-facts.txt` (runner image and version), the `gh attestation verify` output for the recorded manifest and
+   both image archives, and the `scan` report.
 
 ## When SEC-06 / FR-07 may be marked fixed
 

@@ -63,3 +63,32 @@ def test_all_normalisers_agree_on_trailing_dots_and_backslashes():
     assert origin_of("https://example.com./a") == origin_of("https://example.com/b") == ("https", "example.com", 443)
     with pytest.raises(VaultError):
         normalize_origin("https://evil.example\\@example.com/")
+
+
+def test_signed_in_state_is_carried_without_the_password():
+    """Review SR-05: cookies, local-storage items and IndexedDB records that hold the password stay behind."""
+    from webcheck.browser.child import _without_secret
+    pw = "Pw-Ex4mple/secret"
+    state = {"cookies": [{"name": "sid", "value": "abc"}, {"name": "c", "value": "Pw-Ex4mple%2Fsecret"}],
+             "origins": [{"origin": "https://app.example",
+                          "localStorage": [{"name": "k", "value": pw}, {"name": "keep", "value": "ok"}],
+                          "indexedDB": [{"name": "app", "stores": [{"name": "s", "records": [
+                              {"key": "k", "value": {"nested": [pw]}}, {"key": "t", "value": "fine"}]}]}]}]}
+    out, dropped = _without_secret(state, pw)
+    assert pw not in repr(out) and "Pw-Ex4mple%2Fsecret" not in repr(out)
+    assert out["cookies"] == [{"name": "sid", "value": "abc"}]
+    o = out["origins"][0]
+    assert o["localStorage"] == [{"name": "keep", "value": "ok"}]
+    assert o["indexedDB"][0]["stores"][0]["records"] == [{"key": "t", "value": "fine"}]
+    assert dropped >= 3
+    same, n = _without_secret(state, "x")           # too short to search for: unchanged
+    assert same is state and n == 0
+    clean, n = _without_secret({"cookies": [{"name": "a", "value": "b"}], "origins": []}, pw)
+    assert n == 0 and clean == {"cookies": [{"name": "a", "value": "b"}], "origins": []}
+
+
+def test_a_password_outside_the_known_places_carries_nothing():
+    from webcheck.browser.child import _without_secret
+    pw = "Pw-Ex4mple/secret"
+    out, n = _without_secret({"cookies": [{"name": "a", "value": "b"}], "origins": [{"origin": pw}]}, pw)
+    assert out == {"cookies": [], "origins": []} and n >= 1

@@ -66,7 +66,8 @@ created, source, licence, base image).
   written, the Claude workspace's proxy rejects the Docker Hub hosts with HTTP 403 (workspace network policy), so no digest could be read and no image was built (`docs/IMAGE_BUILD.md`, "Why the
   images are not built in the Claude workspace"). It and the nginx and Prometheus placeholders are filled on an
   external build host with `deploy/scripts/build-images.sh pin-bases --write` and confirmed on a second one with
-  `pin-bases --check` (`docs/IMAGE_BUILD.md`, steps 2 and 4).
+  `pin-bases --check` (`docs/IMAGE_BUILD.md`, steps 2 and 4; the first host can be GitHub Actions, the `resolve`
+  stage of `.github/workflows/image-build.yml`).
 * **Worker image and the browser (SEC-06).** `requirements-worker-lock.txt` pins Playwright 1.63.0 and its
   dependencies by hash; `python -m playwright install chromium` downloads the build Playwright expects; the build
   then writes, or verifies against `deploy/browser/browser-manifest.json` when committed, the manifest

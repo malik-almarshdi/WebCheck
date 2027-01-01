@@ -249,6 +249,12 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
                         state = signin_ctx.storage_state(indexed_db=True)
                     except Exception:                          # noqa: BLE001 - signed in without state
                         state = None
+                    # review SR-05: a copy of the password a script put in a cookie, local storage or IndexedDB
+                    # is not carried to the crawl (where nothing guards it any more)
+                    if state is not None:
+                        state, dropped = _without_secret(state, str(cred.get("password") or ""))
+                        if dropped:
+                            result["login"]["storage_dropped"] = dropped
                 closed = False
                 try:
                     signin_ctx.close()
@@ -549,6 +555,39 @@ def _backslash_in_authority(url: str) -> bool:
     rest = s[i + 3:]
     end = min([j for j in (rest.find("/"), rest.find("?"), rest.find("#")) if j >= 0] or [len(rest)])
     return "\\" in rest[:end] or "\\" in s[:i]
+
+
+def _without_secret(state, secret: str):
+    """The storage state without every whole cookie, local-storage item and IndexedDB record whose text holds the
+    secret (plainly, URL- or JSON-escaped), following Playwright's layout (cookies[], origins[].localStorage[],
+    origins[].indexedDB[].stores[].records[]). If the secret is still anywhere after that, nothing is carried
+    (fails closed: the crawl starts signed out). Returns (state, number dropped)."""
+    from urllib.parse import quote
+    if len(secret) < 4:
+        return state, 0
+    needles = {secret, quote(secret, safe=""), json.dumps(secret)[1:-1]}
+
+    def holds(obj) -> bool:
+        text = json.dumps(obj, ensure_ascii=False)
+        return any(n in text for n in needles)
+
+    dropped = 0
+
+    def keep(items):
+        nonlocal dropped
+        out = [x for x in (items or []) if not holds(x)]
+        dropped += len(items or []) - len(out)
+        return out
+    state = json.loads(json.dumps(state))          # a copy
+    state["cookies"] = keep(state.get("cookies"))
+    for origin in state.get("origins") or []:
+        origin["localStorage"] = keep(origin.get("localStorage"))
+        for db in origin.get("indexedDB") or []:
+            for store in db.get("stores") or []:
+                store["records"] = keep(store.get("records"))
+    if holds(state):
+        return {"cookies": [], "origins": []}, dropped + 1
+    return state, dropped
 
 
 def _new_context(browser, job: dict, api_calls: list, secrets: list, storage_state=None):

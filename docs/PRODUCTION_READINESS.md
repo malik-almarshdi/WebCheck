@@ -17,7 +17,10 @@ operating organisation:
    partly fixed)** can only be recorded from a clean image build compared with a second build. This is the one
    open Medium finding. The exact build-and-verification procedure is ready and its tooling tested without Docker
    (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`); it has **not been carried out**, and SEC-06 / FR-07
-   stay open until it has, on two external build hosts, with a second person's review.
+   stay open until it has, on two external build hosts, with a second person's review. Host A can be a
+   GitHub-hosted runner: `.github/workflows/image-build.yml` runs the same checked steps there, with provenance
+   attestations and no credentials (prepared and policy-checked, **not run**); host B must be an ordinary host that
+   is not a GitHub-hosted runner.
 2. **No staging deployment** on the chosen platform (D-2): user-namespace remapping or rootless Docker, AppArmor,
    cgroup v2, IPv6 egress rules, a live Prometheus with alerting, and Kubernetes if chosen were not available here.
    The drill and the production-configuration check must be repeated there.
@@ -97,8 +100,9 @@ operating organisation:
 * The sign-in guard now covers the whole browser context (pop-ups, dedicated workers, subresources and WebSockets),
   the egress proxy allows only the target origin for the whole sign-in (beacons, keep-alive requests, a worker's
   WebSocket), out-of-scope names are refused before any DNS lookup, and NR-09 is fixed (one normalised origin form; a malformed
-  origin matches nothing). Review SR-01..SR-24. Not covered, and documented: a password a script keeps in storage
-  or a cookie of the target origin and sends from a later page.
+  origin matches nothing). Review SR-01..SR-24. Cookies and storage carried to the crawl never hold a copy of the
+  password. Not covered, and documented: a transformed copy (base64, split) a script keeps in the target origin's
+  storage.
 * The image-build blocker is stated exactly (the Claude workspace's proxy rejects the Docker Hub hosts with HTTP
   403), with the external build-host procedure and its required evidence in `docs/IMAGE_BUILD.md`.
 
