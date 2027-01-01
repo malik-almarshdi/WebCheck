@@ -71,6 +71,22 @@ The runner's reason appears in the scan's browser result and the worker log (`Br
 | `setpriv: apply bounding set: Operation not permitted` | The worker lacks `CAP_SETPCAP`. |
 | `FileNotFoundError: [Errno 2] mount /run: No such file or directory` | The image has no `/run` directory. |
 
+## A signed-in browser scan looks signed out
+
+The scan's browser result has a `login` section. Check it in this order:
+
+| Field | Meaning and what to do |
+| --- | --- |
+| `ok: false` with an `error` | The sign-in itself failed (form not found, the page moved to another origin, the success marker missing). Check the login URL, the selectors and the test login. |
+| `blocked_cross_origin` | While the password was in the form, requests to other origins were refused (a safeguard, not a fault). A sign-in that needs another origin (single sign-on, a CDN script loaded only after submitting) cannot complete this way. |
+| `egress_unlocked: false` | The egress proxy's sign-in lock could not be lifted: the rest of the run could reach only the target origin (fails closed). Look in the worker log for the browser run's errors. |
+| `storage_dropped: <n>` | That many cookies, local-storage items or IndexedDB records were not carried from the sign-in to the crawl: they held a copy of the test login's secret, or were too large (over 256 KB) or too deeply nested to check. If the site keeps its session in such an entry, the crawl is signed out. |
+| `storage_wiped` | Nothing was carried from the sign-in (a secret in a database name, a state too costly to check, or an error while checking): the crawl is signed out. |
+
+The last two are deliberate (`docs/SECURITY.md`, review SR-05, WB-27): WebCheck does not carry a possible copy of the
+password into pages where nothing guards it any more. A test login whose password the site copies into its own
+storage cannot be used for a signed-in crawl.
+
 ## Egress
 
 Scans of sites on ports other than 80/443 fail with connection timeouts while the host rules are loaded: the app
