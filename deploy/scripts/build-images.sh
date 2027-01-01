@@ -6,7 +6,8 @@
 #
 # Steps, in order (each stops with a non-zero status on the first failure):
 #   preflight                      tools, a clean tree, the locked Playwright version
-#   pin-bases [--write]            resolve the base images' digests; --write replaces the all-zero placeholders
+#   pin-bases [--write|--check]    resolve the base images' digests; --write replaces the all-zero placeholders;
+#                                  --check (host B) fails unless every pinned digest equals the resolved one
 #   record OUTDIR                  a recording build of the worker (--no-cache --pull); writes OUTDIR/manifest.json,
 #                                  OUTDIR/summary.txt and checks it against the locked Playwright (check-expected)
 #   compare FIRST SECOND           two recordings from independent builds must be identical (run on either host)
@@ -16,8 +17,9 @@
 #   record-evidence OUTFILE        everything a reviewer needs, as one Markdown file to commit
 #
 # Nothing is pushed or deployed. Images: webcheck-web:$VERSION, webcheck-worker:$VERSION (override with
-# WEB_IMAGE / WORKER_IMAGE). Needs Docker 24+ with buildx, git, sha256sum, and network access to Docker Hub,
-# PyPI (wheels, hash-checked) and Playwright's browser download host.
+# WEB_IMAGE / WORKER_IMAGE). Needs Docker 24+ with buildx, git, sha256sum, and direct network access to Docker Hub,
+# PyPI (wheels, hash-checked) and Playwright's browser download host: an external build host, not the Claude
+# workspace, whose proxy rejects the Docker Hub hosts with HTTP 403 (docs/IMAGE_BUILD.md).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -93,14 +95,23 @@ digest_of() {   # the multi-platform index digest of an image reference
 }
 
 pin_bases() {
-    local write=0
-    [ "${1:-}" = "--write" ] && write=1
+    local write=0 check=0 mismatch=0
+    case "${1:-}" in
+        --write) write=1 ;;
+        --check) check=1 ;;    # host B: resolve independently; every pinned digest must equal upstream
+        "") ;;
+        *) die "usage: pin-bases [--write | --check]" ;;
+    esac
     local ref d current
     for ref in "${BASES[@]}"; do
         if [ "$DRY" = 1 ]; then d="sha256:<digest of $ref>"; else d=$(digest_of "$ref"); fi
         [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$DRY" = 1 ] || die "no digest for $ref (got '$d')"
         current=$(grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${BASE_FILES[@]}" | sort -u | tr '\n' ' ')
         echo "$ref -> $d   (in the files: ${current:-not used})"
+        if [ "$check" = 1 ] && [ "$DRY" = 0 ] && [ "$current" != "$ref@$d " ]; then
+            echo "  MISMATCH: the files pin ${current:-nothing}; this host resolves $ref@$d" >&2
+            mismatch=1
+        fi
         if [ "$write" = 1 ] && [ "$DRY" = 0 ]; then
             # only the all-zero placeholders are replaced; a pinned digest that differs is reported, not changed
             sed -i "s|$ref@$ZERO|$ref@$d|g" "${BASE_FILES[@]}"
@@ -109,6 +120,10 @@ pin_bases() {
             fi
         fi
     done
+    if [ "$check" = 1 ] && [ "$DRY" = 0 ]; then
+        [ "$mismatch" = 0 ] || die "base digests differ from what this host resolves: stop and find out why (docs/IMAGE_BUILD.md, step 4)"
+        ok "every pinned base digest equals the one this host resolves independently"
+    fi
     if [ "$write" = 1 ] && [ "$DRY" = 0 ]; then
         git --no-pager diff --stat -- "${BASE_FILES[@]}"
         if grep -n "$ZERO" "${BASE_FILES[@]}"; then die "all-zero placeholders remain"; fi

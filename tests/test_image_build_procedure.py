@@ -75,6 +75,22 @@ def test_pin_bases_writes_only_the_placeholders(tree):
     assert "postgres:16 is pinned to another digest" in r.stdout and "prom/prometheus:v3.5.0 is pinned" not in r.stdout
 
 
+def test_pin_bases_check_confirms_every_digest_independently(tree):
+    """Host B (step 4): every pinned digest must equal what this host resolves, placeholders included."""
+    t, _ = tree
+    r = run(tree, "pin-bases", "--check")
+    assert r.returncode != 0 and "MISMATCH" in r.stderr and "python:3.12-slim-bookworm" in r.stderr
+    assert run(tree, "pin-bases", "--write").returncode == 0
+    r = run(tree, "pin-bases", "--check")                 # postgres:16 is still pinned to another digest
+    assert r.returncode != 0 and "postgres:16" in r.stderr and "python:3.12" not in r.stderr
+    compose = t / "deploy/docker-compose.prod.yml"
+    compose.write_text(compose.read_text().replace(
+        "8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084", "4" * 64))
+    r = run(tree, "pin-bases", "--check")
+    assert r.returncode == 0 and "equals the one this host resolves" in r.stdout, r.stderr
+    assert run(tree, "pin-bases", "--bogus").returncode != 0
+
+
 def test_build_needs_the_committed_manifest(tree):
     t, env = tree
     assert run(tree, "pin-bases", "--write").returncode == 0

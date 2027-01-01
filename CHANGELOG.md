@@ -30,6 +30,9 @@
 - Image build and verification procedure (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`),
   `browser-manifest compare` and `check-expected`. **Not yet carried out**: SEC-06 / FR-07 stay open.
 - Wildcard scopes checked against the full, pinned Public Suffix List (RV-02).
+- `docs/IMAGE_BUILD.md` states the exact blocker (the Claude workspace's proxy rejects the Docker Hub hosts with
+  HTTP 403, workspace network policy) and the external build-host procedure: prerequisites, the exact pinned
+  inputs, a command summary and the required evidence; `pin-bases --check` confirms the base digests on host B.
 - Docs: installation, deployment, configuration reference, administrator and user manuals, troubleshooting,
   backup and recovery, incident response, security policy, upgrade, monitoring.
 - Health score version 3 unchanged; history does not compare scores of different versions.

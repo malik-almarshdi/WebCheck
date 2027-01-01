@@ -62,10 +62,11 @@ root filesystem is read-only at run time) and removes pip. The final stage copie
 the accounts, sets `USER`, a `HEALTHCHECK` and OCI labels (`org.opencontainers.image.*`: title, version, revision,
 created, source, licence, base image).
 
-* **Base image digest.** `python:3.12-slim-bookworm@sha256:000…000` is a **placeholder**: Docker Hub could not be
-  reached where these files were written, so no digest could be read and no image was built. Replace it in both
-  Dockerfiles (same digest) after reviewing the image, and the nginx and Prometheus placeholders in the compose
-  file. `docker buildx imagetools inspect <image> --format '{{json .Manifest.Digest}}'` prints a digest.
+* **Base image digest.** `python:3.12-slim-bookworm@sha256:000…000` is a **placeholder**: where these files were
+  written, the Claude workspace's proxy rejects the Docker Hub hosts with HTTP 403 (workspace network policy), so no digest could be read and no image was built (`docs/IMAGE_BUILD.md`, "Why the
+  images are not built in the Claude workspace"). It and the nginx and Prometheus placeholders are filled on an
+  external build host with `deploy/scripts/build-images.sh pin-bases --write` and confirmed on a second one with
+  `pin-bases --check` (`docs/IMAGE_BUILD.md`, steps 2 and 4).
 * **Worker image and the browser (SEC-06).** `requirements-worker-lock.txt` pins Playwright 1.63.0 and its
   dependencies by hash; `python -m playwright install chromium` downloads the build Playwright expects; the build
   then writes, or verifies against `deploy/browser/browser-manifest.json` when committed, the manifest
@@ -147,7 +148,7 @@ CLONE_NEWNS, CLONE_NEWPID, CLONE_NEWNET, one `pivot_root` and one `chroot`).
 
 Verification recorded where these files were written (Docker 29.9.3, kernel 6.18, cgroup v1, seccomp, no AppArmor),
 using a local image made from the build host's own Python, Playwright 1.63.0 and Chromium (the real images could
-not be built: no Docker Hub):
+not be built: the Claude workspace's proxy rejects the Docker Hub hosts with HTTP 403 (workspace network policy)):
 * `docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.browser.yml run --rm --no-deps worker
   ...` with exactly the override's settings: effective and bounding capabilities `0x1e3` (the six above),
   `NoNewPrivs 1`, seccomp mode 2; browser isolation and engine tests: **17 passed** (the manifest check was active).
@@ -279,8 +280,7 @@ of the demo shop with the browser enabled in that staging environment (OPERATION
 
 ## What was not verified, and why
 
-* **No image was built or pulled** (Docker Hub unreachable); the base, nginx and Prometheus digests are
-  placeholders. The Dockerfiles' steps were exercised separately: the locks install with `--require-hashes
+* **No image was built or pulled**: the Claude workspace's proxy rejects the Docker Hub hosts with HTTP 403 (workspace network policy). The base, nginx and Prometheus digests are placeholders. The Dockerfiles' steps were exercised separately: the locks install with `--require-hashes
   --only-binary=:all:` on Python 3.12 and 3.13, the manifest write/verify/compare/check-expected, gunicorn with the
   production app. The build is to be done with `docs/IMAGE_BUILD.md` (`deploy/scripts/build-images.sh`).
 * **Verified with the real tools** (`deploy/scripts/check-deploy-configs.sh`, also a CI job; each tool at a pinned

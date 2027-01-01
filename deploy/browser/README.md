@@ -23,4 +23,5 @@ builds"). A recording image carries `/etc/webcheck/UNPINNED-BROWSER` and must no
 Until a reviewed manifest is committed, SEC-06 is only partly fixed: Python dependencies are hash-locked and
 the installed browser is checked against the manifest at run time, but the first download itself is not
 pinned to a reviewed hash. The manifest is not committed in this repository because the development
-workspace's browser install differs from a clean image build and container registries were unreachable.
+workspace's browser install differs from a clean image build, and in that workspace the Claude workspace's proxy rejects the Docker Hub hosts with HTTP 403 (workspace network policy), so no image can
+be built there. It is to be recorded on two external build hosts (`docs/IMAGE_BUILD.md`).

@@ -5,9 +5,37 @@ also the only way to close the open Medium finding **SEC-06 / FR-07**: the Chrom
 pages must be pinned to a manifest that was **recorded by a clean image build, corroborated by a second
 independent build, and reviewed by a second person**.
 
-> **Status:** the procedure and its tooling are ready, and every step that does not need Docker has been tested.
-> **The images have not been built yet.** The workspace where this was written cannot reach Docker Hub. Until the
-> steps below have been carried out and their evidence committed, **SEC-06 / FR-07 stays "partly fixed"**.
+> **Status: SEC-06 / FR-07 are OPEN (Medium, "partly fixed").** The procedure and its tooling are ready, and every
+> step that does not need Docker has been tested. **The images have not been built.** They cannot be built in the
+> Claude workspace where WebCheck is developed: **the workspace's outbound proxy rejects the Docker Hub hosts with
+> HTTP 403, because of the workspace's network policy** (details below). The build must be done on two external
+> build hosts with this procedure. Until it has been carried out and its evidence committed, SEC-06 / FR-07 stay
+> open.
+
+## Why the images are not built in the Claude workspace
+
+Checked on 2027-01-01 (04:22, UTC+03:00). Every outbound HTTPS connection from the workspace goes through a local
+proxy (`HTTPS_PROXY=http://127.0.0.1:42665`) that enforces the workspace's network policy:
+
+| Check | Result |
+|---|---|
+| `docker --version`, `dockerd --version` | 29.9.3: client and engine installed |
+| `docker info` (engine started in the workspace) | running, overlayfs, cgroup v1, `HTTPS Proxy: http://127.0.0.1:42665` |
+| `getent ahosts registry-1.docker.io` / `auth.docker.io` | exit 2: no local DNS answer (the proxy resolves names itself; `pypi.org`, `github.com` answer) |
+| `curl https://registry-1.docker.io/v2/` | `CONNECT tunnel failed, response 403` |
+| `curl "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull"` | `CONNECT tunnel failed, response 403` |
+| `curl https://production.cloudflare.docker.com/` (layer downloads) | `CONNECT tunnel failed, response 403` |
+| the proxy's own report for those three hosts | `connect_rejected, HTTP 403 (this session's network settings don't allow this host)` |
+| `curl https://pypi.org/simple/` (control) | HTTP 200: the proxy itself works |
+| `docker pull python:3.12-slim-bookworm` | `Forbidden (agent proxy: no rule or network setting allows this host)` |
+| `~/.docker/config.json` | absent: no credentials involved (official images are pulled anonymously) |
+
+So the cause is **network policy**: not a missing Docker runtime, and not authentication. No other build tool
+(buildah, podman, kaniko, BuildKit's `buildctl`) is installed, and any of them would need the same base images.
+The workspace's restrictions are **not** to be worked around: no mirror registries, no other relays, no
+hand-made base images (they would not be the pinned official images this procedure verifies). Even with Docker Hub
+allowed, processes inside a workspace build could not use the proxy without extra certificate layers in the
+images, so the real build belongs on ordinary external hosts.
 
 Everything is driven by `deploy/scripts/build-images.sh`. Every step can be shown first with `--dry-run`, which
 prints the exact Docker commands without running them:
@@ -16,11 +44,12 @@ prints the exact Docker commands without running them:
 deploy/scripts/build-images.sh --dry-run verify
 ```
 
-## What you need
+## The external build hosts: prerequisites
 
-* **Two build hosts** (A and B), Linux x86_64, run by different people or at least on different networks. Each
-  needs Docker 24 or later with buildx, git, `sha256sum`, `openssl` and `python3`.
-* Network access, on both hosts, to:
+* **Two build hosts** (A and B), Linux x86_64, run by different people or at least on different networks, **not**
+  the Claude workspace and not behind the same proxy or mirror. Each needs Docker 24 or later with buildx, git,
+  `sha256sum`, `openssl` and `python3`, about 15 GB of free disk, and a user allowed to run `docker`.
+* Direct outbound HTTPS (port 443), without a TLS-intercepting proxy or registry mirror, on both hosts, to:
   * Docker Hub (`registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`);
   * PyPI (`files.pythonhosted.org`): wheels only, each checked against `requirements-*-lock.txt`;
   * Playwright's browser download hosts (`cdn.playwright.dev`, `playwright.download.prss.microsoft.com`: the two
@@ -32,7 +61,40 @@ deploy/scripts/build-images.sh --dry-run verify
 * Optional, but recommended: `trivy` (free, open source) for an image vulnerability scan (step 7).
 * A **reviewer**: a second person who did not run the builds (step 9).
 
+Check each host before starting (none of these changes anything):
+
+```sh
+docker version --format 'client {{.Client.Version}}, engine {{.Server.Version}}'   # 24 or later
+docker buildx version
+git --version && python3 --version && sha256sum --version | head -1 && openssl version
+env | grep -i _proxy                                          # should be empty, or a proxy you trust
+docker buildx imagetools inspect python:3.12-slim-bookworm --format '{{json .Manifest.Digest}}'   # reaches Docker Hub
+curl -sS -o /dev/null -w '%{http_code}\n' https://files.pythonhosted.org/                # any HTTP status: reachable
+curl -sS -o /dev/null -w '%{http_code}\n' https://cdn.playwright.dev/                     # any HTTP status: reachable
+```
+
 Nothing in this procedure pushes an image or deploys anything.
+
+## Exact pinned inputs (at commit `51fd373`)
+
+The build must reproduce exactly these inputs. Anything marked "to be pinned" is resolved in step 2 on host A and
+confirmed independently in step 4 on host B; it is **not** known yet, because the workspace's proxy rejects the Docker Hub hosts
+(HTTP 403).
+
+| Input | Where it is pinned | Value |
+|---|---|---|
+| `postgres:16` (database, backup client) | `deploy/docker-compose.prod.yml`, `.github/workflows/ci.yml` | `sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084` (recorded by CI, 2026-12-29) |
+| `python:3.12-slim-bookworm` (both images' base) | `deploy/Dockerfile`, `deploy/Dockerfile.worker` | **to be pinned** (all-zero placeholder) |
+| `nginx:1.28-alpine` (proxy) | `deploy/docker-compose.prod.yml` | **to be pinned** (all-zero placeholder) |
+| `prom/prometheus:v3.5.0` (monitoring) | `deploy/docker-compose.prod.yml` | **to be pinned** (all-zero placeholder) |
+| Python dependencies, web | `requirements-lock.txt` (hashes for every wheel) | file SHA-256 `6b26c00bdea73885d9daee9aa6dc6ef9a0dcda8c20dfbdd8408b240b7fa35eeb` |
+| Python dependencies, worker | `requirements-worker-lock.txt` | file SHA-256 `ddf447894f5655c86d098be9be91262ab9b8cbac5dd4765dfde0bd472789614b` |
+| Playwright | `requirements-worker-lock.txt` | `playwright==1.63.0` (hash-locked wheel) |
+| Chromium, headless shell | Playwright 1.63.0's `browsers.json`, inside that wheel | revision `1243`, browser version `153.0.8010.12` (both) |
+| Chromium files | `deploy/browser/browser-manifest.json` | **to be recorded** (steps 3 to 5) |
+
+The lock-file hashes change whenever the locks are reviewed and updated; check them against the commit you build
+(`sha256sum requirements-lock.txt requirements-worker-lock.txt`).
 
 ## Step 1: preflight (host A)
 
@@ -58,7 +120,7 @@ git commit -am "Pin base image digests" && git push
   `deploy/docker-compose.prod.yml`. A digest that is already pinned but differs upstream is reported, never
   replaced. Review that upstream change separately.
 * Before committing, check on Docker Hub that each image is the official one: `library/python`, `library/nginx`,
-  `prom/prometheus`.
+  `prom/prometheus`. Keep the `pin-bases` output for the evidence (step 10).
 
 The recording build and the production build both refuse to run while a placeholder remains.
 
@@ -91,8 +153,13 @@ On host B, check out **the same commit** (with the pinned bases from step 2), th
 
 ```sh
 deploy/scripts/build-images.sh preflight
+deploy/scripts/build-images.sh pin-bases --check        # every pinned digest must equal what host B resolves
 deploy/scripts/build-images.sh record /tmp/record-B
 ```
+
+`pin-bases --check` resolves each base image on host B, independently of host A, and stops on any difference
+(`MISMATCH`). Do it soon after step 2: tags such as `python:3.12-slim-bookworm` are rebuilt upstream from time to
+time, and a new upstream digest is a reason to stop and find out, not to carry on.
 
 Copy `/tmp/record-B/manifest.json` to host A (or the other way round). Then, on either host:
 
@@ -224,6 +291,36 @@ Add to `deploy/browser/BUILD-RECORD.md`:
 Then commit `deploy/browser/BUILD-RECORD.md` on top of the manifest commit from step 5, and push both in a PR that
 the reviewer approves. (`.dockerignore` keeps `BUILD-RECORD.md` out of the build context, so the record commit changes
 nothing that is in the images, which stay exactly the labelled manifest commit.)
+
+## Summary: every verification command, in order
+
+| Step | Host | Command | Must show |
+|---|---|---|---|
+| 1 | A | `deploy/scripts/build-images.sh preflight` | `OK: preflight` |
+| 2 | A | `deploy/scripts/build-images.sh pin-bases --write`, review, commit | `OK: base digests written`, no zeros left |
+| 3 | A | `deploy/scripts/build-images.sh record /tmp/record-A` | `summary.txt` starts with `OK: the manifest records the Playwright pinned` |
+| 4 | B | `deploy/scripts/build-images.sh pin-bases --check` | `OK: every pinned base digest equals the one this host resolves independently` |
+| 4 | B | `deploy/scripts/build-images.sh record /tmp/record-B` | as step 3 |
+| 4 | A or B | `deploy/scripts/build-images.sh compare /tmp/record-A/manifest.json /tmp/record-B/manifest.json` | identical; equal content SHA-256 |
+| 5 | A | `deploy/scripts/build-images.sh adopt /tmp/record-A/manifest.json`, commit locally | manifest committed |
+| 6 | A | `deploy/scripts/build-images.sh build` | both images built; the worker's manifest check passed |
+| 7 | A | `deploy/scripts/build-images.sh verify` | `OK: image verification passed`, with both negative checks failing for the stated reason |
+| 8 | staging | `docs/INSTALL.md` and the list in step 8 | each item passed |
+| 10 | A | `deploy/scripts/build-images.sh record-evidence deploy/browser/BUILD-RECORD.md` | the record written |
+
+## Required evidence
+
+Commit all of this in `deploy/browser/BUILD-RECORD.md` (step 10), or attach it to the PR that adds it:
+
+1. the `pin-bases --write` output (host A) and the `pin-bases --check` output (host B);
+2. both hosts' `host.txt` (host name, Docker version, time, commit) and `summary.txt` (`check-expected`);
+3. the `compare` output, with both content SHA-256 values;
+4. the `build` and `verify` output, in full, including both negative checks;
+5. the `trivy` output, if it was run, and how any finding was handled;
+6. the staging results (step 8);
+7. the reviewer's name, and the date of the review (step 9);
+8. the commits: the digest commit (step 2), the manifest commit (step 5), which is the images' revision label, and
+   the record commit (step 10).
 
 ## When SEC-06 / FR-07 may be marked fixed
 
