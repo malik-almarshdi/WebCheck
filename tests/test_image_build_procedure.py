@@ -100,6 +100,20 @@ def test_pin_bases_check_confirms_every_digest_independently(tree):
     w.write_text(w.read_text() + "FROM python:3.12-slim-bookworm AS extra\n")
     r = run(tree, "pin-bases", "--check")
     assert r.returncode != 0 and "UNPINNED" in r.stderr and "AS extra" in r.stderr, r.stderr
+    w.write_text(w.read_text().replace("FROM python:3.12-slim-bookworm AS extra\n", ""))
+    assert run(tree, "pin-bases", "--check").returncode == 0
+    # review SR-14: a bare tag next to a pinned one on the same line (here in a trailing comment after it)
+    c = t / "deploy/docker-compose.prod.yml"
+    text = c.read_text()
+    pinned = "nginx:1.28-alpine@sha256:" + "2" * 64
+    assert pinned in text
+    c.write_text(text.replace("image: " + pinned, "image: nginx:1.28-alpine  # was " + pinned, 1))
+    r = run(tree, "pin-bases", "--check")
+    assert r.returncode != 0 and "UNPINNED" in r.stderr and "image: nginx:1.28-alpine" in r.stderr, r.stderr
+    c.write_text(text.replace("image: " + pinned, "image: " + pinned + " nginx:1.28-alpine", 1))
+    r = run(tree, "pin-bases", "--check")
+    assert r.returncode != 0 and "UNPINNED" in r.stderr, r.stderr
+    c.write_text(text)
     assert run(tree, "pin-bases", "--bogus").returncode != 0
 
 

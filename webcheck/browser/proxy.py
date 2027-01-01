@@ -20,6 +20,7 @@ which the proxy does not see).
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import logging
 import os
@@ -175,8 +176,18 @@ class EgressProxy:
     """One proxy per browser run. ``start()`` listens on ``socket_path``; ``stop()`` closes everything."""
 
     def __init__(self, socket_path: str, policy: EgressPolicy, limits: Limits | None = None, resolver=None,
-                 socket_owner: tuple[int, int] | None = None):
+                 socket_owner: tuple[int, int] | None = None, signin_lock: tuple[str, int] | None = None,
+                 unlock_token: str | None = None):
+        """``signin_lock`` (review SR-12/SR-13): while a form-login password is in the browser, only this
+        (host, port), the target's, may be reached, whatever channel the page uses (beacons, keep-alive requests on
+        page close, a worker's WebSocket...), refused before any DNS lookup. The child lifts it with
+        ``unlock_token``, which it alone knows (from its job file, which page content cannot read), once its own
+        guard is lifted; if it never does, the run stays on the target (fails closed)."""
+        if signin_lock is not None and (not unlock_token or len(unlock_token) < 32):
+            raise ValueError("a sign-in lock needs an unlock token of at least 32 characters")
         self.socket_path, self.policy = socket_path, policy
+        self._signin = (signin_lock[0].lower().rstrip("."), int(signin_lock[1])) if signin_lock else None
+        self._unlock_token = unlock_token
         self.limits = limits or Limits()
         self.resolver = resolver or default_resolver
         self.socket_owner = socket_owner
@@ -292,6 +303,19 @@ class EgressProxy:
                 await self._reply(writer, 400, "malformed request line")
                 return
             method, target, version = parts
+            if method == "WEBCHECK-UNLOCK":               # the child lifts the sign-in lock (review SR-12)
+                token = ""
+                for line in lines[1:]:
+                    name, _, value = line.partition(":")
+                    if name.strip().lower() == "x-webcheck-token":
+                        token = value.strip()
+                ok = bool(self._unlock_token) and hmac.compare_digest(token.encode(), self._unlock_token.encode())
+                if ok:
+                    self._signin = None
+                self._event(host=None, port=None, method="WEBCHECK-UNLOCK", allowed=ok,
+                            reason="sign-in lock lifted" if ok else "sign-in unlock refused: wrong token")
+                await self._reply(writer, 200 if ok else 403, "unlocked" if ok else "refused")
+                return
             if method == "CONNECT":
                 host, port = split_authority(target)
                 if host is None or port is None:
@@ -384,6 +408,11 @@ class EgressProxy:
         if is_metadata_host(host):
             self._event(host=host, port=port, method=method, allowed=False,
                         reason="cloud metadata services are never allowed")
+            return None
+        lock = self._signin
+        if lock is not None and (host.lower().rstrip("."), int(port)) != lock:     # review SR-12/SR-13
+            self._event(host=host, port=port, method=method, allowed=False, kind="signin_lock",
+                        reason="a sign-in is in progress: only the target origin may be reached")
             return None
         early = getattr(self.policy, "refuse_before_resolving", lambda h: None)(host)
         if early is not None:                              # SR-03: no DNS lookup for a refused name

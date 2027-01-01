@@ -213,6 +213,9 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
     from webcheck.browser.relay import Relay
     relay = Relay(os.path.join(os.path.dirname(run_dir), "ctl", "proxy.sock")).start()   # run_dir is .../work
     secrets = [s for s in job.get("secrets", []) if isinstance(s, str) and len(s) >= 4]
+    job["_relay_port"] = relay.port                  # for the sign-in unlock (in memory only)
+    if job.get("egress_unlock_token"):
+        secrets.append(str(job["egress_unlock_token"]))   # never in any result
     cred: dict = {}
     if job.get("stdin_secrets"):
         try:
@@ -525,6 +528,20 @@ def _backslash_in_authority(url: str) -> bool:
     return "\\" in rest[:end] or "\\" in s[:i]
 
 
+def _egress_unlock(job: dict) -> bool | None:
+    """Lift the egress proxy's sign-in lock, through the relay, with the one-time token from the job file. None if
+    the run has no lock."""
+    token, port = job.get("egress_unlock_token"), job.get("_relay_port")
+    if not token or not port:
+        return None
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), 5) as s:
+            s.sendall(f"WEBCHECK-UNLOCK /signin HTTP/1.1\r\nX-WebCheck-Token: {token}\r\n\r\n".encode())
+            return s.recv(64).startswith(b"HTTP/1.1 200")
+    except OSError:
+        return False
+
+
 def _same_origin(url: str, origin: str) -> bool:
     """Both parse, and to the same origin: an unparsable address ("") never matches, not even another one."""
     a = _origin(url)
@@ -718,9 +735,16 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
             out["popups_closed"] = len(popups)
         if left:                                 # fails closed: the guard is kept for the rest of the run
             out["guard_kept"] = f"{len(left)} page(s) opened during sign-in could not be closed"
-        elif guard is not None:
-            guard_on[0] = False
-            context.unroute("**/*", guard)
+        else:
+            if guard is not None:
+                guard_on[0] = False
+                context.unroute("**/*", guard)
+            # review SR-12/SR-13: the egress proxy allowed only the target origin during the sign-in, covering what
+            # the browser's routes do not see (beacons and keep-alive requests on page close, a worker's
+            # WebSocket); lifted now, the same moment as the guard. Kept (only the target) if it fails.
+            unlocked = _egress_unlock(job)
+            if unlocked is not None:
+                out["egress_unlocked"] = unlocked
         if blocked:
             out["blocked_cross_origin"] = blocked[:10]
     return out

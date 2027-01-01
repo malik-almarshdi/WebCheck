@@ -265,6 +265,23 @@ def host_root_refusal(environ=None, euid: int | None = None, uid_map: str = "/pr
             "accept the risk")
 
 
+def signin_lock_for(job: dict, secret_input: dict | None) -> tuple[tuple[str, int] | None, str | None]:
+    """Review SR-12/SR-13: a form-login run starts with the egress proxy allowing only the target origin; the child
+    lifts that with a one-time token once its sign-in guard is lifted. Other credentials add nothing to a form."""
+    if not secret_input or secret_input.get("kind") != "form_login":
+        return None, None
+    import secrets as _secrets
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(str(job.get("target_origin") or ""))
+        host, port = (p.hostname or "").lower().rstrip("."), p.port or (443 if p.scheme == "https" else 80)
+    except ValueError:
+        host, port = "", 0
+    if not host:                                  # no target: nothing may be reached until the child unlocks
+        host, port = "invalid.", 0
+    return (host, port), _secrets.token_urlsafe(32)
+
+
 class BrowserRunner:
     def __init__(self, browser_user: str = "wcbrowser", browsers_path: str | None = None,
                  timeout_seconds: float = 180.0, base_dir: str | None = None, limits: Limits | None = None):
@@ -397,9 +414,13 @@ class BrowserRunner:
             os.mkdir(ctl, 0o711)
             os.chmod(ctl, 0o711)
             sock = os.path.join(ctl, "proxy.sock")
-            proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident)
+            lock, token = signin_lock_for(job, secret_input)
+            proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident,
+                                signin_lock=lock, unlock_token=token)
             proxy.start()
             job = {**job, "socket": "ctl/proxy.sock", "stdin_secrets": secret_input is not None}
+            if token:                                 # only the child reads job.json (0600); page content cannot
+                job["egress_unlock_token"] = token
             job_path = os.path.join(work, "job.json")
             with open(job_path, "w", encoding="utf-8") as f:
                 json.dump(job, f)

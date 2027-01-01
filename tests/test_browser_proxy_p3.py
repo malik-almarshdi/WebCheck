@@ -367,3 +367,59 @@ def test_in_scope_and_public_third_party_names_are_still_resolved(proxy_for):
             break
         time.sleep(0.05)
     assert {"app.example", "cdn.example"} <= set(asked), asked
+
+
+# ---- review SR-12/SR-13: the sign-in lock -----------------------------------------------------------------------
+def test_signin_lock_allows_only_the_target_until_unlocked(proxy_for, tmp_path):
+    asked = []
+
+    async def resolve(host, port):
+        asked.append(host)
+        return ["93.184.216.34"]
+    token = "t" * 40
+    p = EgressProxy(str(tmp_path / "lock.sock"), EgressPolicy(scope=("app.example",), third_party="public",
+                                                              production=True),
+                    resolver=resolve, signin_lock=("app.example", 443), unlock_token=token)
+    p.start()
+    try:
+        r = _send(p, b"CONNECT cdn.example:443 HTTP/1.1\r\n\r\n")          # public third party: refused while locked
+        assert _status(r) == 403 and asked == []
+        r = _send(p, b"CONNECT app.example:8443 HTTP/1.1\r\n\r\n")         # the target host on another port
+        assert _status(r) == 403 and asked == []
+        r = _send(p, b"POST http://cdn.example/beacon HTTP/1.1\r\nHost: cdn.example\r\nContent-Length: 2\r\n\r\npw")
+        assert _status(r) == 403 and asked == []                          # plain HTTP too
+        assert _status(_send(p, b"WEBCHECK-UNLOCK /signin HTTP/1.1\r\nX-WebCheck-Token: wrong\r\n\r\n")) == 403
+        assert _status(_send(p, b"WEBCHECK-UNLOCK /signin HTTP/1.1\r\n\r\n")) == 403
+        assert _status(_send(p, b"CONNECT cdn.example:443 HTTP/1.1\r\n\r\n")) == 403   # still locked
+        _send(p, b"CONNECT app.example:443 HTTP/1.1\r\n\r\n", read=False)             # the target is resolved
+        assert _status(_send(p, f"WEBCHECK-UNLOCK /signin HTTP/1.1\r\nX-WebCheck-Token: {token}\r\n\r\n"
+                             .encode())) == 200
+        _send(p, b"CONNECT cdn.example:443 HTTP/1.1\r\n\r\n", read=False)             # unlocked: policy decides
+        import time
+        for _ in range(50):
+            if "cdn.example" in asked:
+                break
+            time.sleep(0.05)
+        assert asked[:1] == ["app.example"] and "cdn.example" in asked, asked
+        reasons = [e["reason"] for e in p.summary()["events"]]
+        assert reasons.count("a sign-in is in progress: only the target origin may be reached") == 4
+        assert "sign-in unlock refused: wrong token" in reasons and "sign-in lock lifted" in reasons
+        assert token not in repr(p.summary())
+    finally:
+        p.stop()
+
+
+def test_a_signin_lock_needs_a_strong_token(tmp_path):
+    with pytest.raises(ValueError):
+        EgressProxy(str(tmp_path / "x.sock"), EgressPolicy(scope=("a.example",)), signin_lock=("a.example", 443),
+                    unlock_token="short")
+
+
+def test_only_form_logins_get_a_lock():
+    from webcheck.browser.runner import signin_lock_for
+    job = {"target_origin": "https://App.example:8443"}
+    lock, token = signin_lock_for(job, {"kind": "form_login", "password": "x"})
+    assert lock == ("app.example", 8443) and len(token) >= 32
+    assert signin_lock_for(job, {"kind": "bearer_token", "token": "x"}) == (None, None)
+    assert signin_lock_for(job, None) == (None, None)
+    assert signin_lock_for({}, {"kind": "form_login"})[0] == ("invalid.", 0)

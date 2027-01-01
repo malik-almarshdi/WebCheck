@@ -453,6 +453,14 @@ GUARD_SCRIPTS = {
                               "encodeURIComponent(pw)); } catch (e) {} setTimeout(function () { "
                               "document.getElementById('f').submit(); }, 1000);",
     "session_storage_later": "sessionStorage.setItem('k', pw);",
+    # review SR-12: a beacon and a keep-alive request sent as the page goes away (the browser's routes do not see
+    # them; the egress proxy's sign-in lock does)
+    "unload_beacon_elsewhere": "window.addEventListener('pagehide', function () { navigator.sendBeacon("
+                               "'OTHER/beacon', 'pw=' + pw); fetch('OTHER/keepalive', {method: 'POST', body: pw, "
+                               "keepalive: true, mode: 'no-cors'}); });",
+    # review SR-13: a dedicated worker's WebSocket (Playwright's WebSocket routing does not reach workers)
+    "worker_ws_elsewhere": "new Worker(URL.createObjectURL(new Blob([\"try { new WebSocket('OTHERWS/worker_ws?pw=\" "
+                           "+ encodeURIComponent(pw) + \"'); } catch (e) {}\"], {type: 'text/javascript'})));",
 }
 
 
@@ -572,6 +580,7 @@ def test_form_login_credential_stays_on_the_target_origin(case):
             assert login.get("popups_closed", 0) >= 1 and not login.get("guard_kept"), login
         elif case in GUARD_SCRIPTS:
             assert login["ok"] is True, login
+            assert login.get("egress_unlocked") is True, login          # the sign-in lock was lifted afterwards
             if case == "session_storage_later":            # the later page ran, but had no password to send
                 assert any(m == "POST" for m, _, _ in got["other"]), got["other"]
             else:
@@ -588,6 +597,7 @@ def test_form_login_credential_stays_on_the_target_origin(case):
                 assert login.get("blocked_cross_origin"), login
         elif case == "control":
             assert login["ok"] is True and any(m == "POST" and secret in b for m, _, b in got["target"])
+            assert login.get("egress_unlocked") is True, login
         elif case == "form_posts_elsewhere":
             assert login["ok"] is False and not any(m == "POST" for m, _, _ in got["other"])
             assert any("POST http://localhost" in b for b in login.get("blocked_cross_origin", [])), login

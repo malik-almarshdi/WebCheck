@@ -108,15 +108,21 @@ pin_bases() {
     for ref in "${BASES[@]}"; do
         if [ "$DRY" = 1 ]; then d="sha256:<digest of $ref>"; else d=$(digest_of "$ref"); fi
         [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$DRY" = 1 ] || die "no digest for $ref (got '$d')"
-        current=$(grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${BASE_FILES[@]}" | sort -u | tr '\n' ' ')
+        current=$({ grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${BASE_FILES[@]}" || true; } | sort -u | tr '\n' ' ')
         echo "$ref -> $d   (in the files: ${current:-not used})"
         if [ "$check" = 1 ] && [ "$DRY" = 0 ]; then
             local all unpinned
             all=$({ grep -ho "$ref@sha256:[0-9a-f]\{64\}" "${CHECK_FILES[@]}" || true; } | sort -u | tr '\n' ' ')
             # review SR-10: every use outside comments must carry a digest; a bare tag would build from whatever
             # the tag points at
-            unpinned=$(grep -Hn "$ref" "${CHECK_FILES[@]}" | grep -vE "^[^:]+:[0-9]+:[[:space:]]*#" \
-                | grep -vE "$ref@sha256:[0-9a-f]{64}" || true)
+            # (review SR-14: comments are cut off first, whole-line or trailing, and then every occurrence on the
+            # line is looked at, so a pinned copy elsewhere on the same line does not hide a bare one)
+            unpinned=$(for f in "${CHECK_FILES[@]}"; do
+                sed -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*#.*$//' "$f" | { grep -n "$ref" || true; } | while IFS= read -r l; do
+                    bare=$(grep -o "${ref}[^[:space:]\"',]*" <<<"${l#*:}" | grep -vxE "$ref@sha256:[0-9a-f]{64}" || true)
+                    [ -z "$bare" ] || echo "$f:$l"
+                done
+            done)
             if [ "$all" != "$ref@$d " ]; then
                 echo "  MISMATCH: the files pin ${all:-nothing}; this host resolves $ref@$d" >&2
                 mismatch=1

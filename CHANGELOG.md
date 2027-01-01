@@ -32,8 +32,10 @@
 - Wildcard scopes checked against the full, pinned Public Suffix List (RV-02).
 - Sign-in guard on the whole browser context: while the password is in the form nothing goes to another origin
   (pop-ups, dedicated workers, subresources, WebSockets included); pop-ups are closed before the guard is lifted;
-  service and shared workers are removed from pages; the egress proxy refuses out-of-scope names before any DNS
-  lookup (review SR-01..SR-10). Not covered: a password kept in local storage, IndexedDB or a cookie.
+  service and shared workers are removed from pages; during the sign-in the egress proxy itself allows only the
+  target origin (beacons and keep-alive requests on page close, a worker's WebSocket), lifted by the child with a
+  one-time token; out-of-scope names are refused before any DNS lookup (review SR-01..SR-16). Not covered: a
+  password a script keeps in storage or a cookie of the target origin and sends from a later page.
 - NR-09: origins compared in one normalised form; a malformed origin matches nothing.
 - `docs/IMAGE_BUILD.md` states the exact blocker (the Claude workspace's proxy rejects the Docker Hub hosts with
   HTTP 403, workspace network policy) and the external build-host procedure: prerequisites, the exact pinned
