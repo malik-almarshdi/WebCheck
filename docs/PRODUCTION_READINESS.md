@@ -97,7 +97,7 @@ operating organisation:
 * The sign-in guard now covers the whole browser context (pop-ups, dedicated workers, subresources and WebSockets),
   the egress proxy allows only the target origin for the whole sign-in (beacons, keep-alive requests, a worker's
   WebSocket), out-of-scope names are refused before any DNS lookup, and NR-09 is fixed (one normalised origin form; a malformed
-  origin matches nothing). Review SR-01..SR-20. Not covered, and documented: a password a script keeps in storage
+  origin matches nothing). Review SR-01..SR-24. Not covered, and documented: a password a script keeps in storage
   or a cookie of the target origin and sends from a later page.
 * The image-build blocker is stated exactly (the Claude workspace's proxy rejects the Docker Hub hosts with HTTP
   403), with the external build-host procedure and its required evidence in `docs/IMAGE_BUILD.md`.

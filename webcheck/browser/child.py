@@ -245,17 +245,22 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
                 result["login"] = _authenticate(signin_ctx, job, cred, out_dir, secrets)
                 state = None
                 if result["login"].get("ok"):
-                    try:
-                        state = signin_ctx.storage_state()
+                    try:                                       # review SR-21: IndexedDB too (Firebase keeps sessions there)
+                        state = signin_ctx.storage_state(indexed_db=True)
                     except Exception:                          # noqa: BLE001 - signed in without state
                         state = None
+                closed = False
                 try:
                     signin_ctx.close()
+                    closed = True
                 except Exception:                              # noqa: BLE001
                     pass
-                unlocked = _egress_unlock(job)       # SR-12: only now may anything but the target be reached
-                if unlocked is not None:
-                    result["login"]["egress_unlocked"] = unlocked
+                if closed:                           # SR-12: only now may anything but the target be reached
+                    unlocked = _egress_unlock(job)
+                    if unlocked is not None:
+                        result["login"]["egress_unlocked"] = unlocked
+                else:                                # review SR-22: fails closed, the run stays on the target
+                    result["login"]["egress_unlocked"] = False
                 session_init = result["login"].pop("_session_init", None)
                 cred = {}                                           # not kept for the rest of the run
                 context = _new_context(browser, job, api_calls, secrets, storage_state=state)
@@ -765,7 +770,8 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         if popups:
             out["popups_closed"] = len(popups)
         if left:                                 # fails closed: the guard is kept for the rest of the run
-            out["guard_kept"] = f"{len(left)} page(s) opened during sign-in could not be closed"
+            out["guard_kept"] = (f"{len(left)} page(s) opened during sign-in could not be closed; they are discarded "
+                                 "with the sign-in context")
         elif guard is not None:
             # (the egress proxy's sign-in lock, SR-12/SR-13, is lifted by the caller, once this whole context,
             # with anything of the sign-in still in flight, is closed: SR-17)
