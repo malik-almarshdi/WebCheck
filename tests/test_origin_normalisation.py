@@ -113,8 +113,54 @@ def test_a_password_equal_to_a_key_name_wipes_nothing(pw):
     assert out == state and dropped == 0 and not wiped
 
 
-def test_a_password_outside_the_known_places_carries_nothing():
+def test_a_password_in_a_database_name_carries_nothing():
     from webcheck.browser.child import _without_secret
     pw = "Pw-Ex4mple/secret"
-    out, n, wiped = _without_secret({"cookies": [{"name": "a", "value": "b"}], "origins": [{"origin": pw}]}, [pw])
+    state = {"cookies": [{"name": "a", "value": "b"}],
+             "origins": [{"origin": "https://a.example", "localStorage": [],
+                          "indexedDB": [{"name": "db-" + pw, "stores": [{"name": "s", "records": []}]}]}]}
+    out, n, wiped = _without_secret(state, [pw])
     assert out == {"cookies": [], "origins": []} and wiped
+
+
+@pytest.mark.parametrize("stored", [
+    "Basic dXNlcjpteSBwYXNzIQ==",                              # an Authorization value (WB-15)
+    "a=1&t=dXNlcjpteSBwYXNzIQ&b=2",                            # base64 inside a query string
+    "eyJhbGciOiJub25lIn0.eyJwdyI6Im15IHBhc3MhIn0.c2ln",        # JWT-like, the password in the payload
+    "6d792070617373 21".replace(" ", ""),                      # hex of "my pass!"
+    "my&#32;pass&#33;",                                        # HTML entities
+])
+def test_tokens_inside_values_are_decoded(stored):
+    from webcheck.browser.child import _without_secret
+    state = {"cookies": [], "origins": [{"origin": "https://a.example",
+                                         "localStorage": [{"name": "k", "value": stored}, {"name": "ok", "value": "1"}]}]}
+    out, dropped, wiped = _without_secret(state, ["my pass!"])
+    assert dropped == 1 and not wiped and out["origins"][0]["localStorage"] == [{"name": "ok", "value": "1"}], out
+
+
+def test_deeply_nested_values_are_dropped_not_a_crash():
+    """Review WB-18: a hostile page's value nested thousands of levels deep."""
+    from webcheck.browser.child import _without_secret
+    deep = "x"
+    for _ in range(3000):
+        deep = [deep]
+    state = {"cookies": [], "origins": [{"origin": "https://a.example",
+                                         "localStorage": [{"name": "k", "value": "[" * 100000 + "]" * 100000},
+                                                          {"name": "ok", "value": "1"}],
+                                         "indexedDB": [{"name": "app", "stores": [{"name": "s", "records": [
+                                             {"key": "deep", "value": deep}, {"key": "t", "value": "fine"}]}]}]}]}
+    out, dropped, wiped = _without_secret(state, ["my pass!"])
+    assert not wiped
+    assert out["origins"][0]["indexedDB"][0]["stores"][0]["records"] == [{"key": "t", "value": "fine"}]
+    assert {"name": "ok", "value": "1"} in out["origins"][0]["localStorage"]
+
+
+@pytest.mark.parametrize("pw", ["shop", "example", "1798"])
+def test_metadata_fields_are_not_compared(pw):
+    """Review WB-18: a password that matches a cookie's domain, path or expiry drops nothing."""
+    from webcheck.browser.child import _without_secret
+    state = {"cookies": [{"name": "sid", "value": "abc", "domain": "shop.example", "path": "/shop",
+                          "expires": 1798765432.5, "sameSite": "Lax"}],
+             "origins": [{"origin": "https://shop.example", "localStorage": [{"name": "k", "value": "v"}]}]}
+    out, dropped, wiped = _without_secret(state, [pw])
+    assert out == state and dropped == 0 and not wiped

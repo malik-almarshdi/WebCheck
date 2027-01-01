@@ -41,7 +41,7 @@
   service and shared workers are removed from pages; during the sign-in the egress proxy itself allows only the
   target origin (beacons and keep-alive requests on page close, a worker's WebSocket), lifted by the child with a
   token once the sign-in's own browser context is closed (which cancels anything still in flight); cookies, local
-  storage and IndexedDB carried to the crawl hold no plain or encoded copy of a secret; out-of-scope names are refused
+  storage and IndexedDB carried to the crawl hold no plain or encoded copy of a secret (percent, form, HTML, JSON, base64, hex; whole values or tokens in them); out-of-scope names are refused
   before any DNS lookup (review SR-01..SR-24). Not covered: a copy transformed otherwise (split, encrypted) that a script keeps in the target origin's storage.
 - NR-09: origins compared in one normalised form; a malformed origin matches nothing.
 - `docs/IMAGE_BUILD.md` states the exact blocker (the Claude workspace's proxy rejects the Docker Hub hosts with

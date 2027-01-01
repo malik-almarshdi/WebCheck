@@ -262,11 +262,11 @@ jobs:
       - if: needs.plan.outputs.stage == 'build'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-path: "artifact/webcheck-web.tar, artifact/webcheck-worker.tar, artifact/BUILD-RECORD.md"
+          subject-path: "artifact/webcheck-web.tar, artifact/webcheck-worker.tar, artifact/BUILD-RECORD.md, artifact/SHA256SUMS"
       - if: needs.plan.outputs.stage == 'record'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-path: "artifact/manifest.json, artifact/summary.txt"
+          subject-path: "artifact/manifest.json, artifact/summary.txt, artifact/SHA256SUMS"
 
   scan:
     # after the attestations, so nothing here can race them; trivy itself runs in a container (below), so even a
@@ -291,25 +291,37 @@ jobs:
           echo "$TRIVY_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$f" -C "$ctx" trivy
           cp /etc/ssl/certs/ca-certificates.crt "$ctx/ca-certificates.crt"
+          mkdir -p "$ctx/cache" && touch "$ctx/cache/.keep"   # an empty /cache owned by nobody seeds the volume
           printf '%s\n' 'FROM scratch' 'COPY trivy /trivy' 'COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt' \
-            'USER 65534:65534' 'ENTRYPOINT ["/trivy"]' > "$ctx/Dockerfile"
+            'COPY --chown=65534:65534 cache/ /cache/' 'USER 65534:65534' 'ENTRYPOINT ["/trivy"]' > "$ctx/Dockerfile"
           docker build --quiet --tag webcheck-scan-trivy:local "$ctx"
-      - name: Vulnerabilities (HIGH, CRITICAL, fixable) and CycloneDX SBOMs, in the isolated container
+      - name: Vulnerability database (a container with network, but no host folder)
         run: |
           set -eu
-          mkdir -p scan && chmod 0777 scan
+          docker volume create webcheck-trivy-cache >/dev/null
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
+            --memory 2g --tmpfs /tmp:rw,size=1g --env HOME=/tmp --volume webcheck-trivy-cache:/cache \
+            webcheck-scan-trivy:local image --cache-dir /cache --download-db-only
+      - name: Vulnerabilities (HIGH, CRITICAL, fixable) and CycloneDX SBOMs, in containers without network
+        run: |
+          set -eu
+          mkdir -p scan
           chmod a+r artifact/*.tar               # docker save writes 0600; the container runs as nobody (tested)
+          # no writable host folder: reports come back on standard output and the host writes them as regular files
+          # (a writable mount would let a malicious scanner plant a link for the host's upload to follow, WB-13)
           for img in web worker; do
             for mode in vulns sbom; do
               if [ "$mode" = vulns ]; then args="--scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format table"
                 out="webcheck-$img.vulns.txt"; else args="--format cyclonedx"; out="webcheck-$img.cdx.json"; fi
               # shellcheck disable=SC2086
               docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
-                --memory 4g --tmpfs /tmp:rw,size=3g --env HOME=/tmp --env TRIVY_CACHE_DIR=/tmp/cache \
-                --volume "$PWD/artifact:/in:ro" --volume "$PWD/scan:/out" \
-                webcheck-scan-trivy:local image --input "/in/webcheck-$img.tar" $args --output "/out/$out" || true
+                --memory 4g --tmpfs /tmp:rw,size=6g --env HOME=/tmp --network none \
+                --volume webcheck-trivy-cache:/cache --volume "$PWD/artifact:/in:ro" \
+                webcheck-scan-trivy:local image --cache-dir /cache --skip-db-update --quiet \
+                --input "/in/webcheck-$img.tar" $args > "scan/$out"
             done
-            cat "scan/webcheck-$img.vulns.txt" 2>/dev/null || echo "no report for $img"
+            test -s "scan/webcheck-$img.cdx.json" || { echo "no SBOM for $img" >&2; exit 1; }
+            sed 's/::/: :/g' "scan/webcheck-$img.vulns.txt"   # no workflow commands from the report (WB-20)
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
@@ -351,7 +363,7 @@ jobs:
           sha256sum -c SHA256SUMS
           case "${IMAGE_REGISTRY:-}" in
             "") echo "vars.IMAGE_REGISTRY is not set on the image-registry environment" >&2; exit 1 ;;
-            docker.io|docker.io[/:]*|index.docker.io*|registry-1.docker.io*|registry.hub.docker.com*|hub.docker.com*)
+            docker.io|docker.io[/:.]*|index.docker.io*|registry-1.docker.io*|registry.hub.docker.com*|hub.docker.com*)
               echo "refused: Docker Hub is a public registry; use the organisation-approved private registry" >&2; exit 1 ;;
             *[!a-z0-9./:_-]*|*..*|*//*|/*|*/) echo "refused: malformed IMAGE_REGISTRY" >&2; exit 1 ;;
           esac

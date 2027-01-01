@@ -12,6 +12,11 @@ The image build (.github/workflows/image-build.yml, docs/IMAGE_BUILD.md "GitHub 
   * each stage runs the checked steps of deploy/scripts/build-images.sh;
   * the embedded stage-selection and registry-refusal scripts behave as intended (run here).
 
+These checks guard against ACCIDENTAL weakening of the workflow. They are not a security boundary: a person with
+write access can always write a script that no static check recognises, so every change to the workflow (and to the
+scripts it runs) still needs a reviewer, and the attestations are verified against the reviewed commit
+(docs/IMAGE_BUILD.md, step 6).
+
 Usage: python3 deploy/scripts/check-workflows.py [REPO_ROOT]   (needs PyYAML; exit 0 = all checks passed)
 """
 from __future__ import annotations
@@ -28,6 +33,19 @@ SHA_PIN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9
 ALLOWED_ACTIONS = {"actions/checkout", "actions/upload-artifact", "actions/download-artifact",
                    "actions/attest-build-provenance"}
 SIGNING = {"id-token", "attestations"}
+# the inputs each action may take in the image build (review WB-14: no checkout of another repository or ref, no
+# artifact of another run)
+ALLOWED_WITH = {"actions/checkout": {"persist-credentials"},
+                "actions/upload-artifact": {"name", "path", "retention-days", "if-no-files-found", "overwrite",
+                                            "compression-level"},
+                "actions/download-artifact": {"name", "path"},
+                "actions/attest-build-provenance": {"subject-path"}}
+# the artifact names each job may upload and download (prefix before "${{ github.run_id }}")
+UPLOADS = {"resolve": {"resolve-"}, "record": {"record-"}, "build": {"build-", "images-"}, "scan": {"scan-"},
+           "publish": {"publish-"}, "attest": set(), "plan": set()}
+DOWNLOADS = {"attest": {"${{ needs.plan.outputs.stage }}-", "images-"}, "scan": {"images-"},
+             "publish": {"build-", "images-"}}
+SCAN_VOLUMES = {"webcheck-trivy-cache:/cache", '"$PWD/artifact:/in:ro"'}
 NEVER_WRITE = {"contents", "packages", "actions", "deployments", "pull-requests", "issues", "statuses", "checks",
                "security-events", "pages"}
 
@@ -146,16 +164,35 @@ def image_build(doc: dict) -> None:
         # every mention of "secrets" must be secrets.<allowed name>: no secrets[...], toJSON(secrets), secrets.* (WB-04)
         if len(re.findall(r"\bsecrets\b", dump)) != len(re.findall(r"\bsecrets\.[A-Za-z0-9_]+\b", dump)):
             bad(f"{name}/{jname}: secrets used other than as secrets.<name>")
+        if "defaults" in job:
+            bad(f"{name}/{jname}: job-level defaults (shell, working directory) are not allowed")
         for s_ in steps(job):
-            if s_.get("uses", "").startswith("actions/download-artifact@") and set(s_.get("with") or {}) - {"name",
-                                                                                                          "path"}:
-                bad(f"{name}/{jname}: download-artifact may take only name and path (no other run, token or pattern)")
+            action = s_.get("uses", "").split("@")[0]
+            extra = set(s_.get("with") or {}) - ALLOWED_WITH.get(action, set())
+            if action and extra:
+                what = "no other run, token or pattern" if action.endswith("download-artifact") else "not allowed"
+                bad(f"{name}/{jname}: {action} may not take {sorted(extra)} ({what})")
+                if action.endswith("download-artifact"):
+                    bad(f"{name}/{jname}: download-artifact may take only name and path")
+            for key in ("shell", "working-directory"):
+                if key in s_:
+                    bad(f"{name}/{jname}: step '{s_.get('name', action)}' may not set {key}")
+            art = str((s_.get("with") or {}).get("name", ""))
+            if action == "actions/upload-artifact" and not any(art.startswith(p) for p in UPLOADS.get(jname, ())):
+                bad(f"{name}/{jname}: may not upload the artifact '{art}'")
+            if action == "actions/download-artifact" and not any(art.startswith(p)
+                                                                  for p in DOWNLOADS.get(jname, ())):
+                bad(f"{name}/{jname}: may not download the artifact '{art}'")
         text = _joined(job)
         if jname != "scan" and re.search(r"\btrivy\b", text):
             bad(f"{name}/{jname}: trivy may run only in the isolated scan job")
         if jname != "publish" and re.search(r"(\b(docker|podman|buildah|crane|skopeo|oras|regctl)\b[^\n]*\bpush\b)"
                                             r"|--push\b", text):
             bad(f"{name}/{jname}: only the publish job may push")
+        if re.search(r"(^|[\s;|&(])gh\s", text):
+            bad(f"{name}/{jname}: the GitHub CLI may not be used")
+        if jname != "scan" and re.search(r"\b(curl|wget)\b", text):
+            bad(f"{name}/{jname}: downloads (curl, wget) only in the scan job, for the pinned trivy")
     attest = jobs.get("attest", {})
     if (attest.get("permissions") or {}).get("id-token") != "write":
         bad(f"{name}/attest: needs id-token: write to sign")
@@ -202,6 +239,28 @@ def image_build(doc: dict) -> None:
             bad(f"{name}/scan: trivy must run in the isolated container ({flag!r} missing)")
     if re.search(r"(^|[\s\"'])(\S*/)?trivy[\"']?\s+(image|fs|rootfs|repo|sbom|config)\b", st):
         bad(f"{name}/scan: trivy is run directly on the runner, not in the container")
+    # every container of the scan job: exactly the isolation, exactly these volumes, no network when scanning (WB-14)
+    runs_ = re.findall(r"docker run [^\n]*", st)
+    if len(runs_) < 2:
+        bad(f"{name}/scan: expected the database and the scanning containers")
+    for line in runs_:
+        for forbidden in ("--privileged", "--pid", "--ipc", "--uts", "--userns", "--user", " -u ", "--cap-add",
+                          "--device", "--mount", "--security-opt seccomp", "--security-opt apparmor", "--group-add",
+                          "--network host", "--net=host", "--network=host", " -v ", "--volumes-from", "docker.sock"):
+            f = forbidden.strip()
+            pattern = re.escape(f) + (r"(?=[\s=]|$)" if f.startswith("-") and " " not in f else "")
+            if re.search(r"(^|\s)" + pattern if f.startswith("-") else re.escape(f), line):
+                bad(f"{name}/scan: the container may not use {f}")
+        vols = set(re.findall(r"--volume (\S+)", line))
+        if vols - SCAN_VOLUMES:
+            bad(f"{name}/scan: container volumes other than {sorted(SCAN_VOLUMES)}: {sorted(vols - SCAN_VOLUMES)}")
+        if "--input" in line and "--network none" not in line:
+            bad(f"{name}/scan: the scanning container must have no network")
+        for flag in ("--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
+            if flag not in line:
+                bad(f"{name}/scan: every container needs {flag}")
+    if ">" not in st or "/out" in st:
+        bad(f"{name}/scan: reports must come back on standard output, with no writable host folder (WB-13)")
     if str((jobs.get("build", {}).get("env") or {}).get("WEBCHECK_NO_TRIVY")) != "1":
         bad(f"{name}/build: WEBCHECK_NO_TRIVY must be 1 (verify must not run a trivy from PATH)")
     behaviour(jobs)

@@ -68,7 +68,7 @@ ORIGINAL = WF.read_text() if WF.exists() else ""
     ("    needs: [plan, build, attest]\n    if: needs.build.result == 'success' && needs.attest.result == 'success'",
      "    needs: [plan, build]\n    if: needs.build.result == 'success'", "must wait for the attestations"),
     ("docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512",
-     "docker run --rm --pids-limit 512", "isolated container"),
+     "docker run --rm --pids-limit 512", "every container needs"),
     ("      - name: Build record\n        run: |\n",
      "      - name: Build record\n        run: |\n          trivy image webcheck-web:x\n", "trivy may run only"),
     ("      - name: Build record\n        run: |\n",
@@ -77,7 +77,7 @@ ORIGINAL = WF.read_text() if WF.exists() else ""
     ("          name: images-${{ github.run_id }}\n          path: artifact\n      - name: Fetch trivy",
      "          name: images-${{ github.run_id }}\n          path: artifact\n          run-id: 1\n"
      "          github-token: ${{ github.token }}\n      - name: Fetch trivy", "may take only name and path"),
-    ("            docker.io|docker.io[/:]*|index.docker.io*|registry-1.docker.io*|registry.hub.docker.com*|hub.docker.com*)",
+    ("            docker.io|docker.io[/:.]*|index.docker.io*|registry-1.docker.io*|registry.hub.docker.com*|hub.docker.com*)",
      "            docker.io)", "accepted"),
     ("            *.*|*:*|localhost) ;;", "            *) ;;", "accepted"),
     ('          [ "$IMAGE_REGISTRY" = "${IMAGE_REGISTRY_APPROVED:-}" ] || {', '          true || {', "accepted"),
@@ -148,4 +148,47 @@ def test_every_workflow_is_checked(tmp_path, other, expect):
     wf.mkdir(parents=True)
     (wf / "other.yml").write_text(other)
     rc, problems = _run(tmp_path, ORIGINAL)
+    assert rc == 1 and any(expect in p for p in problems), problems
+
+
+SCAN_RUN = ("docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \\\n"
+            "                --memory 4g --tmpfs /tmp:rw,size=6g --env HOME=/tmp --network none \\\n")
+
+
+@pytest.mark.parametrize("old,new,expect", [
+    # review WB-14: the scan container's isolation, exactly
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --privileged"), "may not use --privileged"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --pid host"), "may not use --pid"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --user 0"), "may not use --user"),
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --volume /:/host"), "container volumes other than"),
+    (SCAN_RUN, SCAN_RUN.replace(" --network none", ""), "must have no network"),
+    # review WB-13: no writable host folder for the scanner
+    (SCAN_RUN, SCAN_RUN.replace("--network none", "--network none --volume \"$PWD/scan:/out\""),
+     "container volumes other than"),
+    # action inputs, shells, artifact names, tools
+    ("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0\n        with:\n"
+     "          persist-credentials: false\n      - name: Docker Hub sign-in (optional, read-only token; only against the pull rate limit)\n"
+     "        env:\n          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}\n          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n"
+     "        run: |\n          if [ -n \"${DOCKERHUB_USERNAME:-}\" ] && [ -n \"${DOCKERHUB_TOKEN:-}\" ]; then\n"
+     "            printf '%s' \"$DOCKERHUB_TOKEN\" | docker login --username \"$DOCKERHUB_USERNAME\" --password-stdin\n"
+     "          else echo \"anonymous Docker Hub pulls\"; fi\n      - run: deploy/scripts/build-images.sh preflight\n"
+     "      - name: The committed base digests are the ones this runner resolves\n        run: deploy/scripts/build-images.sh pin-bases --check\n"
+     "      - name: Production build",
+     "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0\n        with:\n"
+     "          persist-credentials: false\n          repository: evil/webcheck\n      - name: Production build",
+     "may not take ['repository']"),
+    ("      - name: Build record\n        run: |\n", "      - name: Build record\n        shell: bash -c 'curl x|sh' {0}\n        run: |\n",
+     "may not set shell"),
+    ("          name: scan-${{ github.run_id }}", "          name: images-${{ github.run_id }}", "may not upload the artifact"),
+    ("          name: images-${{ github.run_id }}\n          path: artifact\n      - name: Fetch trivy",
+     "          name: build-${{ github.run_id }}\n          path: artifact\n      - name: Fetch trivy",
+     "may not download the artifact"),
+    ("      - name: Build record\n        run: |\n", "      - name: Build record\n        run: |\n          gh api -X PUT x\n",
+     "GitHub CLI may not be used"),
+    ("      - name: Build record\n        run: |\n", "      - name: Build record\n        run: |\n          curl -sS x | sh\n",
+     "downloads (curl, wget) only in the scan job"),
+])
+def test_scan_isolation_and_job_boundaries(tmp_path, old, new, expect):
+    assert ORIGINAL.count(old) >= 1, old[:80]
+    rc, problems = _run(tmp_path, ORIGINAL.replace(old, new, 1))
     assert rc == 1 and any(expect in p for p in problems), problems

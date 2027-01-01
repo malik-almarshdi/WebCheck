@@ -564,83 +564,131 @@ def _backslash_in_authority(url: str) -> bool:
     return "\\" in rest[:end] or "\\" in s[:i]
 
 
-def _value_holds(value, secrets: list[str]) -> bool:
-    """Does this value (any nesting) hold one of the secrets, plainly or decoded: percent-encoding (both
-    encodeURIComponent and form encoding), JSON (also JSON inside JSON), base64 (such as "user:password")?
-    Only values are looked at, never key names (review WB-05, WB-06)."""
-    import base64
-    import binascii
-    from urllib.parse import unquote, unquote_plus
-    seen: set[str] = set()
+MAX_DEPTH = 64                  # deeper values are treated as holding a secret (dropped), not walked (WB-18)
+MAX_DECODE = 1_000_000          # longer strings are searched as they are, not decoded
 
-    def forms(text: str, depth: int = 0):
-        if text in seen or depth > 4:
-            return
-        seen.add(text)
-        yield text
-        for f in (unquote(text), unquote_plus(text)):
-            if f != text:
-                yield from forms(f, depth + 1)
-        t = text.strip()
-        if t[:1] in "[{\"":
-            try:
-                parsed = json.loads(t)
-            except ValueError:
-                parsed = None
-            if parsed is not None:
-                for leaf in _leaves(parsed):
-                    yield from forms(leaf, depth + 1)
-        compact = t.replace("-", "+").replace("_", "/")
-        if len(compact) >= 8 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", compact):
-            try:
-                raw = base64.b64decode(compact + "=" * (-len(compact) % 4), validate=True)
-                yield from forms(raw.decode("utf-8"), depth + 1)
-            except (binascii.Error, UnicodeDecodeError, ValueError):
-                pass
 
-    for leaf in _leaves(value):
-        for form in forms(leaf):
-            if any(sec in form for sec in secrets):
-                return True
-    return False
+class _TooDeep(ValueError):
+    pass
 
 
 def _leaves(obj):
-    if isinstance(obj, dict):
-        for v in obj.values():
-            yield from _leaves(v)
-    elif isinstance(obj, list):
-        for v in obj:
-            yield from _leaves(v)
-    elif obj is not None and not isinstance(obj, bool):
-        yield str(obj)
+    """Every scalar inside obj, without recursion (a hostile page can nest a value thousands of levels deep)."""
+    stack = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            raise _TooDeep("nested too deeply")
+        if isinstance(cur, dict):
+            stack.extend((v, depth + 1) for v in cur.values())
+        elif isinstance(cur, list):
+            stack.extend((v, depth + 1) for v in cur)
+        elif cur is not None and not isinstance(cur, bool):
+            yield str(cur)
+
+
+_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
+
+
+def _value_holds(value, secrets: list[str]) -> bool:
+    """Does this value hold one of the secrets, plainly or decoded? Decodings, also of tokens inside a value (such
+    as "Basic <base64>", a query string or a JWT-like "a.b.c"): percent and form encoding, HTML entities, JSON (also
+    nested), base64 and base64url, hex. Only values are looked at, never key names (review WB-05, WB-06, WB-15).
+    Raises _TooDeep for a value nested beyond MAX_DEPTH."""
+    import base64
+    import binascii
+    import html
+    from urllib.parse import unquote, unquote_plus
+    seen: set[str] = set()
+
+    def decodings(text: str):
+        out = {unquote(text), unquote_plus(text), html.unescape(text)}
+        t = text.strip()
+        if t[:1] in "[{\"":
+            try:
+                out.update(_leaves(json.loads(t)))
+            except (ValueError, RecursionError):
+                pass
+        for tok in {t, *_TOKEN.findall(t)}:
+            if len(tok) < 8:
+                continue
+            b = tok.replace("-", "+").replace("_", "/").rstrip("=")
+            try:
+                out.add(base64.b64decode(b + "=" * (-len(b) % 4), validate=True).decode("utf-8"))
+            except (binascii.Error, UnicodeDecodeError, ValueError):
+                pass
+            if len(tok) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", tok):
+                try:
+                    out.add(bytes.fromhex(tok).decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    pass
+        out.discard(text)
+        return out
+
+    todo = [(leaf, 0) for leaf in _leaves(value)]
+    while todo:
+        text, depth = todo.pop()
+        if text in seen:
+            continue
+        seen.add(text)
+        if any(sec in text for sec in secrets):
+            return True
+        if depth < 4 and len(text) <= MAX_DECODE:
+            todo.extend((d, depth + 1) for d in decodings(text))
+    return False
+
+
+# the fields of Playwright's storage state that hold the site's own data (not domains, paths, expiry, flags)
+_DATA_FIELDS = {"cookies": ("name", "value"), "localStorage": ("name", "value"),
+                "records": ("key", "value", "keyEncoded", "valueEncoded")}
 
 
 def _without_secret(state, secrets):
-    """The storage state without every whole cookie, local-storage item and IndexedDB record whose values hold a
-    secret (see _value_holds), following Playwright's layout (cookies[], origins[].localStorage[],
-    origins[].indexedDB[].stores[].records[]). If a secret is still in any value after that, nothing is carried
-    (fails closed: the crawl starts signed out, and the result says so). Returns (state, number dropped, wiped)."""
+    """The storage state without every whole cookie, local-storage item and IndexedDB record whose data fields hold
+    a secret (see _value_holds), following Playwright's layout (cookies[], origins[].localStorage[],
+    origins[].indexedDB[].stores[].records[]); an entry too deeply nested to check is dropped too. A secret in a
+    database or store name, or any failure, carries nothing (fails closed: the crawl starts signed out, and the
+    result says so). Returns (state, number dropped, wiped)."""
     secrets = [str(x) for x in ([secrets] if isinstance(secrets, str) else secrets) if x and len(str(x)) >= 4]
     if not secrets:
         return state, 0, False
     dropped = 0
 
-    def keep(items):
+    def holds(entry, kind) -> bool:
+        try:
+            return _value_holds([entry.get(f) for f in _DATA_FIELDS[kind]] if isinstance(entry, dict) else entry,
+                                secrets)
+        except _TooDeep:
+            return True
+
+    def keep(items, kind):
         nonlocal dropped
-        out = [x for x in (items or []) if not _value_holds(x, secrets)]
+        out = [x for x in (items or []) if not holds(x, kind)]
         dropped += len(items or []) - len(out)
         return out
-    state = json.loads(json.dumps(state))          # a copy
-    state["cookies"] = keep(state.get("cookies"))
-    for origin in state.get("origins") or []:
-        origin["localStorage"] = keep(origin.get("localStorage"))
-        for db in origin.get("indexedDB") or []:
-            for store in db.get("stores") or []:
-                store["records"] = keep(store.get("records"))
-    if _value_holds(state, secrets):
+    try:
+        state = {"cookies": keep(list(state.get("cookies") or []), "cookies"),
+                 "origins": [dict(o) for o in state.get("origins") or []]}
+        for origin in state["origins"]:
+            origin["localStorage"] = keep(origin.get("localStorage"), "localStorage")
+            dbs = []
+            for db in origin.get("indexedDB") or []:
+                db = dict(db)
+                stores = []
+                for store in db.get("stores") or []:
+                    store = dict(store)
+                    store["records"] = keep(store.get("records"), "records")
+                    stores.append(store)
+                db["stores"] = stores
+                dbs.append(db)
+            if "indexedDB" in origin:
+                origin["indexedDB"] = dbs
+            names = [db.get("name") for db in dbs] + [st.get("name") for db in dbs for st in db["stores"]]
+            if _value_holds(names, secrets):
+                return {"cookies": [], "origins": []}, dropped, True
+        return state, dropped, False
+    except Exception:                                          # noqa: BLE001 - whatever it was: carry nothing
         return {"cookies": [], "origins": []}, dropped, True
-    return state, dropped, False
 
 
 def _new_context(browser, job: dict, api_calls: list, secrets: list, storage_state=None):

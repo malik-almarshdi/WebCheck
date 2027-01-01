@@ -139,9 +139,13 @@ workstation), following step 4 by hand. The comparison runs on host B, with the 
   sign** (`id-token`, `attestations`), it checks the artifacts' SHA-256 against what the build job recorded, and it
   runs no code but GitHub's own attestation action. No job may write contents or packages.
 * **Scanner isolation:** trivy is pinned (0.77.0) and checksum-checked, and runs in a job with **no rights and no
-  secrets**, after the attestations, **inside a container** built `FROM scratch` (only the checked binary and CA
-  certificates), as `nobody`, with a read-only root, no capabilities, `no-new-privileges`, no Docker socket and the
-  archives mounted read-only. Its release process was compromised in March 2026 (CVE-2026-33634, malicious v0.69.4
+  secrets**, after the attestations, **inside containers** built `FROM scratch` (only the checked binary and CA
+  certificates), as `nobody`, with a read-only root, no capabilities, `no-new-privileges` and no Docker socket. One
+  container fetches the vulnerability database into a Docker volume (network, no host folder); the scanning
+  containers have **no network**, the archives read-only and **no writable host folder**: reports come back on
+  standard output and the host writes them as ordinary files (a writable folder would let a malicious scanner plant
+  a link that the host's upload would follow, review WB-13). Report text is printed with workflow commands
+  neutralised, and a missing SBOM fails the job. Its release process was compromised in March 2026 (CVE-2026-33634, malicious v0.69.4
   and Docker Hub images), and a checksum only proves the download is the published file; a GitHub-hosted runner
   gives passwordless `sudo` and holds the job's runtime token, so a job's `permissions: {}` alone would not contain a
   malicious scanner (review WB-03). The build job sets `WEBCHECK_NO_TRIVY=1`, so `verify` never runs a trivy found on
@@ -156,7 +160,9 @@ workstation), following step 4 by hand. The comparison runs on host B, with the 
 * **Publishing:** never automatic, never to Docker Hub (refused by name); see "Publishing" below.
 * These rules are checked on every push by `deploy/scripts/check-workflows.py` (run by
   `deploy/scripts/check-deploy-configs.sh`, CI job `deploy-configs`, with actionlint), and each rule has a test that
-  breaks it (`tests/test_image_build_workflow.py`).
+  breaks it (`tests/test_image_build_workflow.py`). **The checker guards against accidental weakening; it is not a
+  security boundary**: anyone with write access can write a script no static check recognises. What binds a result
+  to the reviewed workflow is the attestation check against the reviewed commit (handoff steps 2 and 6).
 
 ### The procedure with GitHub Actions (handoff)
 
@@ -175,9 +181,11 @@ nothing is merged). Starting a stage requires write access and, for the organisa
    `gh attestation verify manifest.json --repo malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml --source-digest "$PINNED" --signer-digest "$PINNED" --source-ref "refs/heads/image-build/record/<date>" --deny-self-hosted-runners`.
    The digest options tie the signature to that commit and to the workflow file **as it is in that commit**: anyone
    with write access could run an edited workflow on another `image-build/...` branch, and a check of the workflow
-   path alone would accept what it signed (review WB-02). So also confirm that the workflow is the reviewed one:
-   `git diff <reviewed commit> "$PINNED" -- .github/workflows/image-build.yml deploy/scripts/build-images.sh`
-   must be empty.
+   path alone would accept what it signed (review WB-02). So also confirm that nothing else changed since the
+   reviewed commit: `git diff --stat <reviewed commit> "$PINNED"` must list **only** the three base-digest files
+   (`deploy/Dockerfile`, `deploy/Dockerfile.worker`, `deploy/docker-compose.prod.yml`); everything the jobs run
+   (the workflow, `deploy/scripts/`, `webcheck/browser/`, the Dockerfiles, the locks) is then the reviewed version
+   (review WB-16).
 3. **Independent recording (host B = an ordinary host, not GitHub).** On host B, at `$PINNED`:
    `deploy/scripts/build-images.sh preflight`, `pin-bases --check`, `record /tmp/record-B`, then
    `deploy/scripts/build-images.sh compare <GitHub's manifest.json> /tmp/record-B/manifest.json`. Identical, with
@@ -190,9 +198,12 @@ nothing is merged). Starting a stage requires write access and, for the organisa
    Download `build-<run id>` (evidence, 90 days), `images-<run id>` (archives, **3 days**) and `scan-<run id>`.
 6. **Verify what you downloaded**, with the same options as in step 2 and `"$MANIFEST_COMMIT"` as the digest:
    `gh attestation verify webcheck-worker.tar --repo malik-almarshdi/WebCheck --signer-workflow malik-almarshdi/WebCheck/.github/workflows/image-build.yml --source-digest "$MANIFEST_COMMIT" --signer-digest "$MANIFEST_COMMIT" --source-ref "refs/heads/image-build/build/<date>" --deny-self-hosted-runners`,
-   and the same for `webcheck-web.tar` and `BUILD-RECORD.md`; and the empty `git diff` of the workflow and
-   `build-images.sh` against the reviewed commit. **Only the attestation proves where a file came from**:
-   `SHA256SUMS` travels with the artifacts and is only a convenience check against damage. The attested archive is what carries the proof. After
+   and the same for `webcheck-web.tar`, `BUILD-RECORD.md` and `SHA256SUMS`; then `sha256sum -c SHA256SUMS`, which,
+   with `SHA256SUMS` itself attested, covers every evidence file (`verify.log` with both negative checks,
+   `build.log`, `host-facts.txt` with the run link, the image ids; review WB-17). `git diff --stat <reviewed commit>
+   "$MANIFEST_COMMIT"` must list only the base-digest files and `deploy/browser/browser-manifest.json`. **Only the
+   attestations prove where a file came from**; an unattested file proves nothing. The scan reports are not
+   attested (they come from the isolated, untrusted scanner). The attested archive is what carries the proof. After
    `docker load -i webcheck-worker.tar`, the image id equals `webcheck-worker.image-id` when your Docker engine uses
    the same image store as the runner (classic or containerd); with the other store the id is written differently,
    so rely on the archive's attestation.
