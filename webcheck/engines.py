@@ -147,8 +147,11 @@ class ExtendedEngine:
         # Review R2-01: the authorised origin is the registered website's, never where its pages redirect to
         authorised = options.site_url or result.get("target_url") or target
         parts = urlsplit(authorised)
-        origin = f"{parts.scheme}://{parts.netloc}"
-        host = (parts.hostname or "").lower()
+        # review NR-09: normalised (lower case, no default port, no user info, no trailing dot), the same form as
+        # the recorded authorisations and the browser's own addresses, so the origin checks match exactly
+        from webcheck.browser_authorizations import origin_of_url
+        origin = origin_of_url(authorised) or f"{parts.scheme}://{parts.netloc}"
+        host = (parts.hostname or "").lower().rstrip(".")
         left = origin_of(target) != origin_of(authorised)
         checks: list[CheckResult] = []
         meta: dict = {"browser": None, "api": None, "assets": None, "credential": None,

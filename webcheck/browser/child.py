@@ -359,7 +359,7 @@ def _trust_ca(pem: str) -> str:
 
 def _crawlable(url: str, origin: str) -> bool:
     """Same origin, an HTML-looking page, and nothing that sounds like an action (crawling only reads)."""
-    return (_origin(url) == origin.lower() and not SKIP_LINK.search(url) and not SKIP_EXT.search(url.split("#")[0])
+    return (_same_origin(url, origin) and not SKIP_LINK.search(url) and not SKIP_EXT.search(url.split("#")[0])
             and url.lower().startswith(("http://", "https://")) and "/socket.io/" not in url)
 
 
@@ -488,16 +488,35 @@ SECRET_FIELDS = ("password", "token", "value", "username")
 
 
 def _origin(url: str) -> str:
+    """scheme://host[:port], normalised like webcheck.browser_authorizations.origin_of_url (review NR-09): lower
+    case, no default port, no user info, no trailing dot. An unparsable address gives "", which matches nothing."""
     from urllib.parse import urlsplit
-    p = urlsplit(url)
-    return f"{p.scheme}://{p.netloc}".lower()
+    try:
+        p = urlsplit(str(url or "").strip())
+        host, port = (p.hostname or "").lower().rstrip("."), p.port
+    except ValueError:
+        return ""
+    scheme = p.scheme.lower()
+    if scheme not in ("http", "https") or not host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{scheme}://{host}" + (f":{port}" if port and port != (443 if scheme == "https" else 80) else "")
+
+
+def _same_origin(url: str, origin: str) -> bool:
+    """Both parse, and to the same origin: an unparsable address ("") never matches, not even another one."""
+    a = _origin(url)
+    return bool(a) and a == _origin(origin)
 
 
 def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[str]) -> dict:
     """Sign in with the credential. Header-type credentials are added only to requests for the target origin
     (a third-party host on the page never sees them); a form login fills the fields and submits once."""
     import base64
-    kind, target = cred.get("kind"), job["target_origin"].lower()
+    kind, target = cred.get("kind"), _origin(job["target_origin"])
+    if not target:                               # review NR-09: an unparsable target origin matches nothing
+        return {"kind": kind, "ok": False, "error": "the target origin is not a valid http(s) origin"}
     headers: dict[str, str] = {}
     if kind == "http_basic":
         raw = f"{cred.get('username', '')}:{cred.get('password', '')}".encode()
@@ -529,6 +548,11 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         return {"kind": kind, "ok": False, "error": "the sign-in page is not on the target origin"}
     page = context.new_page()
     out: dict = {"kind": kind, "url": login_url}
+    guard = None                                 # the credential guard, once the password is in the form
+    popups: list = []                            # windows the sign-in page's scripts open while it is there
+    def _popup(p):                               # noqa: E306
+        popups.append(p)
+    context.on("page", _popup)
     try:
         page.goto(login_url, wait_until="load")
         _settle(page, 5000)                      # a single-page app renders its form after "load"
@@ -593,7 +617,11 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
                 route.fulfill(response=resp)
             else:
                 route.continue_()
-        page.route("**/*", same_origin_submit)
+        # review: a pop-up opened by the sign-in page's scripts is another page of the context, and a page route
+        # does not see its requests; the guard is therefore installed on the whole context, and it stays until
+        # every page that could hold the password (the sign-in page and its pop-ups) is closed (finally, below)
+        context.route("**/*", same_origin_submit)
+        guard = same_origin_submit
         user.fill(str(cred.get("username", "")))
         pw_field.fill(str(cred.get("password", "")))
         before = page.url
@@ -604,7 +632,8 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         except Exception:                        # noqa: BLE001 - judged below
             pass
         _settle(page, 5000)
-        page.unroute("**/*", same_origin_submit)
+        if popups:
+            out["popups_closed"] = len(popups)
         if blocked:
             out["blocked_cross_origin"] = blocked[:10]
         out["final_url"] = page.url
@@ -628,7 +657,15 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         out["ok"] = False
         out["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
     finally:
+        context.remove_listener("page", _popup)
+        for p in popups:                         # pop-ups go first: they may hold the password in their scripts
+            try:
+                p.close()
+            except Exception:                    # noqa: BLE001 - already closed
+                pass
         page.close()
+        if guard is not None:
+            context.unroute("**/*", guard)
     return out
 
 
@@ -643,7 +680,7 @@ def _probe_targets(pages: list, origin: str) -> list[tuple[str, str]]:
     out, kinds = [], set()
     for p in pages:
         url = p.get("final_url") or p.get("url") or ""
-        if _origin(url) != origin.lower():
+        if not _same_origin(url, origin):
             continue
         route_query = urlsplit(_hash_route(url)).query
         for name, _ in (parse_qsl(urlsplit(url).query, keep_blank_values=True)[:3] +
@@ -653,7 +690,7 @@ def _probe_targets(pages: list, origin: str) -> list[tuple[str, str]]:
                 kinds.add(key)
                 out.append((url, name))
         for form in ((p.get("inventory") or {}).get("forms") or [])[:5]:
-            if form.get("method") != "get" or _origin(form.get("action") or url) != origin.lower():
+            if form.get("method") != "get" or not _same_origin(form.get("action") or url, origin):
                 continue
             for i in (form.get("inputs") or [])[:3]:
                 if i.get("name") and i.get("type") in ("text", "search", "email", "url", "number", "textarea", ""):
@@ -717,7 +754,7 @@ def _api_call(calls: list, request, origin: str, secrets: list) -> None:
     the names of authentication headers are kept in the results; their value stays in memory for replaying this
     session's own GET requests to the same origin, and is added to the redaction list."""
     try:
-        if request.resource_type not in ("xhr", "fetch") or _origin(request.url) != origin.lower() or \
+        if request.resource_type not in ("xhr", "fetch") or not _same_origin(request.url, origin) or \
                 "/socket.io/" in request.url or len(calls) >= 400:
             return
         hdrs = request.headers
@@ -759,12 +796,12 @@ def _probe_search_fields(context, pages: list, job: dict, deadline: float) -> li
     POST form; at most 4 pages, one field each."""
     import secrets as _s
     out, done = [], set()
-    origin = job["target_origin"].lower()
+    origin = _origin(job["target_origin"])
     for p in pages[:20]:
         url = p.get("final_url") or p.get("url") or ""
         if len(out) >= 4 or time.monotonic() > deadline:
             break
-        if _origin(url) != origin or p.get("error"):
+        if not _same_origin(url, origin) or p.get("error"):
             continue
         kind = _pattern(url).split("#", 1)[0]
         if kind in done:

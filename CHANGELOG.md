@@ -30,6 +30,9 @@
 - Image build and verification procedure (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`),
   `browser-manifest compare` and `check-expected`. **Not yet carried out**: SEC-06 / FR-07 stay open.
 - Wildcard scopes checked against the full, pinned Public Suffix List (RV-02).
+- Sign-in guard on the whole browser context: pop-ups and workers opened by the sign-in page can no longer
+  send the password to another origin; pop-ups are closed before the guard is lifted.
+- NR-09: origins compared in one normalised form; a malformed origin matches nothing.
 - `docs/IMAGE_BUILD.md` states the exact blocker (the Claude workspace's proxy rejects the Docker Hub hosts with
   HTTP 403, workspace network policy) and the external build-host procedure: prerequisites, the exact pinned
   inputs, a command summary and the required evidence; `pin-bases --check` confirms the base digests on host B.

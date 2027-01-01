@@ -94,6 +94,10 @@ operating organisation:
   its revisions, browser versions and executable hashes), and the scripted image procedure
   (`deploy/scripts/build-images.sh`, with `--dry-run`), with tests.
 * RV-02 fixed: the full Public Suffix List, pinned.
+* The sign-in guard now covers the whole browser context (pop-ups and workers opened by the sign-in page), and
+  NR-09 is fixed (one normalised origin form; a malformed origin matches nothing).
+* The image-build blocker is stated exactly (the Claude workspace's proxy rejects the Docker Hub hosts with HTTP
+  403), with the external build-host procedure and its required evidence in `docs/IMAGE_BUILD.md`.
 
 ## Known limitations (product)
 

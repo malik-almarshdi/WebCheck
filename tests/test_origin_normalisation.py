@@ -1,0 +1,47 @@
+"""Review NR-09: stored, job and browser origins are compared in one normalised form, and a malformed one never
+matches anything."""
+import pytest
+
+from webcheck.browser.child import _authenticate, _crawlable, _origin, _same_origin
+from webcheck.browser_authorizations import origin_of_url
+
+
+@pytest.mark.parametrize("url,origin", [
+    ("https://Example.COM/x", "https://example.com"),
+    ("https://example.com:443/", "https://example.com"),
+    ("http://example.com:80", "http://example.com"),
+    ("https://example.com./a", "https://example.com"),
+    ("http://user:pw@example.com/", "http://example.com"),
+    ("HTTPS://EXAMPLE.com:8443/", "https://example.com:8443"),
+    ("http://[::1]:8080/", "http://[::1]:8080"),
+])
+def test_both_normalisers_agree(url, origin):
+    assert _origin(url) == origin
+    assert origin_of_url(url) == origin
+
+
+@pytest.mark.parametrize("bad", ["", "ftp://example.com/", "javascript:alert(1)", "https://example.com:99999/",
+                                 "https:///nohost", "about:blank", "data:text/html,x"])
+def test_malformed_addresses_match_nothing(bad):
+    assert _origin(bad) == "" and origin_of_url(bad) is None
+    assert not _same_origin(bad, bad)                 # "" == "" must not count as the same origin
+    assert not _same_origin(bad, "https://example.com")
+    assert not _crawlable(bad, bad)
+
+
+def test_an_unnormalised_target_still_matches_the_browsers_addresses():
+    """Before: 'https://Example.com:443' never matched what Chromium reports, so pages were dropped."""
+    assert _crawlable("https://example.com/about", "https://Example.com:443")
+    assert _same_origin("https://example.com/", "https://example.com.:443")
+    assert not _crawlable("https://example.com.evil.test/", "https://example.com")
+    assert not _crawlable("https://example.com:8443/", "https://example.com")
+    assert not _crawlable("http://example.com/", "https://example.com")
+
+
+def test_sign_in_refuses_a_malformed_target_origin():
+    class NoContext:                                  # nothing may be touched
+        def __getattr__(self, name):
+            raise AssertionError(f"the browser context was used: {name}")
+    out = _authenticate(NoContext(), {"target_origin": "not an origin"},
+                        {"kind": "form_login", "username": "u", "password": "p"}, "/tmp", [])
+    assert out["ok"] is False and "not a valid" in out["error"]

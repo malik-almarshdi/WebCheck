@@ -141,6 +141,7 @@ Branch from `feature/m1-quality-platform` (`2b76011`). Done:
 * Deployment files checked with the real tools, also in CI (promtool with alert unit tests, kubeconform, hadolint,
   shellcheck, systemd-analyze); RV-02 fixed (full, pinned Public Suffix List); the image build and verification
   procedure prepared and tested without Docker (`docs/IMAGE_BUILD.md`), **not yet carried out**.
+* Sign-in pop-ups and workers covered by the credential guard; NR-09 fixed.
 
 What still prevents a production release (outside this workspace or needing the organisation):
 

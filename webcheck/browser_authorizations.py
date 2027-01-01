@@ -59,6 +59,8 @@ def origin_of_url(url: str) -> str | None:
     if p.scheme not in ("http", "https") or not host:
         return None
     default = 443 if p.scheme == "https" else 80
+    if ":" in host:                              # an IPv6 literal keeps its brackets (as browsers write it)
+        host = f"[{host}]"
     return f"{p.scheme}://{host}" + (f":{port}" if port and port != default else "")
 
 
