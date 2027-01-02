@@ -42,7 +42,9 @@ while [ $# -gt 0 ]; do
 done
 [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || die "--commit is required: the full 40-character commit you were given"
 case $PHASE in
-    digests|record) ;;
+    digests) ;;
+    record) [ -f "$GH_MANIFEST" ] || die "--github-manifest FILE is required (GitHub's attested manifest.json)"
+            GH_MANIFEST=$(cd "$(dirname "$GH_MANIFEST")" && pwd)/$(basename "$GH_MANIFEST") ;;
     verify-evidence)
         [ -n "$EVDIR" ] || die "usage: host-b.sh verify-evidence DIR --commit SHA --phase digests|record --sums-sha256 HEX"
         case $WANT_PHASE in digests|record) ;; *) die "--phase digests|record is required: the phase this evidence must show" ;; esac
@@ -248,7 +250,6 @@ if [ "$PHASE" = digests ]; then
 fi
 
 if [ "$PHASE" = record ]; then
-    [ -f "$GH_MANIFEST" ] || { echo "STOP: --github-manifest FILE is required (GitHub's attested manifest.json)"; fail=1; finish; }
     cp "$GH_MANIFEST" "$OUT/github-manifest.json"
     # GitHub builds linux/amd64; the recordings compare the machine type and Chromium's files, so host B must build
     # the same platform: natively, or emulated with DOCKER_DEFAULT_PLATFORM=linux/amd64 (review GR-09)

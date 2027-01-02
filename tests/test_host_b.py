@@ -165,7 +165,7 @@ def test_tampered_or_incomplete_evidence_is_not_accepted(clone):
     assert v.returncode == 1 and "does not match SHA256SUMS" in v.stdout
     v = verify(clone, out, commit="a" * 40)                           # evidence for another commit: refused
     assert v.returncode != 0 and "EVIDENCE OK" not in v.stdout
-    other = _git(clone["repo"], "rev-parse", "HEAD~1")                # a real, different commit
+    other = _git(clone["repo"], "commit-tree", "HEAD^{tree}", "-m", "another commit")   # real, not checked out (CI clones are shallow)
     assert verify(clone, out, commit=other).returncode == 1
 
 
@@ -260,7 +260,7 @@ def test_arguments(clone):
     bad = subprocess.run(["bash", "deploy/scripts/host-b.sh", "record", "--commit", clone["commit"], "--out",
                           str(clone["base"] / "rec-missing")], cwd=clone["repo"], capture_output=True, text=True,
                          env={**env, "PATH": f"{clone['bin']}:{env['PATH']}", "STUB_PINNED": "{}"})
-    assert bad.returncode == 1 and "--github-manifest FILE is required" in bad.stdout
+    assert bad.returncode == 2 and "--github-manifest FILE is required" in bad.stderr
 
 
 def test_the_script_checks_exactly_the_bases_build_images_resolves():
