@@ -135,7 +135,7 @@ The load test (`selftest/load/`, `docs/TESTING.md`) gives the figures to check t
 | Cloud SQL for PostgreSQL | 300–420 (HA, 2 vCPU / 8 GB, 100 GB SSD) | 60–90 | estimate: the Iowa list price with the same me-central2 factor (about 1.6) measured on compute |
 | Load balancer and Cloud Armor | 30–50 | 20–30 | forwarding rule, policy and rules, low traffic |
 | Cloud NAT (static addresses) | 35–50 | 35 | gateway-hours and addresses, little data |
-| Logging, monitoring, Secret Manager, KMS, Artifact Registry, storage and backups | 50–100 | 20–40 | mostly within free allowances at this size |
+| Logging, Managed Prometheus, Secret Manager, KMS (4 keys), Artifact Registry, storage and backups | 50–100 | 20–40 | mostly within free allowances at this size; Managed Prometheus is charged per sample, small at this scale |
 | **Total** | **about 960–1,160** | **about 290–350** | **about 1,250–1,500 a month together (about SAR 4,700–5,650)** |
 
 Notes:
@@ -146,6 +146,33 @@ Notes:
   plan (not included above), decide the real figure.
 * Not included: the company's own staff time (the largest cost; see "Operations"), a paid security service
   (for example Security Command Center Premium), and larger or extra environments.
+
+## Deployment configuration (written, not applied)
+
+The recommended design exists as code, validated without a cloud account and **not applied** (applying it creates
+billable resources: D-2, D-15):
+
+* `deploy/gcp/terraform/`: the project's network, keys, Cloud Armor, GKE, Cloud SQL, registry, secrets and the
+  deploy workflow's keyless identity. Checked with `tofu validate` and checkov (120 passed, 0 failed, 5 skipped with
+  written reasons), in CI by `deploy/scripts/check-deploy-configs.sh`. Its README is the runbook for applying it.
+* `deploy/gcp/k8s/`: the GKE overlay of `deploy/k8s` (Ingress, managed certificate, HTTPS redirect, SSL policy,
+  Cloud Armor attachment, the web pods' proxy settings). It is checked by kubeconform and by
+  `check-k8s.py --gcp`, with its own self-test.
+* `deploy/gcp/deploy-rbac.yaml`: what the deploy identity may do in the cluster.
+
+**What replaces the nginx proxy on GKE.** Google's load balancer sends requests straight to gunicorn (port 8000,
+container-native load balancing), so each edge control nginx provided has a counterpart:
+
+| nginx control (`deploy/nginx/`) | On GKE |
+|---|---|
+| TLS 1.2/1.3, HTTP to HTTPS | SSL policy `webcheck-tls12` (MODERN, TLS 1.2 minimum); FrontendConfig redirect (308); managed certificate |
+| HSTS | set by the app itself on every response when `WEBCHECK_SECURE_COOKIES` is on (the production default) |
+| Sign-in POST limit 10/min, 20 requests/s per address | Cloud Armor throttle rules, same figures |
+| `/metrics`, `/healthz/details` not public | Cloud Armor denies them (404); NetworkPolicy admits only Google's front ends and the monitoring namespaces |
+| 64 KiB body limit | the app refuses bodies over 16 KiB (413); gunicorn's request-line and header limits |
+| Slow clients | Google's front ends end the client connections; backend timeout 75 s, above gunicorn's 60 s |
+| One trusted hop, a client's `X-Forwarded-For` replaced | `WEBCHECK_TRUST_PROXY=2` (the client address Google appends), `_PROTO=1`, `_HOST=0` (Google passes a client's `X-Forwarded-Host` through, so it is never trusted); `GUNICORN_FORWARDED_ALLOW_IPS` is only Google's front-end ranges. Tested in `tests/test_config_logging.py` with the headers Google sends |
+| Access log without tokens or query strings | gunicorn's redacted access log. The load balancer's own request log is **off**: it would record `/reset/<token>`, `/invitations/<token>` and the OIDC code (review GCP-01, decision D-18) |
 
 ## Security implications
 
@@ -195,6 +222,11 @@ Notes:
 
 ## Decisions needed from the organisation
 
+Decided by the lead engineer on 2027-01-02: WebCheck is a production product, cloud-hosted and reachable by its
+users over public HTTPS (Cloud Armor can still limit it to the company's address ranges: `public_allow_cidrs`);
+the lead engineer is its first user and responsible for the company's website testing; the lead engineer's own
+computer, on its own network, is image-build host B (`docs/HOST_B.md`).
+
 * **D-2:** the provider and region (this record recommends Google Cloud Dammam through CNTXT).
 * **D-14:** the classification of WebCheck's data and whether it must stay in the Kingdom.
 * **D-15:** the contract and billing route (CNTXT, invoiced billing) and the support plan.
@@ -202,6 +234,10 @@ Notes:
 * **D-17:** a second person who approves production deployments. The deploy workflow refuses production while
   its environment allows self-review. With one primary user today, this needs a named approver, or a recorded
   decision to accept single-person approval (which means changing the workflow's guard, visibly, in review).
+* **D-18:** whether to turn on the load balancer's request log. It is off because it records full URLs, one-time
+  tokens included (GCP-01). Turning it on gives Cloud Armor's per-request decisions (needed to tune the WAF rules
+  now in preview) at the cost of storing those tokens in Cloud Logging; if chosen, route it to a restricted bucket
+  with short retention. Default: off.
 * Existing decisions that remain open: D-1 (identity provider), D-8 (mail), D-12 (vulnerability contact), D-13
   (who approves target websites).
 

@@ -1,0 +1,16 @@
+# The public entry: Google's global external HTTPS load balancer (GKE Ingress, class gce).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: webcheck
+  namespace: webcheck
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: webcheck-lb        # tofu output lb_address_name
+    networking.gke.io/managed-certificates: webcheck
+    networking.gke.io/v1beta1.FrontendConfig: webcheck              # HTTPS redirect and the SSL policy
+spec:
+  defaultBackend:
+    service:
+      name: webcheck-web
+      port: {number: 8000}

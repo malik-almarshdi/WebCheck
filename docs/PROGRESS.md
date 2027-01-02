@@ -151,6 +151,10 @@ Branch from `feature/m1-quality-platform` (`2b76011`). Done:
 * Enterprise operation: cloud architecture and costs (`docs/CLOUD_ARCHITECTURE.md`); Kubernetes browser workers
   and a manifest policy check; deploy, verify and automatic rollback; load test; audit export. Status against the
   14 expectations: `docs/PRODUCTION_READINESS.md`.
+* Decided 2027-01-02: public cloud HTTPS; the lead engineer's computer is host B. Done: the host B package
+  (`docs/HOST_B.md`, `deploy/scripts/host-b.sh`, tested); the Google Cloud deployment as code (`deploy/gcp/`,
+  validated, not applied); proxy trust per header (GCP-01..GCP-03). Next: the lead engineer runs host B's
+  `digests` phase; the record stage only after its evidence passes `verify-evidence`.
 
 What still prevents a production release (outside this workspace or needing the organisation):
 

@@ -266,6 +266,25 @@ kubectl -n webcheck-browser create secret generic webcheck --from-file=worker_da
 kubectl -n webcheck-browser create secret generic webcheck-vault --from-file=<id>.key --from-file=<id>.pub
 ```
 
+### Google Cloud (GKE)
+
+`deploy/gcp/k8s/` is the overlay for Google Cloud (`docs/CLOUD_ARCHITECTURE.md`); the project itself is
+`deploy/gcp/terraform/`, whose README is the runbook. Neither has been applied. Render with
+`kustomize build deploy/gcp/k8s`. It replaces the ingress controller with Google's external HTTPS load balancer:
+
+* the web Service uses container-native load balancing to port 8000 (gunicorn), with a managed certificate, the
+  308 redirect to HTTPS, SSL policy `webcheck-tls12` and the Cloud Armor policy `webcheck-edge`;
+* the web pods trust exactly Google's front ends: `WEBCHECK_TRUST_PROXY=2`, `WEBCHECK_TRUST_PROXY_PROTO=1`,
+  `WEBCHECK_TRUST_PROXY_HOST=0`, `GUNICORN_FORWARDED_ALLOW_IPS=130.211.0.0/22,35.191.0.0/16`. Google **appends**
+  the client's address and its own to `X-Forwarded-For`, and passes a client's `X-Forwarded-Host` unchanged, so
+  a single `WEBCHECK_TRUST_PROXY=1` would log and rate-limit Google's address and trust a forged host;
+* the web NetworkPolicy admits only those ranges and the monitoring namespaces (`monitoring`, `gmp-system`);
+* the load balancer's request log is off: it would record the one-time tokens in URLs (GCP-01, D-18).
+
+`deploy/scripts/check-deploy-configs.sh` renders it, validates it, and checks these points with
+`check-k8s.py --gcp` (with a self-test). `deploy/gcp/deploy-rbac.yaml` limits the deploy identity to the calls
+`deploy-k8s.sh` makes.
+
 ## Deploying and rolling back
 
 Every deployment goes through one path, so each release is verified and a bad one is undone automatically:

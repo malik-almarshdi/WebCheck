@@ -243,6 +243,9 @@ nothing is merged). Starting a stage requires write access and, for the organisa
    artifact (`gh run download <run id>`): `pin-bases.txt`, `pin-bases.patch`, `host-facts.txt`. Check on Docker Hub
    that each digest is the official image's, apply the patch on the branch, commit ("Pin base image digests") and
    push. Delete the `image-build/...` branch afterwards.
+   **Gate: host B's phase 1 before step 2.** Host B runs `deploy/scripts/host-b.sh digests --commit "$PINNED"`
+   (`docs/HOST_B.md`). Its evidence must pass `host-b.sh verify-evidence` (four `MATCH` lines, Prometheus included,
+   and `pin-bases --check` OK) **before** the record stage starts, and the record stage runs at that same commit.
 2. **Recording build (host A = GitHub).** `git push origin "$PINNED:refs/heads/image-build/record/$(date +%Y%m%d)"`,
    where `$PINNED` is the digest commit. The job runs `pin-bases --check` (the runner must resolve the same digests)
    and `record`. Download `record-<run id>`, then verify its provenance:
@@ -254,7 +257,8 @@ nothing is merged). Starting a stage requires write access and, for the organisa
    (`deploy/Dockerfile`, `deploy/Dockerfile.worker`, `deploy/docker-compose.prod.yml`); everything the jobs run
    (the workflow, `deploy/scripts/`, `webcheck/browser/`, the Dockerfiles, the locks) is then the reviewed version
    (review WB-16).
-3. **Independent recording (host B = an ordinary host, not GitHub).** On host B, at `$PINNED`:
+3. **Independent recording (host B = an ordinary host, not GitHub; step by step in `docs/HOST_B.md`, run with
+   `deploy/scripts/host-b.sh`: phase 1 `digests` before the record stage, phase 2 `record` after it).** On host B, at `$PINNED`:
    `deploy/scripts/build-images.sh preflight`, `pin-bases --check`, `record /tmp/record-B`, then
    `deploy/scripts/build-images.sh compare <GitHub's manifest.json> /tmp/record-B/manifest.json`. Identical, with
    equal content SHA-256, or stop.
@@ -309,7 +313,7 @@ Nothing is published by the stages above. Two ways, both only to a **private reg
 |---|---|
 | Running the build on GitHub-hosted runners (pushing `image-build/...` branches) | the repository owner / organisation |
 | Optional read-only Docker Hub token (only if the anonymous pull limit is hit) | the organisation (a Docker Hub account it controls) |
-| Host B (an ordinary, non-GitHub build host) and its operator | the organisation |
+| Host B (an ordinary, non-GitHub build host) and its operator | the lead engineer's own computer, on its own network (decided 2027-01-02; `docs/HOST_B.md`) |
 | The reviewer of steps 2, 4 and 9 | the organisation |
 | The private registry, and (optionally) the `image-registry` environment with its reviewers and credentials | the organisation (a deployment decision, with D-2) |
 | Billing: standard runners are free for public repositories; artifact storage uses the account's allowance (spending limit stays at its default unless changed) | the repository owner |

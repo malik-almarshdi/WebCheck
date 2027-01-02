@@ -1,0 +1,21 @@
+# Google Cloud (GKE) overlay of the base set: Google's external HTTPS load balancer in front of the web pods
+# (container-native, through network endpoint groups), a Google-managed certificate, the redirect from HTTP, a
+# TLS 1.2+ policy, and the Cloud Armor policy that takes over the reviewed nginx configuration's per-address limits
+# and hidden monitoring paths (deploy/gcp/terraform creates the address, the SSL policy and the Cloud Armor policy;
+# docs/CLOUD_ARCHITECTURE.md). Apply: kubectl apply -k deploy/gcp/k8s   (browser workers: deploy/k8s/browser)
+# REPLACE before applying: the host name (managed-certificate.yaml), the Cloud SQL private address
+# (the 10.20.0.10/32 placeholder in deploy/k8s/networkpolicies.yaml and deploy/k8s/browser/networkpolicies.yaml:
+# `tofu output sql_private_ip`), the registry images (by digest: deploy-k8s.sh sets them).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../k8s
+  - ingress.yaml
+  - managed-certificate.yaml
+  - frontend-config.yaml
+  - backend-config.yaml
+patches:
+  - path: web-proxy-settings.yaml
+  - path: web-service-neg.yaml
+  - target: {kind: NetworkPolicy, name: web, namespace: webcheck}
+    path: networkpolicy-web-lb.yaml

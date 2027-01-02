@@ -1,0 +1,26 @@
+# The web backend: Cloud Armor (per-address limits, the sign-in limit, the monitoring paths hidden, WAF rules),
+# health checks on /healthz, and draining that matches the pods' 35 s grace period.
+#
+# Request logging is OFF on purpose (security review GCP-01): the load balancer's log records the full URL, which
+# includes the one-time tokens of /reset/<token> and /invitations/<token> and the sign-in code of the OIDC callback.
+# nginx and gunicorn redact those; Google's log cannot. The requests are logged by gunicorn, redacted
+# (deploy/gunicorn.conf.py). Turning this on is decision D-18 (docs/PRODUCTION_READINESS.md).
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: webcheck-web
+  namespace: webcheck
+spec:
+  securityPolicy:
+    name: webcheck-edge                                            # deploy/gcp/terraform: google_compute_security_policy
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8000
+    checkIntervalSec: 10
+    timeoutSec: 5
+  timeoutSec: 75                                                   # above gunicorn's 60 s timeout, as nginx had
+  connectionDraining:
+    drainingTimeoutSec: 30
+  logging:
+    enable: false

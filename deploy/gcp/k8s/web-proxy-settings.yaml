@@ -1,0 +1,18 @@
+# Behind Google's load balancer: it appends the client AND itself to X-Forwarded-For (2 values to trust), sends one
+# X-Forwarded-Proto (1), and passes a client's own X-Forwarded-Host through (0: never trusted). The requests come
+# from Google's front-end ranges only (docs/CONFIGURATION.md, WEBCHECK_TRUST_PROXY_PROTO / _HOST).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webcheck-web
+  namespace: webcheck
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          env:
+            - {name: WEBCHECK_TRUST_PROXY, value: "2"}
+            - {name: WEBCHECK_TRUST_PROXY_PROTO, value: "1"}
+            - {name: WEBCHECK_TRUST_PROXY_HOST, value: "0"}
+            - {name: GUNICORN_FORWARDED_ALLOW_IPS, value: "130.211.0.0/22,35.191.0.0/16"}

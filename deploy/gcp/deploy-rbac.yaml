@@ -1,0 +1,55 @@
+# What the deploy workflow's Google service account may do in the cluster: exactly what deploy/scripts/deploy-k8s.sh
+# needs, in the two WebCheck namespaces, nothing cluster-wide. Apply once per cluster, as an administrator, after
+# replacing the account (tofu output deploy_service_account). GKE names a Google service account by its email.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: webcheck-deploy, namespace: webcheck}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [webcheck-web, webcheck-worker]
+    verbs: [get, patch]                              # set image, annotate, rollout undo
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, controllerrevisions]
+    verbs: [get, list, watch]                        # rollout status and history
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]        # the migration Job
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list, watch]                        # the migration log
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [webcheck-web]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [create]                                  # /healthz/details for the verification
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: webcheck-deploy, namespace: webcheck}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: webcheck-deploy}
+subjects:
+  - kind: User
+    name: webcheck-deploy@REPLACE-PROJECT.iam.gserviceaccount.com   # REPLACE: tofu output deploy_service_account
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: webcheck-deploy, namespace: webcheck-browser}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [webcheck-browser-worker]
+    verbs: [get, patch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, controllerrevisions]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: webcheck-deploy, namespace: webcheck-browser}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: webcheck-deploy}
+subjects:
+  - kind: User
+    name: webcheck-deploy@REPLACE-PROJECT.iam.gserviceaccount.com   # REPLACE

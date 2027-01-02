@@ -1,0 +1,9 @@
+# Container-native load balancing (the load balancer reaches the pods directly) and the backend settings above.
+apiVersion: v1
+kind: Service
+metadata:
+  name: webcheck-web
+  namespace: webcheck
+  annotations:
+    cloud.google.com/neg: '{"ingress": true}'
+    cloud.google.com/backend-config: '{"default": "webcheck-web"}'

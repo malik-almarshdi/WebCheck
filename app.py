@@ -82,7 +82,8 @@ def create_app(settings: Settings | None = None, *, start_background: bool = Tru
         # instead of trusting a spoofable left-most X-Forwarded-For entry.
         from werkzeug.middleware.proxy_fix import ProxyFix
         hops = settings.trust_proxy_hops
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=settings.trust_proxy_proto_hops,
+                                x_host=settings.trust_proxy_host_hops)
 
     store = None
     if settings.database_url:                       # M1: persistent scans (optional)

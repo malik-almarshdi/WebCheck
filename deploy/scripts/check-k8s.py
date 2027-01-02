@@ -22,6 +22,7 @@ to the manifests still needs a reviewer.
 
 Usage: python3 deploy/scripts/check-k8s.py [REPO_ROOT]        (needs PyYAML; exit 0 = all checks passed)
        python3 deploy/scripts/check-k8s.py --self-test [ROOT] (each rule must catch a deliberately broken copy)
+       ... [--self-test] --gcp RENDERED.yaml [ROOT]            (the GKE overlay, rendered by kustomize)
 """
 from __future__ import annotations
 
@@ -184,6 +185,98 @@ def check(sets: dict) -> list[str]:
     return errs
 
 
+GFE = {"130.211.0.0/22", "35.191.0.0/16"}         # Google's load-balancer and health-check ranges
+
+
+def check_gcp(docs: list) -> list[str]:
+    """The GKE overlay (deploy/gcp/k8s, rendered): the base set's isolation still holds, the web pods trust exactly
+    Google's load balancer, accept traffic only from it and from monitoring, and the edge keeps its controls."""
+    errs: list[str] = []
+    web = next((d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == "webcheck-web"), None)
+    env = {e["name"]: e.get("value") for c in (web or {}).get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+           for e in c.get("env", [])}
+    want = {"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_PROTO": "1", "WEBCHECK_TRUST_PROXY_HOST": "0"}
+    for k, v in want.items():
+        if env.get(k) != v:
+            errs.append(f"gcp web: {k} is {env.get(k)!r}, must be {v!r} behind Google's load balancer")
+    if set((env.get("GUNICORN_FORWARDED_ALLOW_IPS") or "").split(",")) != GFE:
+        errs.append("gcp web: GUNICORN_FORWARDED_ALLOW_IPS must be exactly Google's front-end ranges")
+    pol = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "web"), None)
+    blocks, namespaces, ports = set(), set(), set()
+    for rule in (pol or {}).get("spec", {}).get("ingress", []):
+        for f in rule.get("from", []):
+            if "ipBlock" in f:
+                blocks.add(f["ipBlock"].get("cidr"))
+                if f["ipBlock"].get("except"):
+                    blocks.add("except")
+            if "namespaceSelector" in f:
+                namespaces.add(f["namespaceSelector"].get("matchLabels", {}).get("kubernetes.io/metadata.name"))
+            if "podSelector" in f and "namespaceSelector" not in f:
+                namespaces.add("<pods in webcheck>")
+        ports |= {p.get("port") for p in rule.get("ports", [])}
+        if not rule.get("from") or not rule.get("ports"):
+            errs.append("gcp web NetworkPolicy: an ingress rule without from or ports admits everything")
+    if blocks != GFE:
+        errs.append(f"gcp web NetworkPolicy: ipBlocks {sorted(b for b in blocks if b)} must be exactly Google's front-end ranges")
+    if not namespaces <= {"monitoring", "gmp-system"}:
+        errs.append(f"gcp web NetworkPolicy: namespaces {sorted(n for n in namespaces if n)} beyond monitoring")
+    if ports != {8000}:
+        errs.append(f"gcp web NetworkPolicy: ports {sorted(ports)} (only 8000)")
+    svc = next((d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "webcheck-web"), {})
+    ann = svc.get("metadata", {}).get("annotations", {})
+    if '"ingress": true' not in ann.get("cloud.google.com/neg", "") or "webcheck-web" not in ann.get("cloud.google.com/backend-config", ""):
+        errs.append("gcp web Service: needs container-native load balancing and its BackendConfig")
+    bc = next((d for d in docs if d.get("kind") == "BackendConfig"), {})
+    if not bc.get("spec", {}).get("securityPolicy", {}).get("name"):
+        errs.append("gcp BackendConfig: no Cloud Armor securityPolicy")
+    if bc.get("spec", {}).get("logging", {}).get("enable") is not False:
+        errs.append("gcp BackendConfig: request logging must be off (the URL log holds one-time tokens, review GCP-01)")
+    fc = next((d for d in docs if d.get("kind") == "FrontendConfig"), {})
+    if fc.get("spec", {}).get("redirectToHttps", {}).get("enabled") is not True or not fc.get("spec", {}).get("sslPolicy"):
+        errs.append("gcp FrontendConfig: needs the HTTPS redirect and the SSL policy")
+    ing = [d for d in docs if d.get("kind") == "Ingress"]
+    if len(ing) != 1:
+        errs.append(f"gcp: expected one Ingress, found {len(ing)}")
+    else:
+        a = ing[0]["metadata"].get("annotations", {})
+        if not a.get("networking.gke.io/managed-certificates") or not a.get("networking.gke.io/v1beta1.FrontendConfig"):
+            errs.append("gcp Ingress: needs the managed certificate and the FrontendConfig")
+        if ing[0]["spec"].get("defaultBackend", {}).get("service", {}).get("name") != "webcheck-web" or ing[0]["spec"].get("rules"):
+            errs.append("gcp Ingress: only the web Service, as the default backend")
+    return errs
+
+
+def self_test_gcp(docs: list) -> list[str]:
+    if check_gcp(docs):
+        return ["self-test: the unmodified GKE overlay does not pass"]
+
+    def web_env(d, name, value):
+        for c in next(x for x in d if x.get("kind") == "Deployment" and x["metadata"]["name"] == "webcheck-web")["spec"]["template"]["spec"]["containers"]:
+            for e in c.get("env", []):
+                if e["name"] == name:
+                    e["value"] = value
+
+    def pol(d):
+        return next(x for x in d if x.get("kind") == "NetworkPolicy" and x["metadata"]["name"] == "web")["spec"]
+    mutations = {
+        "WEBCHECK_TRUST_PROXY_HOST": lambda d: web_env(d, "WEBCHECK_TRUST_PROXY_HOST", "1"),
+        "WEBCHECK_TRUST_PROXY_PROTO": lambda d: web_env(d, "WEBCHECK_TRUST_PROXY_PROTO", "2"),
+        "front-end ranges": lambda d: web_env(d, "GUNICORN_FORWARDED_ALLOW_IPS", "0.0.0.0/0"),
+        "ipBlocks": lambda d: pol(d)["ingress"][0]["from"].append({"ipBlock": {"cidr": "0.0.0.0/0"}}),
+        "admits everything": lambda d: pol(d)["ingress"].append({"ports": [{"port": 8000}]}),
+        "securityPolicy": lambda d: next(x for x in d if x.get("kind") == "BackendConfig")["spec"].pop("securityPolicy"),
+        "request logging": lambda d: next(x for x in d if x.get("kind") == "BackendConfig")["spec"]["logging"].update(enable=True),
+        "HTTPS redirect": lambda d: next(x for x in d if x.get("kind") == "FrontendConfig")["spec"]["redirectToHttps"].update(enabled=False),
+    }
+    out = []
+    for key, m in mutations.items():
+        d = copy.deepcopy(docs)
+        m(d)
+        if not any(key.lower() in e.lower() for e in check_gcp(d)):
+            out.append(f"self-test (gcp): breaking {key!r} was not caught")
+    return out
+
+
 def self_test(root: Path) -> list[str]:
     """Each mutation must make check() report at least one error mentioning its keyword."""
     good = load(root)
@@ -241,8 +334,21 @@ def self_test(root: Path) -> list[str]:
 def main(argv: list[str]) -> int:
     selftest = "--self-test" in argv
     args = [a for a in argv if a != "--self-test"]
+    gcp = None
+    if "--gcp" in args:
+        i = args.index("--gcp")
+        gcp = args[i + 1]
+        del args[i:i + 2]
     root = Path(args[0] if args else ".").resolve()
-    errs = self_test(root) if selftest else check(load(root))
+    if gcp:
+        docs = [x for x in yaml.safe_load_all(Path(gcp).read_text()) if x]
+        if selftest:
+            errs = self_test_gcp(docs)
+        else:
+            sets = load(root)
+            errs = check_gcp(docs) + check({"base": {"resources": [], "docs": docs}, "browser": sets["browser"]})
+    else:
+        errs = self_test(root) if selftest else check(load(root))
     for e in errs:
         print("FAIL:", e)
     if not errs:

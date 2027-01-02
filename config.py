@@ -38,6 +38,8 @@ class Settings:
     secret_key_generated: bool = False
     secure_cookies: bool = False
     trust_proxy_hops: int = 0
+    trust_proxy_proto_hops: int = 0      # X-Forwarded-Proto values to trust (default: trust_proxy_hops)
+    trust_proxy_host_hops: int = 0       # X-Forwarded-Host values to trust (default: trust_proxy_hops)
     debug: bool = False
     host: str = "127.0.0.1"
     port: int = 5000
@@ -143,6 +145,22 @@ def _proxy_hops(environ) -> int:
     if not 0 <= hops <= MAX_PROXY_HOPS:
         raise ConfigError(f"WEBCHECK_TRUST_PROXY must be between 0 and {MAX_PROXY_HOPS}, not {hops}.")
     return hops
+
+
+def _proxy_part_hops(environ, name: str, hops: int) -> int:
+    """WEBCHECK_TRUST_PROXY_PROTO / _HOST: how many X-Forwarded-Proto / X-Forwarded-Host values to trust, when
+    the proxies do not all add one (docs/CONFIGURATION.md). Google Cloud's external HTTPS load balancer appends
+    two X-Forwarded-For entries (the client, then itself) but sends one X-Forwarded-Proto, and passes a client's
+    own X-Forwarded-Host through: there, WEBCHECK_TRUST_PROXY=2, _PROTO=1, _HOST=0. Unset: the same as
+    WEBCHECK_TRUST_PROXY (unchanged behaviour)."""
+    raw = (environ.get(name) or "").strip()
+    if raw == "":
+        return hops
+    if not hops:
+        raise ConfigError(f"{name} is set but WEBCHECK_TRUST_PROXY is 0: set the number of trusted proxies first.")
+    if not raw.isdigit() or not 0 <= int(raw) <= hops:
+        raise ConfigError(f"{name} must be a whole number from 0 to WEBCHECK_TRUST_PROXY ({hops}), not {raw!r}.")
+    return int(raw)
 
 
 FILE_SUFFIX = "_FILE"
@@ -334,6 +352,8 @@ def load_settings(environ=None) -> Settings:
         secret_key_generated=generated,
         secure_cookies=secure_cookies,
         trust_proxy_hops=_proxy_hops(environ),
+        trust_proxy_proto_hops=_proxy_part_hops(environ, "WEBCHECK_TRUST_PROXY_PROTO", _proxy_hops(environ)),
+        trust_proxy_host_hops=_proxy_part_hops(environ, "WEBCHECK_TRUST_PROXY_HOST", _proxy_hops(environ)),
         debug=debug,
         host=(environ.get("WEBCHECK_HOST") or "127.0.0.1").strip(),
         port=_int(environ, "WEBCHECK_PORT", 5000, 1, 65535),

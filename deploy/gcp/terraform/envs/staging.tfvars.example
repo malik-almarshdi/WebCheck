@@ -1,0 +1,5 @@
+# Copy to staging.tfvars (not committed: it names the company's project and address ranges).
+project_id  = "REPLACE-webcheck-staging"
+environment = "staging"
+admin_cidrs = [{ cidr = "203.0.113.0/24", name = "REPLACE-company-office" }]
+# public_allow_cidrs = ["203.0.113.0/24"]      # staging: reachable from the company only (recommended)

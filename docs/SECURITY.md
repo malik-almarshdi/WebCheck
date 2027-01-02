@@ -801,6 +801,23 @@ the fixes themselves, fixed before the push, each with a test that fails on the 
 Noted, not changed: the production release check finds the run and digests in the committed build record by
 text search. It does not parse host B's comparison from it; the record is a reviewed file on the default branch.
 
+### Google Cloud deployment configuration (GCP-01 to GCP-03)
+
+Found while writing `deploy/gcp/` (the Terraform and the GKE overlay; not applied). Each has a check or a test
+that fails on the earlier version:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| GCP-01 | Medium | The first draft turned on the load balancer's request log. Google logs the full URL, so the one-time tokens of `/reset/<token>` and `/invitations/<token>`, and the OIDC callback's code, would be stored in Cloud Logging, readable by anyone with log access. nginx and gunicorn redact them; Google's log cannot | **Fixed:** the log is off in the BackendConfig; gunicorn's redacted log records the requests; `check-k8s.py --gcp` fails if it is turned on (self-test case). Turning it on is decision D-18 |
+| GCP-02 | Medium | Behind Google's load balancer the app's single hop count was wrong: Google appends two values to `X-Forwarded-For`, one `X-Forwarded-Proto`, and passes a client's `X-Forwarded-Host` through. With `WEBCHECK_TRUST_PROXY=1` the app would log and rate-limit Google's front-end address instead of the client, and trust a forged host name | **Fixed:** `WEBCHECK_TRUST_PROXY_PROTO` and `WEBCHECK_TRUST_PROXY_HOST` set the hops per header (default: the same as `WEBCHECK_TRUST_PROXY`, so existing deployments are unchanged); the GKE overlay sets 2 / 1 / 0; tests replay Google's headers (client address, `https`, the real host) and show the single-count result (Google's address, `http`, the forged host) |
+| GCP-03 | Low | The backend timeout was 60 s, equal to gunicorn's worker timeout, so the load balancer could cut a request before the app's own error page | **Fixed:** 75 s, as nginx had |
+
+Not fixed here, with their reasons (listed in `deploy/gcp/terraform/README.md` and the checkov skips):
+the browser pool's seccomp and AppArmor profiles need an installer on GKE nodes (a separate, reviewed change;
+until then the browser Deployment's pods are refused, which fails safe); Google's WAF rules other than the
+Log4Shell rule run in preview until they are tuned (which needs D-18 or a staging period); the audit log bucket's
+retention lock is left for the company to decide (locking cannot be undone).
+
 ## Self-testing results
 
 `docs/SELFTEST.md`. Accepted: HTTPS findings in the development lab (environmental), SR-11 (Low: `/healthz` and

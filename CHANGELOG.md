@@ -66,6 +66,17 @@
 - Docs: installation, deployment, configuration reference, administrator and user manuals, troubleshooting,
   backup and recovery, incident response, security policy, upgrade, monitoring.
 - Health score version 3 unchanged; history does not compare scores of different versions.
+- Host B package (decided 2027-01-02: the lead engineer's own computer): `deploy/scripts/host-b.sh` (`digests`,
+  `record`, `verify-evidence`) and `docs/HOST_B.md` for Linux, macOS and Windows (WSL2). Each of the four base
+  digests is matched separately, Prometheus also against quay.io; the evidence is checksummed and checked before
+  the record stage may start (12 tests).
+- Google Cloud deployment as code, not applied: `deploy/gcp/terraform` (network, company-held keys, Cloud Armor,
+  private GKE with Binary Authorization and `podPidsLimit`, Cloud SQL HA, registry, secrets, the deploy
+  workflow's keyless identity bound to the repository, branch, workflow and environment) and the GKE overlay
+  `deploy/gcp/k8s`, with `deploy/gcp/deploy-rbac.yaml`. Checked in CI: kubeconform, `check-k8s.py --gcp` with a
+  self-test, `tofu fmt` and `tofu validate`.
+- `WEBCHECK_TRUST_PROXY_PROTO` and `WEBCHECK_TRUST_PROXY_HOST`: trusted hops per header, for load balancers that
+  append to `X-Forwarded-For` and pass `X-Forwarded-Host` through (GCP-02). Defaults keep the old behaviour.
 
 ## QA phase (`feature/qa-hardening`, 2026-12-31)
 

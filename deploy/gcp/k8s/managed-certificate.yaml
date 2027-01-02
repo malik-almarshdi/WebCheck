@@ -1,0 +1,9 @@
+# A Google-managed certificate for the public host name (issued once DNS points at the load balancer's address).
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: webcheck
+  namespace: webcheck
+spec:
+  domains:
+    - webcheck.example.com                                         # REPLACE: the public host name (= WEBCHECK_PUBLIC_URL)

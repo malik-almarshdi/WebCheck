@@ -24,9 +24,11 @@ operating organisation:
    nothing built or pushed). It showed that `nginx:1.28-alpine` is a tag whose line has ended, so the proxy now
    pins `nginx:1.30-alpine` (NG-01, `docs/IMAGE_BUILD.md`, "The proxy image"). Resolve ran again for it (run
    53198636646, passed), and the reviewed base digests are committed (`c8a84c2`). Python, nginx and PostgreSQL
-   match Docker's published metadata. **Host B's independent `pin-bases --check` has not run**: no host B is
-   available, and the Prometheus digest has no other independent source. The check is prepared
-   (`host-b-pin-check.sh`, outside the repository). The record stage waits for it.
+   match Docker's published metadata. **Host B's independent check has not run.** Host B is decided (2027-01-02):
+   the lead engineer's own computer, on its own network. The package is in the repository and tested:
+   `deploy/scripts/host-b.sh` and `docs/HOST_B.md` (each of the four digests matched separately; Prometheus also
+   compared between Docker Hub and quay.io; 12 tests, a mismatch in any one image fails, Prometheus included).
+   The record stage waits until its evidence passes `host-b.sh verify-evidence`.
 2. **No staging deployment** on the chosen platform (D-2): user-namespace remapping or rootless Docker, AppArmor,
    cgroup v2, IPv6 egress rules, a live Prometheus with alerting, and Kubernetes if chosen were not available here.
    The drill and the production-configuration check must be repeated there.
@@ -41,8 +43,8 @@ and what is still missing (with its exact blocker):
 
 | # | Expectation | Status | Evidence, or the blocker |
 |---|---|---|---|
-| 1 | Production cloud hosting and deployment architecture | **Designed, not deployed** | `docs/CLOUD_ARCHITECTURE.md`: Google Cloud Dammam (the only hyperscaler generally available in the Kingdom on 2026-12-31) with GKE and Cloud SQL HA; costs estimated. **Blocked by** D-2 (provider), D-14 (data residency), D-15 (contract) |
-| 2 | Secure public HTTPS, controlled sign-in and use | **Built and tested on one machine** | TLS 1.2/1.3, HSTS, closed registration, invitations, TOTP for administrators, OIDC SSO, rate limits (production check 51/51). Load balancer and Cloud Armor designed. **Open:** D-1 (identity provider) |
+| 1 | Production cloud hosting and deployment architecture | **Designed and written as code, not applied** | `docs/CLOUD_ARCHITECTURE.md`: Google Cloud Dammam (the only hyperscaler generally available in the Kingdom on 2026-12-31) with GKE and Cloud SQL HA; costs estimated. **New:** `deploy/gcp/terraform` (validated; checkov 120 passed, 0 failed, 5 skipped with reasons) and the GKE overlay `deploy/gcp/k8s` (policy-checked), in CI. Public HTTPS decided (2027-01-02). **Blocked by** D-2 (provider), D-14 (data residency), D-15 (contract) |
+| 2 | Secure public HTTPS, controlled sign-in and use | **Built and tested on one machine** | TLS 1.2/1.3, HSTS, closed registration, invitations, TOTP for administrators, OIDC SSO, rate limits (production check 51/51). **New:** load balancer, SSL policy and Cloud Armor as code; the app's proxy trust split per header for Google's load balancer (GCP-02, tested). **Open:** D-1 (identity provider), D-18 |
 | 3 | Reliable, isolated browser workers | **Built and tested in containers; Kubernetes manifest not run** | Sandbox, seccomp, capabilities and egress proxy (`docs/DEPLOYMENT.md`); `deploy/k8s/browser/` (own namespace, user namespace, tainted pool), policy-checked. **Open:** the staging node pool (profiles installed, isolation tests run there) |
 | 4 | Tenant, project, environment and role isolation | **Built** | Single-tenant deployment per company (`docs/CLOUD_ARCHITECTURE.md`, "Isolation model"); row-level security per project, environments, roles, separate cloud projects for staging and production |
 | 5 | Credential and secret management | **Built** | Sealed vault (workers hold the private key), secrets as files, Secret Manager with company-held KMS keys designed |
@@ -51,14 +53,14 @@ and what is still missing (with its exact blocker):
 | 8 | Evidence integrity, traceable findings, remediation, retesting | **Built** | Evidence hashes, finding reviews, retests (`docs/USER_GUIDE.md`) |
 | 9 | Enterprise audit logging and accountability | **Built** | Append-only audit trail; **new:** `audit-export`, an incremental export (late commits included) with a SHA-256 chain for a SIEM or an archive (18 tests). Its heads must be kept in a separate system |
 | 10 | Monitoring, alerting, backup, restore, DR | **Built and drilled on one machine** | Prometheus rules with unit tests, backup and restore drill at 0025. **Open:** D-16 (RPO/RTO; one in-Kingdom Google region), live alert routing in staging |
-| 11 | Reproducible builds with verified pinned digests | **In progress** | Digests resolved twice on GitHub and committed. **Blocked by** host B (organisation); then record and build (SEC-06 / FR-07 open) |
-| 12 | CI/CD, deployment verification, rollback, operations documentation | **Built and tested without a cluster** | **New:** `deploy.yml` (manual, protected environments, attested builds of reviewed commits only), `check-release.sh` (19 tests), `deploy-k8s.sh` with rollback to the recorded revisions (15 tests), `verify-deployment.py` (6 tests; self-test: healthy passes, 5 fault cases caught). **Open:** the Workload Identity condition and environments (administrator), D-17, first run in staging |
+| 11 | Reproducible builds with verified pinned digests | **In progress** | Digests resolved twice on GitHub and committed. Host B decided; its package is ready and tested (`docs/HOST_B.md`). **Waiting for** the lead engineer to run it; then record and build (SEC-06 / FR-07 open) |
+| 12 | CI/CD, deployment verification, rollback, operations documentation | **Built and tested without a cluster** | **New:** `deploy.yml` (manual, protected environments, attested builds of reviewed commits only), `check-release.sh` (19 tests), `deploy-k8s.sh` with rollback to the recorded revisions (15 tests), `verify-deployment.py` (6 tests; self-test: healthy passes, 5 fault cases caught). **New:** the Workload Identity condition (ER-02) and the deploy identity's cluster role written as code. **Open:** applying them and the GitHub environments (administrator), D-17, first run in staging |
 | 13 | Performance, concurrency, reliability, security testing | **Measured on one machine** | **New:** load test (`docs/TESTING.md` 4a): 0 errors; about 145 requests/s on 2 CPUs; the proxy's limit holds. Concurrency, failure drills and security reviews in the suite. **Open:** repeat on the target cloud |
 | 14 | Maintainable architecture, clear ownership | **Documented** | Ownership table in `docs/CLOUD_ARCHITECTURE.md`; runbooks (`docs/OPERATIONS.md`, `INCIDENT_RESPONSE.md`, `BACKUP_RECOVERY.md`, `UPGRADE.md`). **Open:** a named deputy for on-call |
 
 The path to a production go-live:
-1. The organisation's decisions: D-1, D-2, D-14, D-15, D-16, D-17, and host B.
-2. Host B's check, then the record and build stages.
+1. The organisation's decisions: D-1, D-2, D-14, D-15, D-16, D-17, D-18.
+2. Host B's check (`docs/HOST_B.md`, the lead engineer's computer), then the record and build stages.
 3. The staging environment: cluster, database, registry and node pool.
 4. `deploy.yml` to staging, with the browser isolation tests, the load test and a restore drill there.
 5. An independent review of the staging evidence.

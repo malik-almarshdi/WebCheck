@@ -46,6 +46,8 @@ fetch shellcheck.whl https://files.pythonhosted.org/packages/py2.py3/s/shellchec
     c1c266f7f54cd286057c592ead3095f93d123acdcabf048879a7d8900c3aac7b
 fetch actionlint.tgz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
     8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+fetch tofu.zip https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_linux_amd64.zip \
+    0d0db2d476be176904cb4f3052560ee9ca2c85cf6c8d707186988ffd4ef18bea
 # Every run extracts the tools again from the archives just checked, so a binary left in TOOLS_DIR (changed, or
 # from an older pinned version) is never used unchecked (review IR-04). hadolint is the checked file itself.
 tar -xzf "$TOOLS/kubeconform.tgz" -C "$TOOLS" kubeconform
@@ -56,6 +58,9 @@ python3 -I -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv
     "$TOOLS/shellcheck.whl" "$TOOLS/shellcheck"
 chmod +x "$TOOLS/shellcheck"
 tar -xzf "$TOOLS/actionlint.tgz" -C "$TOOLS" actionlint
+python3 -I -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(z.read('tofu'))" \
+    "$TOOLS/tofu.zip" "$TOOLS/tofu"
+chmod +x "$TOOLS/tofu"
 
 step "promtool: rules, configuration, alert unit tests"
 "$TOOLS/promtool" check rules deploy/monitoring/webcheck-alerts.yml || bad "alert rules"
@@ -70,6 +75,28 @@ for set in deploy/k8s deploy/k8s/browser; do
         bad "kustomize build $set"
     fi
 done
+
+step "the Google Cloud overlay (deploy/gcp/k8s) and the deploy role: kustomize | kubeconform"
+# the overlay's Google-specific kinds have no public schema: skipped by kubeconform, checked by check-k8s.py --gcp
+if "$TOOLS/kustomize" build deploy/gcp/k8s > "$TOOLS/rendered-gcp.yaml"; then
+    "$TOOLS/kubeconform" -strict -summary -kubernetes-version "$K8S_VERSION" \
+        -skip BackendConfig,FrontendConfig,ManagedCertificate "$TOOLS/rendered-gcp.yaml" || bad "kubeconform deploy/gcp/k8s"
+else
+    bad "kustomize build deploy/gcp/k8s"
+fi
+"$TOOLS/kubeconform" -strict -summary -kubernetes-version "$K8S_VERSION" deploy/gcp/deploy-rbac.yaml || bad "kubeconform deploy-rbac"
+
+step "OpenTofu: fmt and validate deploy/gcp/terraform (no credentials, no plan)"
+# The provider comes from the OpenTofu registry, or from a mirror given in TF_CLI_CONFIG_FILE. No state, no backend.
+tofu_check() {
+    "$TOOLS/tofu" fmt -check -recursive . || return 1
+    TF_DATA_DIR="$TOOLS/tofu-data" "$TOOLS/tofu" init -backend=false -input=false -no-color > "$TOOLS/tofu-init.log" 2>&1 \
+        || { tail -20 "$TOOLS/tofu-init.log"; return 1; }
+    TF_DATA_DIR="$TOOLS/tofu-data" "$TOOLS/tofu" validate -no-color
+}
+(cd deploy/gcp/terraform && { tofu_check; rc=$?
+    git ls-files --error-unmatch .terraform.lock.hcl > /dev/null 2>&1 || rm -f .terraform.lock.hcl   # only an untracked one
+    exit "$rc"; }) || bad "tofu fmt/validate"
 
 step "hadolint"
 "$TOOLS/hadolint" deploy/Dockerfile deploy/Dockerfile.worker && echo "clean" || bad "hadolint"
@@ -122,6 +149,12 @@ for mode in "" --self-test; do
     # shellcheck disable=SC2086  # $mode is empty or one fixed flag
     PYTHONPATH="$TOOLS/pyyaml" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import runpy; sys.argv = ["check-k8s"] + sys.argv[2:] + ["."]; runpy.run_path("deploy/scripts/check-k8s.py", run_name="__main__")' \
         "$TOOLS/pyyaml" $mode || bad "kubernetes policy ${mode:-check}"
+done
+step "Kubernetes policy for the GKE overlay (check-k8s.py --gcp, on the rendering above), and its self-test"
+for mode in "" --self-test; do
+    # shellcheck disable=SC2086  # $mode is empty or one fixed flag
+    PYTHONPATH="$TOOLS/pyyaml" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import runpy; sys.argv = ["check-k8s"] + sys.argv[2:] + ["."]; runpy.run_path("deploy/scripts/check-k8s.py", run_name="__main__")' \
+        "$TOOLS/pyyaml" $mode --gcp "$TOOLS/rendered-gcp.yaml" || bad "kubernetes policy, GKE overlay ${mode:-check}"
 done
 
 if [ "$fail" = 0 ]; then echo "ALL DEPLOYMENT CONFIGURATION CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
