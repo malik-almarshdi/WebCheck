@@ -31,6 +31,15 @@ resource "google_container_cluster" "webcheck" {
     enable_private_endpoint = false
     master_ipv4_cidr_block  = "172.16.0.0/28"
   }
+  # The deploy workflow runs on GitHub-hosted runners whose addresses change, so it reaches the control plane by
+  # its DNS endpoint, where Google checks IAM on every request (container.clusters.connect, in the deploy account's
+  # Cluster Viewer role) and Kubernetes RBAC then applies (deploy-rbac.yaml). The IP endpoint stays limited to the
+  # administrators' ranges (review GR-06). Verify both paths in staging.
+  control_plane_endpoints_config {
+    dns_endpoint_config {
+      allow_external_traffic = true
+    }
+  }
   master_authorized_networks_config {
     dynamic "cidr_blocks" {
       for_each = var.admin_cidrs
@@ -41,7 +50,10 @@ resource "google_container_cluster" "webcheck" {
     }
   }
 
-  initial_node_count = 0 # no default pool: the node pools below are the only ones
+  # No default pool: the node pools below are the only ones. This needs GKE 1.36.4-gke.1469000 or later (the
+  # provider's documentation); the first plan must show such a version, or use remove_default_node_pool = true with
+  # initial_node_count = 1 instead (review GR-08, checked at the first plan in staging).
+  initial_node_count = 0
 
   release_channel {
     channel = "REGULAR"

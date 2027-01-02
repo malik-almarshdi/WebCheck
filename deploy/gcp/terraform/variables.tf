@@ -39,6 +39,26 @@ variable "github_repository" {
   default     = "malik-almarshdi/WebCheck"
 }
 
+variable "github_repository_id" {
+  description = "The repository's numeric id (gh api repos/OWNER/NAME --jq .id): GitHub never reuses it."
+  type        = string
+  default     = "1503437908"
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "github_repository_id is the numeric id."
+  }
+}
+
+variable "github_repository_owner_id" {
+  description = "The numeric id of the repository's owner (gh api repos/OWNER/NAME --jq .owner.id)."
+  type        = string
+  default     = "271822514"
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_owner_id))
+    error_message = "github_repository_owner_id is the numeric id."
+  }
+}
+
 variable "github_default_branch" {
   description = "The only branch the deploy workflow may deploy from."
   type        = string

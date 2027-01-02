@@ -138,6 +138,7 @@ jobs:
         with:
           cluster_name: ${{ vars.GKE_CLUSTER }}
           location: ${{ vars.GKE_LOCATION }}
+          use_dns_based_endpoint: true   # GitHub's runner addresses change: the DNS endpoint with IAM (review GR-06)
       - name: Registry sign-in for the release check (Artifact Registry, short-lived token)
         if: env.CLOUD_PROVIDER == 'gcp'
         run: |

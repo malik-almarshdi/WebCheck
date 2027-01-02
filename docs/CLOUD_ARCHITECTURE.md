@@ -167,8 +167,8 @@ container-native load balancing), so each edge control nginx provided has a coun
 |---|---|
 | TLS 1.2/1.3, HTTP to HTTPS | SSL policy `webcheck-tls12` (MODERN, TLS 1.2 minimum); FrontendConfig redirect (308); managed certificate |
 | HSTS | set by the app itself on every response when `WEBCHECK_SECURE_COOKIES` is on (the production default) |
-| Sign-in POST limit 10/min, 20 requests/s per address | Cloud Armor throttle rules, same figures |
-| `/metrics`, `/healthz/details` not public | Cloud Armor denies them (404); NetworkPolicy admits only Google's front ends and the monitoring namespaces |
+| Sign-in POST limit 10/min, 20 requests/s per address | Cloud Armor throttle rules, same figures; the sign-in limit covers `/login`, `/login/mfa`, `/register` and `/forgot` together. The deny and WAF rules come before the throttles, because Cloud Armor stops at the first matching rule |
+| `/metrics`, `/healthz/details` not public | Cloud Armor denies them (404), also percent-encoded or in upper case; NetworkPolicy admits only Google's front ends and the monitoring namespaces; the endpoints still require the monitoring token |
 | 64 KiB body limit | the app refuses bodies over 16 KiB (413); gunicorn's request-line and header limits |
 | Slow clients | Google's front ends end the client connections; backend timeout 75 s, above gunicorn's 60 s |
 | One trusted hop, a client's `X-Forwarded-For` replaced | `WEBCHECK_TRUST_PROXY=2` (the client address Google appends), `_PROTO=1`, `_HOST=0` (Google passes a client's `X-Forwarded-Host` through, so it is never trusted); `GUNICORN_FORWARDED_ALLOW_IPS` is only Google's front-end ranges. Tested in `tests/test_config_logging.py` with the headers Google sends |

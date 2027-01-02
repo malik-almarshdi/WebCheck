@@ -244,8 +244,12 @@ nothing is merged). Starting a stage requires write access and, for the organisa
    that each digest is the official image's, apply the patch on the branch, commit ("Pin base image digests") and
    push. Delete the `image-build/...` branch afterwards.
    **Gate: host B's phase 1 before step 2.** Host B runs `deploy/scripts/host-b.sh digests --commit "$PINNED"`
-   (`docs/HOST_B.md`). Its evidence must pass `host-b.sh verify-evidence` (four `MATCH` lines, Prometheus included,
-   and `pin-bases --check` OK) **before** the record stage starts, and the record stage runs at that same commit.
+   (`docs/HOST_B.md`), where `$PINNED` is a commit that holds the reviewed digests and `host-b.sh` (the branch head
+   given to host B). Its evidence must pass `host-b.sh verify-evidence --phase digests --sums-sha256 <hash>`, with
+   the hash host B's operator posted on pull request #11 (the expected digests read from `$PINNED` with git; four
+   exact `MATCH` lines, Prometheus included; every step `exit=0`) **before** the record stage starts, and the
+   record stage runs at that same commit. This gate is procedural, not enforced by a workflow: the result is
+   recorded on pull request #11 before the record branch is pushed.
 2. **Recording build (host A = GitHub).** `git push origin "$PINNED:refs/heads/image-build/record/$(date +%Y%m%d)"`,
    where `$PINNED` is the digest commit. The job runs `pin-bases --check` (the runner must resolve the same digests)
    and `record`. Download `record-<run id>`, then verify its provenance:

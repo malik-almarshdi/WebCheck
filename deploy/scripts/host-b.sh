@@ -11,8 +11,10 @@
 #   bash deploy/scripts/host-b.sh record --commit SHA --github-manifest FILE [--out DIR]
 #       Phase 2, after GitHub's record stage: preflight, pin-bases --check again, the independent recording
 #       (`build-images.sh record`), and `compare` against GitHub's attested manifest.json.
-#   bash deploy/scripts/host-b.sh verify-evidence DIR --commit SHA
-#       For the reviewer: checks a returned evidence folder (hashes, commit, host, every result line).
+#   bash deploy/scripts/host-b.sh verify-evidence DIR --commit SHA --phase digests|record --sums-sha256 HEX
+#       For the reviewer, inside a clone that has SHA: checks a returned evidence folder against the digests pinned
+#       AT SHA (read with git, not from the folder), every step's exit code, and the hash of its SHA256SUMS, which
+#       the operator posts separately from his GitHub account (docs/HOST_B.md, "Sending the evidence back").
 #
 # Every phase writes DIR (default ./host-b-<phase>-<UTC time>) with host facts, every command's full output and a
 # SHA256SUMS over all of it; send the folder back whole (docs/HOST_B.md, "Sending the evidence back").
@@ -26,10 +28,12 @@ if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ 
 fi
 
 PHASE=${1:-}; shift || true
-COMMIT=""; OUT=""; GH_MANIFEST=""; EVDIR=""
+COMMIT=""; OUT=""; GH_MANIFEST=""; EVDIR=""; WANT_PHASE=""; WANT_SUMS=""
 while [ $# -gt 0 ]; do
     case $1 in
         --commit) COMMIT=${2:-}; shift 2 ;;
+        --phase) WANT_PHASE=${2:-}; shift 2 ;;
+        --sums-sha256) WANT_SUMS=${2:-}; shift 2 ;;
         --out) OUT=${2:-}; shift 2 ;;
         --github-manifest) GH_MANIFEST=${2:-}; shift 2 ;;
         -*) die "unknown option $1" ;;
@@ -39,39 +43,87 @@ done
 [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || die "--commit is required: the full 40-character commit you were given"
 case $PHASE in
     digests|record) ;;
-    verify-evidence) [ -n "$EVDIR" ] || die "usage: host-b.sh verify-evidence DIR --commit SHA" ;;
+    verify-evidence)
+        [ -n "$EVDIR" ] || die "usage: host-b.sh verify-evidence DIR --commit SHA --phase digests|record --sums-sha256 HEX"
+        case $WANT_PHASE in digests|record) ;; *) die "--phase digests|record is required: the phase this evidence must show" ;; esac
+        [[ $WANT_SUMS =~ ^[0-9a-f]{64}$ ]] || die "--sums-sha256 is required: the SHA256SUMS hash the operator posted on GitHub" ;;
     *) die "usage: host-b.sh digests|record|verify-evidence ... (see the header of this file)" ;;
 esac
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
+# The four base images and their pinned digests, read from the repository AT a commit with git (never from a
+# working tree or an evidence folder): the list is build-images.sh's own BASES, so there is no second list to drift.
+bases_at() {   # bases_at REV: one image reference per line
+    local text bases_line nginx
+    text=$(git show "$1:deploy/scripts/build-images.sh") || return 1
+    bases_line=$(grep -m1 '^BASES=' <<< "$text")
+    nginx=$(sed -n 's/^NGINX_BASE="\(.*\)"$/\1/p' <<< "$text")
+    sed "s|\$NGINX_BASE|$nginx|" <<< "$bases_line" | grep -o '"[^"]*"' | tr -d '"'
+}
+pinned_at() {  # pinned_at REV REF: every distinct digest REF is pinned with in the Dockerfiles and compose file
+    local rev=$1 ref=$2 f
+    for f in deploy/Dockerfile deploy/Dockerfile.worker deploy/docker-compose.prod.yml; do
+        git show "$rev:$f" 2>/dev/null
+    done | awk -v ref="$ref@" '{ while ((i = index($0, ref)) > 0) { d = substr($0, i + length(ref), 71)
+        if (d ~ /^sha256:[0-9a-f]{64}$/) print d; $0 = substr($0, i + length(ref)) } }' | sort -u
+}
+
 # ---------------------------------------------------------------- the reviewer's check of a returned folder
 if [ "$PHASE" = verify-evidence ]; then
+    git rev-parse -q --verify "$COMMIT^{commit}" >/dev/null 2>&1 \
+        || die "run verify-evidence inside a clone that has $COMMIT: the expected digests are read from it with git"
+    REPO=$(pwd)
     cd "$EVDIR" || die "cannot enter $EVDIR"
+    shopt -s dotglob nullglob                       # hidden files count as files (review GR-03)
     bad=0
     fail() { echo "FAIL  $*"; bad=1; }
     pass() { echo "OK    $*"; }
     [ -f SHA256SUMS ] || die "no SHA256SUMS in $EVDIR"
+    got_sums=$(sha256 SHA256SUMS | cut -d' ' -f1)
+    [ "$got_sums" = "$WANT_SUMS" ] && pass "SHA256SUMS is the one posted on GitHub ($got_sums)" \
+        || fail "SHA256SUMS hashes to $got_sums, not the posted $WANT_SUMS: the folder is not the one the operator reported"
     if sha256 -c --quiet SHA256SUMS; then pass "every file matches SHA256SUMS"; else fail "a file does not match SHA256SUMS"; fi
-    listed=$(awk '{print $2}' SHA256SUMS | sort | tr '\n' ' ')
+    listed=$(awk '{ sub(/^[0-9a-f]+ [ *]/, ""); print }' SHA256SUMS | sort | tr '\n' ' ')
     present=$(for f in *; do [ "$f" != SHA256SUMS ] && echo "$f"; done | sort | tr '\n' ' ')
     [ "$listed" = "$present" ] && pass "SHA256SUMS lists exactly the files present" || fail "files and SHA256SUMS differ: [$present] vs [$listed]"
     grep -qx "HEAD: $COMMIT" commit.txt 2>/dev/null && pass "checked out at $COMMIT" || fail "commit.txt does not show HEAD: $COMMIT"
-    grep -q '^github_actions: no$' host.txt 2>/dev/null && pass "not a GitHub Actions runner (as reported by the host)" \
+    grep -qx 'github_actions: no' host.txt 2>/dev/null && pass "not a GitHub Actions runner (as reported by the host)" \
         || fail "host.txt does not show github_actions: no"
-    phase=$(sed -n 's/^phase: //p' result.txt 2>/dev/null)
-    grep -qx "HOST B $phase: PASS" result.txt 2>/dev/null && pass "the run reported PASS ($phase)" || fail "result.txt does not report PASS"
-    if [ "$phase" = digests ]; then
-        grep -q '^OK: every pinned base digest equals the one this host resolves independently' pin-bases-check.txt \
-            && pass "pin-bases --check: OK" || fail "pin-bases --check did not report OK"
-        n=$(grep -c '^MATCH ' digests.txt 2>/dev/null || true)
-        [ "$n" = 4 ] && ! grep -qv '^MATCH ' digests.txt && pass "all four base images MATCH" || fail "digests.txt: $n MATCH lines, or other lines"
-        for img in python:3.12-slim-bookworm nginx:1.30-alpine prom/prometheus:v3.5.0 postgres:16; do
-            grep -q "^MATCH  *$img " digests.txt || fail "no MATCH line for $img"
-        done
+    # exactly these two lines, for the phase the reviewer asked for (review GR-01)
+    if [ "$(cat result.txt 2>/dev/null)" = "$(printf 'phase: %s\nHOST B %s: PASS' "$WANT_PHASE" "$WANT_PHASE")" ]; then
+        pass "the run reported PASS for phase $WANT_PHASE"
+    else
+        fail "result.txt is not exactly 'phase: $WANT_PHASE' / 'HOST B $WANT_PHASE: PASS'"
+    fi
+    steps=(preflight.txt pin-bases-check.txt)
+    [ "$WANT_PHASE" = record ] && steps+=(record.txt compare.txt)
+    for f in "${steps[@]}"; do
+        [ "$(tail -n 1 "$f" 2>/dev/null)" = "exit=0" ] && pass "$f: exit=0" || fail "$f does not end with exit=0"
+    done
+    grep -qx 'OK: every pinned base digest equals the one this host resolves independently' pin-bases-check.txt 2>/dev/null \
+        && pass "pin-bases --check: OK" || fail "pin-bases --check did not report OK"
+    if [ "$WANT_PHASE" = digests ]; then
+        # the expected file, line for line, from the commit itself (review GR-02)
+        want=""; n=0
+        while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            n=$((n + 1))
+            pin=$(cd "$REPO" && pinned_at "$COMMIT" "$ref")
+            [ "$(grep -c . <<< "$pin")" = 1 ] || fail "$ref is pinned with [$pin] at $COMMIT, not exactly one digest"
+            want+="MATCH    $ref $pin"$'\n'
+        done < <(cd "$REPO" && bases_at "$COMMIT")
+        [ "$n" = 4 ] || fail "build-images.sh at $COMMIT names $n base images, not 4"
+        if [ "$(cat digests.txt 2>/dev/null)" = "${want%$'\n'}" ] && [ "$n" = 4 ]; then
+            pass "all four base images MATCH the digests pinned at $COMMIT:"; printf '%s' "$want" | sed 's/^/        /'
+        else
+            fail "digests.txt is not exactly the four MATCH lines for the digests pinned at $COMMIT"
+        fi
         grep -q '^prometheus corroboration: ' prometheus.txt 2>/dev/null && pass "$(grep '^prometheus corroboration: ' prometheus.txt)" \
             || fail "prometheus.txt has no corroboration line"
-    elif [ "$phase" = record ]; then
-        grep -q '^OK: the two recordings are identical' compare.txt 2>/dev/null && pass "compare: identical" || fail "compare did not report identical"
+    else
+        grep -qx 'OK: the two recordings are identical' compare.txt 2>/dev/null && pass "compare: identical" || fail "compare did not report identical"
+        grep -qE '^docker: .*, linux/(amd64|x86_64)$|^platform: linux/amd64 \(emulated\)$' host.txt \
+            && pass "built for linux/amd64" || fail "host.txt does not show a linux/amd64 build"
     fi
     echo; [ "$bad" = 0 ] && echo "EVIDENCE OK" || echo "EVIDENCE NOT ACCEPTED"
     exit "$bad"
@@ -81,9 +133,13 @@ fi
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this inside the clone of the repository"
 cd "$ROOT" || die "cannot enter $ROOT"
 OUT=${OUT:-$(dirname "$ROOT")/host-b-$PHASE-$(date -u +%Y%m%dT%H%M%SZ)}
+case $OUT in /*) ;; *) OUT=$OLDPWD/$OUT ;; esac      # relative to where the command was typed (review GR-14)
 case "$OUT/" in "$ROOT"/*) die "--out must be outside the clone (the build needs a clean tree)";; esac
-mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd) || die "cannot create $OUT"
-[ -z "$(ls -A "$OUT")" ] || die "$OUT is not empty: give a new folder"
+[ ! -e "$OUT" ] || [ -d "$OUT" ] || die "$OUT exists and is not a folder"
+[ ! -d "$OUT" ] || [ -z "$(ls -A "$OUT")" ] || die "$OUT is not empty: give a new folder"
+mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd -P) || die "cannot create $OUT"
+ROOT_P=$(cd "$ROOT" && pwd -P)
+case "$OUT/" in "$ROOT_P"/*) rmdir "$OUT" 2>/dev/null; die "--out must be outside the clone (the build needs a clean tree)";; esac
 exec 3>&1 4>&2
 exec > >(tee -a "$OUT/host-b.log") 2>&1
 TEE=$!
@@ -132,10 +188,14 @@ finish() {
     exec 1>&3 2>&4 3>&- 4>&-
     wait "$TEE" 2>/dev/null || true
     cd "$OUT" || exit 2
+    shopt -s dotglob nullglob
     files=(); for f in *; do [ "$f" != SHA256SUMS ] && files+=("$f"); done
     sha256 "${files[@]}" > SHA256SUMS
     echo "$r"
-    echo "evidence: $OUT  (send it back whole, with SHA256SUMS: docs/HOST_B.md)"
+    echo "evidence: $OUT"
+    echo "SHA256SUMS hash: $(sha256 SHA256SUMS | cut -d' ' -f1)"
+    echo "  post that hash as a comment on pull request #11 from your own GitHub account, then send the folder"
+    echo "  (docs/HOST_B.md, \"Sending the evidence back\")"
     exit "$fail"
 }
 [ "$fail" = 0 ] || finish
@@ -150,17 +210,13 @@ echo "exit=$rc" >> "$OUT/pin-bases-check.txt"; [ "$rc" = 0 ] || fail=1
 
 if [ "$PHASE" = digests ]; then
     step "each base image: resolved on this host, compared with the digest pinned at $COMMIT"
-    # the list pin-bases resolves, read from the script at this commit (it must name exactly four images)
-    bases_line=$(grep -m1 '^BASES=' deploy/scripts/build-images.sh)
-    nginx=$(sed -n 's/^NGINX_BASE="\(.*\)"$/\1/p' deploy/scripts/build-images.sh)
-    bases=$(echo "$bases_line" | sed "s/\\\$NGINX_BASE/$nginx/" | grep -o '"[^"]*"' | tr -d '"')
+    # the list pin-bases resolves and the pinned digests, read with git at HEAD (which is $COMMIT, checked above)
+    bases=$(bases_at HEAD)
     count=$(echo "$bases" | grep -c .)
     [ "$count" = 4 ] || { echo "STOP: build-images.sh names $count base images, expected 4"; fail=1; }
     : > "$OUT/digests.txt"
     for ref in $bases; do
-        rx=${ref//./\\.}
-        pinned=$(grep -ho "$rx@sha256:[0-9a-f]\{64\}" deploy/Dockerfile deploy/Dockerfile.worker deploy/docker-compose.prod.yml \
-                 | sort -u | cut -d@ -f2)
+        pinned=$(pinned_at HEAD "$ref")
         got=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>&1 | tr -d '"')
         if [ "$(echo "$pinned" | grep -c .)" != 1 ]; then
             echo "PINNED?  $ref pinned as [$pinned] (expected exactly one digest)" >> "$OUT/digests.txt"
@@ -194,6 +250,15 @@ fi
 if [ "$PHASE" = record ]; then
     [ -f "$GH_MANIFEST" ] || { echo "STOP: --github-manifest FILE is required (GitHub's attested manifest.json)"; fail=1; finish; }
     cp "$GH_MANIFEST" "$OUT/github-manifest.json"
+    # GitHub builds linux/amd64; the recordings compare the machine type and Chromium's files, so host B must build
+    # the same platform: natively, or emulated with DOCKER_DEFAULT_PLATFORM=linux/amd64 (review GR-09)
+    arch=$(docker version --format '{{.Server.Arch}}' 2>/dev/null)
+    if [ "${DOCKER_DEFAULT_PLATFORM:-}" = linux/amd64 ]; then
+        echo "platform: linux/amd64 (emulated)" | tee -a "$OUT/host.txt"
+    elif [ "$arch" != amd64 ] && [ "$arch" != x86_64 ]; then
+        echo "STOP: Docker builds for $arch here; phase 2 needs linux/amd64: export DOCKER_DEFAULT_PLATFORM=linux/amd64 (docs/HOST_B.md)"
+        fail=1; finish
+    fi
     REC=$(mktemp -d)
     step "build-images.sh record (the independent recording: builds the worker image here)"
     "${BI[@]}" record "$REC" 2>&1 | tee "$OUT/record.txt"; rc=${PIPESTATUS[0]}

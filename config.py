@@ -158,7 +158,7 @@ def _proxy_part_hops(environ, name: str, hops: int) -> int:
         return hops
     if not hops:
         raise ConfigError(f"{name} is set but WEBCHECK_TRUST_PROXY is 0: set the number of trusted proxies first.")
-    if not raw.isdigit() or not 0 <= int(raw) <= hops:
+    if not re.fullmatch(r"[0-9]+", raw) or not 0 <= int(raw) <= hops:   # ASCII only: '²'.isdigit() (GR-16)
         raise ConfigError(f"{name} must be a whole number from 0 to WEBCHECK_TRUST_PROXY ({hops}), not {raw!r}.")
     return int(raw)
 

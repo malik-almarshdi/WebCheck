@@ -67,7 +67,8 @@ resource "google_compute_security_policy" "edge" {
     description = "monitoring endpoints are reached inside the cluster only"
     match {
       expr {
-        expression = "request.path.matches('^/metrics($|/)') || request.path.matches('^/healthz/')"
+        # the raw path and its decoded, lower-case form (%2F, %6d, upper case: review GR-11)
+        expression = "request.path.lower().urlDecode().matches('^/+metrics($|/)') || request.path.lower().urlDecode().matches('^/+healthz/') || request.path.matches('^/metrics($|/)') || request.path.matches('^/healthz/')"
       }
     }
   }
@@ -86,13 +87,42 @@ resource "google_compute_security_policy" "edge" {
     }
   }
 
+  # Cloud Armor applies the FIRST matching rule, and a throttle under its limit allows the request: so every deny
+  # and WAF rule has a lower number than the throttles below (review GR-05). Preview rules are evaluated and go on.
+  rule {
+    action      = "deny(403)"
+    priority    = 250
+    description = "Log4Shell-style lookups (CVE-2021-44228): enforced, very few false positives"
+    match {
+      expr {
+        expression = "evaluatePreconfiguredWaf('cve-canary')"
+      }
+    }
+  }
+
+  dynamic "rule" {
+    for_each = { 260 = "sqli-v33-stable", 261 = "xss-v33-stable", 262 = "lfi-v33-stable", 263 = "rce-v33-stable", 264 = "protocolattack-v33-stable" }
+    content {
+      action      = "deny(403)"
+      priority    = rule.key
+      preview     = true
+      description = "preconfigured WAF ${rule.value} (preview: logged, not enforced)"
+      match {
+        expr {
+          expression = "evaluatePreconfiguredWaf('${rule.value}', {'sensitivity': 1})"
+        }
+      }
+    }
+  }
+
   rule {
     action      = "throttle"
     priority    = 300
-    description = "sign-in: 10 per minute per address"
+    description = "sign-in forms: 10 POSTs per minute per address, together"
     match {
       expr {
-        expression = "request.path == '/login' && request.method == 'POST'"
+        # as nginx limited /login and /register, plus the second factor and the reset request (review GR-10)
+        expression = "request.method == 'POST' && request.path.lower().urlDecode().matches('^/+(login|login/mfa|register|forgot)/*$')"
       }
     }
     rate_limit_options {
@@ -123,32 +153,6 @@ resource "google_compute_security_policy" "edge" {
       rate_limit_threshold {
         count        = 1200
         interval_sec = 60
-      }
-    }
-  }
-
-  rule {
-    action      = "deny(403)"
-    priority    = 900
-    description = "Log4Shell-style lookups (CVE-2021-44228): enforced, very few false positives"
-    match {
-      expr {
-        expression = "evaluatePreconfiguredWaf('cve-canary')"
-      }
-    }
-  }
-
-  dynamic "rule" {
-    for_each = { 1000 = "sqli-v33-stable", 1001 = "xss-v33-stable", 1002 = "lfi-v33-stable", 1003 = "rce-v33-stable", 1004 = "protocolattack-v33-stable" }
-    content {
-      action      = "deny(403)"
-      priority    = rule.key
-      preview     = true
-      description = "preconfigured WAF ${rule.value} (preview: logged, not enforced)"
-      match {
-        expr {
-          expression = "evaluatePreconfiguredWaf('${rule.value}', {'sensitivity': 1})"
-        }
       }
     }
   }

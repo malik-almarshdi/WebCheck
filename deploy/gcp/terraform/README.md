@@ -8,7 +8,7 @@ written as OpenTofu/Terraform for one Google Cloud project per environment (stag
 | File | What it creates |
 |---|---|
 | `network.tf` | the APIs; a private VPC with flow logs; an explicit deny-all inbound rule; Cloud NAT with **static outbound addresses** (to allow in the tested websites' firewalls); private service access for Cloud SQL |
-| `security.tf` | KMS keys the company controls (database, secrets, registry, Kubernetes secrets; rotated every 90 days; never destroyed by `tofu destroy`); the TLS 1.2+ SSL policy; the load balancer's address; **Cloud Armor** (the monitoring paths hidden, 20 requests/s and 10 sign-ins/min per address, the Log4Shell rule enforced, Google's WAF rules in preview, optionally only the company's ranges); data-access audit logs; a 400-day audit log bucket |
+| `security.tf` | KMS keys the company controls (database, secrets, registry, Kubernetes secrets; rotated every 90 days; never destroyed by `tofu destroy`); the TLS 1.2+ SSL policy; the load balancer's address; **Cloud Armor** (the monitoring paths hidden, also in encoded forms; the Log4Shell rule enforced and Google's WAF rules in preview, all placed before the rate limits because Cloud Armor stops at the first matching rule; 10 sign-in form posts/min and 20 requests/s per address; optionally only the company's ranges); data-access audit logs; a 400-day audit log bucket |
 | `gke.tf` | a private GKE cluster (regional in production): Dataplane V2 (enforces the NetworkPolicies), Workload Identity, Kubernetes secrets encrypted with the company's key, Binary Authorization (only this project's registry, plus Google's system images), shielded nodes, Managed Prometheus; two node pools, `general` and a tainted `browser` pool; **`podPidsLimit` 1024** on both (review ER-05) |
 | `sql.tf` | Cloud SQL for PostgreSQL 16: private IP only, TLS required, the company's key, high availability in production, backups kept 30 days with 7 days of point-in-time recovery, in the region; connection, error and DDL logging, never statement data; pgaudit for role and schema changes; idle transactions ended after 10 minutes |
 | `registry.tf` | Artifact Registry (immutable tags, the company's key; nodes and the deploy identity may read, nobody here may write); Secret Manager secrets, as containers only |
@@ -20,7 +20,7 @@ Checked here, without a cloud account:
 * `tofu fmt -check`;
 * `tofu validate` against hashicorp/google 8.12.0: OpenTofu's build, checked against OpenTofu's published
   checksums;
-* checkov 3.4.20: 120 checks passed, 0 failed, and 5 skipped with the reason written next to each;
+* checkov 3.4.20: 120 checks passed, 0 failed, and 5 skipped with the reason written next to each (run here, not in CI);
 * kustomize with kubeconform (the overlay and the RBAC).
 
 **Not checked:** `plan` and `apply`, which need the project and credentials. The first `plan` is reviewed in
@@ -48,26 +48,44 @@ step 3.
    tofu plan -var-file=envs/<env>.tfvars -out=tfplan
    tofu apply tfplan
    ```
-   A second person reviews the plan before production is applied.
+   A second person reviews the plan before production is applied. The first plan must show a GKE version of
+   1.36.4-gke.1469000 or later, which a cluster without a default node pool needs (`gke.tf`, review GR-08).
 4. **DNS.** Point the public host name at `tofu output lb_address`, then put that host name in
    `deploy/gcp/k8s/managed-certificate.yaml` and in `WEBCHECK_PUBLIC_URL`.
-5. **Database users and secrets.** Passwords never pass through Terraform. Generate them and keep them only in
-   Secret Manager:
-   ```sh
-   pw=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-   gcloud sql users create webcheck --instance webcheck-<env> --password "$pw"
-   printf 'postgresql://webcheck:%s@<sql_private_ip>:5432/webcheck?sslmode=require' "$pw" \
-       | gcloud secrets versions add webcheck-owner-database-url --data-file=-
-   ```
-   Do the same for `webcheck_app` and `webcheck_worker` (secrets `webcheck-app-database-url`,
-   `webcheck-worker-database-url`; the migrations grant their rights: `docs/DEPLOYMENT.md`), for
-   `webcheck-secret-key` and `webcheck-monitoring-token`, and for the vault key pair (`webcheck-vault-private-key`,
-   `webcheck-vault-public-key`) made with `python -m webcheck vault-keygen`. Then copy them into the cluster's Secrets, as `docs/DEPLOYMENT.md` lists, with
-   `gcloud secrets versions access latest --secret ... | kubectl create secret generic ... --from-file=<key>=/dev/stdin`.
-   The pods themselves get no cloud permissions.
+5. **Database roles and secrets.** Passwords never pass through Terraform or a command line.
+   * Only the **owner** (migrations) is a Cloud SQL user, made with gcloud, which makes it a member of
+     `cloudsqlsuperuser`. Set its password at a prompt:
+     ```sh
+     gcloud sql users create webcheck --instance webcheck-<env> --password "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+         && gcloud sql users set-password webcheck --instance webcheck-<env> --prompt-for-password
+     ```
+     (the first, random password is replaced at once; typing it is never needed).
+   * The **web** and **worker** roles are created in SQL from the owner's session, **not** with gcloud: a gcloud
+     user is a member of `cloudsqlsuperuser` (CREATEROLE, CREATEDB), which `verify-db` refuses for them (review
+     GR-07; `docs/OPERATIONS.md` §1). In `psql` as `webcheck`: `CREATE ROLE webcheck_app LOGIN;`,
+     `\password webcheck_app`, the same for `webcheck_worker`, then `python -m webcheck grant-app-role
+     webcheck_app` and `grant-worker-role webcheck_worker` with the owner's URL, and `verify-db`.
+   * The URLs use `sslmode=verify-full` with the instance's server CA
+     (`gcloud sql instances describe webcheck-<env> --format='value(serverCaCert.cert)'`, added to the Secret as
+     `sql_server_ca.pem`, `sslrootcert=/run/secrets/webcheck/sql_server_ca.pem`). If the certificate does not name
+     the private address, `verify-ca` is the fallback: record which one is used.
+   * Each URL goes into its Secret Manager secret from standard input, never an argument:
+     `gcloud secrets versions add webcheck-owner-database-url --data-file=-` (then paste, Ctrl-D); likewise
+     `webcheck-app-database-url`, `webcheck-worker-database-url`, `webcheck-secret-key`,
+     `webcheck-monitoring-token`, and the vault key pair (`webcheck-vault-private-key`,
+     `webcheck-vault-public-key`) made with `python -m webcheck vault-keygen`.
+   * Copy them into the cluster's Secrets, as `docs/DEPLOYMENT.md` lists, with
+     `gcloud secrets versions access latest --secret ... | kubectl create secret generic ... --from-file=<key>=/dev/stdin`.
+     The pods themselves get no cloud permissions.
 6. **Audit log bucket lock.** `locked = false` until the company decides: locking the 400-day retention cannot be
    undone.
-7. **Cluster access for the deploy workflow.** Replace the account in `deploy/gcp/deploy-rbac.yaml` and apply it.
+7. **Cluster access for the deploy workflow.** It reaches the control plane by the DNS endpoint (GitHub's runner
+   addresses change; Google checks IAM there, then Kubernetes RBAC applies). Replace the account in
+   `deploy/gcp/deploy-rbac.yaml` and apply it. Accepted risk (review GR-13): `create jobs` and `patch deployments`
+   in `webcheck` let that identity run a container with the namespace's Secrets, so a stolen deploy token (it needs
+   a change on `main` and an approved environment) could read them. Binary Authorization limits it to this
+   project's images. A ValidatingAdmissionPolicy that pins the migration Job and allows only image changes would
+   close it: a later, reviewed change.
    Then, in GitHub, create the environments `staging` and `production`:
    * required reviewers (production: self-review prevented, D-17);
    * deployments from `main` only;

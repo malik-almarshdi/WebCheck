@@ -229,6 +229,8 @@ def check_gcp(docs: list) -> list[str]:
     bc = next((d for d in docs if d.get("kind") == "BackendConfig"), {})
     if not bc.get("spec", {}).get("securityPolicy", {}).get("name"):
         errs.append("gcp BackendConfig: no Cloud Armor securityPolicy")
+    if not isinstance(bc.get("spec", {}).get("timeoutSec"), int) or bc["spec"]["timeoutSec"] <= 60:
+        errs.append("gcp BackendConfig: backend timeoutSec must be above gunicorn's 60 s worker timeout (GCP-03)")
     if bc.get("spec", {}).get("logging", {}).get("enable") is not False:
         errs.append("gcp BackendConfig: request logging must be off (the URL log holds one-time tokens, review GCP-01)")
     fc = next((d for d in docs if d.get("kind") == "FrontendConfig"), {})
@@ -265,6 +267,7 @@ def self_test_gcp(docs: list) -> list[str]:
         "ipBlocks": lambda d: pol(d)["ingress"][0]["from"].append({"ipBlock": {"cidr": "0.0.0.0/0"}}),
         "admits everything": lambda d: pol(d)["ingress"].append({"ports": [{"port": 8000}]}),
         "securityPolicy": lambda d: next(x for x in d if x.get("kind") == "BackendConfig")["spec"].pop("securityPolicy"),
+        "timeoutSec": lambda d: next(x for x in d if x.get("kind") == "BackendConfig")["spec"].update(timeoutSec=60),
         "request logging": lambda d: next(x for x in d if x.get("kind") == "BackendConfig")["spec"]["logging"].update(enable=True),
         "HTTPS redirect": lambda d: next(x for x in d if x.get("kind") == "FrontendConfig")["spec"]["redirectToHttps"].update(enabled=False),
     }

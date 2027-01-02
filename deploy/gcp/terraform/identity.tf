@@ -22,8 +22,10 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.environment"  = "assertion.environment"
     "attribute.workflow_ref" = "assertion.workflow_ref"
   }
-  # sub is "repo:<owner>/<name>:environment:<env>" for a job that runs in an environment
-  attribute_condition = "assertion.sub == 'repo:${var.github_repository}:environment:${var.environment}' && assertion.repository == '${var.github_repository}' && assertion.ref == 'refs/heads/${var.github_default_branch}' && assertion.workflow_ref.startsWith('${var.github_repository}/.github/workflows/deploy.yml@refs/heads/${var.github_default_branch}') && assertion.environment == '${var.environment}'"
+  # sub is "repo:<owner>/<name>:environment:<env>" for a job that runs in an environment. The numeric ids keep the
+  # trust if the repository or its owner is renamed, and refuse a new repository registered under an old name
+  # (review GR-12).
+  attribute_condition = "assertion.sub == 'repo:${var.github_repository}:environment:${var.environment}' && assertion.repository == '${var.github_repository}' && assertion.repository_id == '${var.github_repository_id}' && assertion.repository_owner_id == '${var.github_repository_owner_id}' && assertion.ref == 'refs/heads/${var.github_default_branch}' && assertion.workflow_ref == '${var.github_repository}/.github/workflows/deploy.yml@refs/heads/${var.github_default_branch}' && assertion.environment == '${var.environment}'"
 }
 
 resource "google_service_account" "deploy" {
@@ -37,10 +39,18 @@ resource "google_service_account_iam_member" "deploy_wif" {
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.environment/${var.environment}"
 }
 
-# In the cluster it deploys with Kubernetes RBAC (README, step 7: a Role limited to the webcheck namespaces).
-# The project role lets it reach the cluster; it grants nothing over other cloud resources.
+# In the cluster it deploys with Kubernetes RBAC (deploy/gcp/deploy-rbac.yaml, README step 7). In the project it
+# may only read the cluster's description and connect through the DNS endpoint (review GR-06): a role of exactly
+# those two permissions, nothing over other cloud resources.
+resource "google_project_iam_custom_role" "deploy_connect" {
+  project     = var.project_id
+  role_id     = "webcheckDeployConnect"
+  title       = "WebCheck deploy: reach the cluster"
+  permissions = ["container.clusters.get", "container.clusters.connect"]
+}
+
 resource "google_project_iam_member" "deploy_cluster" {
   project = var.project_id
-  role    = "roles/container.clusterViewer"
+  role    = google_project_iam_custom_role.deploy_connect.id
   member  = "serviceAccount:${google_service_account.deploy.email}"
 }

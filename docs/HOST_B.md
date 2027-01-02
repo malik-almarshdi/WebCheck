@@ -16,7 +16,7 @@ Host B has two jobs, at different times:
 | Phase | When | What | Time and space |
 |---|---|---|---|
 | **1. Digests** | **Now**, before GitHub's record stage | Resolves the four pinned base images on your machine and compares each with the reviewed digest: Python, nginx, Prometheus (also checked against the Prometheus project's second registry, quay.io), PostgreSQL. It runs `build-images.sh preflight` and `pin-bases --check` | A few minutes. Nothing is pulled or built: it reads registry manifests only |
-| **2. Recording** | After GitHub's record stage, with its attested `manifest.json` | Builds the worker image on your machine, records the browser manifest independently, and compares it with GitHub's | 15 to 40 minutes; about 6 GB of disk; downloads Chromium |
+| **2. Recording** | After GitHub's record stage, with its attested `manifest.json` | Builds the worker image on your machine, records the browser manifest independently, and compares it with GitHub's. It must build **linux/amd64**, as GitHub does | 15 to 40 minutes natively; about 6 GB of disk; downloads Chromium. On Apple silicon or Windows on Arm, emulated: much slower |
 
 Nothing is pushed, signed or deployed, and no password or token is needed: Docker Hub is read anonymously.
 
@@ -85,24 +85,35 @@ sometimes rebuilt under the same tag; that is a reason to find out, not to carry
 
 ## 4. Sending the evidence back
 
-```sh
-cd ~/webcheck-hostb
-tar czf host-b-digests.tgz host-b-digests-*/
-sha256sum host-b-digests.tgz             # note this value
-```
+The script's last lines give the folder and its **`SHA256SUMS hash`**. The hash is what makes the folder
+tamper-evident. It travels apart from the folder, over a channel tied to your GitHub account:
 
-Attach `host-b-digests.tgz` in the conversation, with the `sha256sum` value. It holds no secrets: host facts
-(host name, operating system and tool versions), command outputs and public registry manifests. The reviewer runs
-`bash deploy/scripts/host-b.sh verify-evidence <folder> --commit <COMMIT>`, which checks:
+1. **Post the hash on GitHub.** Signed in as yourself, add a comment to pull request #11:
+   `host B digests <COMMIT>: SHA256SUMS <hash>`. Anyone who changes a file and recomputes the sums gets a
+   different hash from the one you posted.
+2. **Pack exactly that folder** (the name the script printed, not a wildcard, so no earlier run comes with it):
+   ```sh
+   cd ~/webcheck-hostb
+   tar czf host-b-digests.tgz host-b-digests-<time>
+   ```
+3. **Attach `host-b-digests.tgz`** in the conversation. It holds no secrets: host facts (host name, operating
+   system and tool versions), command outputs and public registry manifests.
 
-* every file against `SHA256SUMS`, and that no file was added or removed;
-* the commit;
-* that this was not a GitHub runner;
-* `pin-bases --check`;
-* four `MATCH` lines, one per image;
+The reviewer, in a clone that has `<COMMIT>`, runs
+`bash deploy/scripts/host-b.sh verify-evidence <folder> --commit <COMMIT> --phase digests --sums-sha256 <posted hash>`.
+It reads the four expected digests from the repository at `<COMMIT>` with git (not from the folder), and checks:
+
+* that `SHA256SUMS` hashes to the value you posted, that every file matches it, and that no file (hidden ones
+  included) was added or removed;
+* the commit, and that this was not a GitHub runner;
+* `result.txt` is exactly `phase: digests` / `HOST B digests: PASS`;
+* `preflight` and `pin-bases --check` ended with `exit=0`, and `pin-bases --check` reported OK;
+* `digests.txt` is exactly four lines, `MATCH <image> <the digest pinned at <COMMIT>>`, Prometheus included;
 * the Prometheus corroboration line.
 
-**Only after that does the record stage start on GitHub.**
+**The gate is procedural.** Nothing in GitHub blocks the record stage by itself: it starts only when the reviewer
+has run this check, it printed `EVIDENCE OK`, and the result is recorded on pull request #11. Only the repository
+owner can push the branch that starts it (`docs/IMAGE_BUILD.md`, "Gate").
 
 ## 5. Phase 2: the independent recording (later)
 
@@ -114,12 +125,17 @@ After GitHub's record stage, you will get its run id and, as its attested artifa
 2. **Record and compare:**
    ```sh
    cd ~/webcheck-hostb/WebCheck && git checkout --detach <COMMIT> && git status --porcelain
+   docker version --format '{{.Server.Arch}}'    # amd64: go on. arm64 (Apple silicon): first
+   #   export DOCKER_DEFAULT_PLATFORM=linux/amd64   (Docker Desktop emulates it; recorded as "emulated")
    bash deploy/scripts/host-b.sh record --commit <COMMIT> --github-manifest /path/to/manifest.json
    ```
+   The script stops if Docker would build another platform: the recordings compare the machine type and
+   Chromium's files, so an arm64 build can never match GitHub's.
    It runs `preflight` and `pin-bases --check` again, builds the worker image, records its browser manifest, and
    compares it with GitHub's on your machine, with the checked-out code. It must end with
    `HOST B record: PASS`, after the line "the two recordings are identical".
-3. **Send the `host-b-record-<time>` folder back** the same way.
+3. **Send the `host-b-record-<time>` folder back** the same way: post its hash on pull request #11, then attach
+   it. The reviewer checks it with `--phase record`.
 
 ## What this does not do
 

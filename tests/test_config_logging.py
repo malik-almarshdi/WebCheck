@@ -254,6 +254,7 @@ def test_proxy_proto_and_host_hops_default_to_the_proxy_hops():
     {"WEBCHECK_TRUST_PROXY": "1", "WEBCHECK_TRUST_PROXY_PROTO": "2"},      # more than the proxies
     {"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_HOST": "-1"},
     {"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_HOST": "yes"},
+    {"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_HOST": "\u00b2"},   # '²'.isdigit() is True (GR-16)
 ])
 def test_invalid_proxy_part_hops_are_rejected(env):
     with pytest.raises(ConfigError):
