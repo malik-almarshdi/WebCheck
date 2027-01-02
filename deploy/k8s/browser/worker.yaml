@@ -1,0 +1,123 @@
+# Browser scan workers (the isolated browser, webcheck/browser/sandbox.py), the Kubernetes form of
+# deploy/docker-compose.browser.yml. Real websites are tested only with WEBCHECK_BROWSER_TESTING=authorized and an
+# approved authorisation from the website's owner, checked when every run starts (docs/SECURITY.md).
+#
+# Needs, on the nodes of the dedicated pool (label webcheck.io/pool=browser, taint webcheck.io/browser=true:NoSchedule):
+#   * Kubernetes with user namespaces for pods (hostUsers: false; on by default from Kubernetes 1.33; containerd 2.0+,
+#     a kernel with idmapped mounts for the volume types used);
+#     root in the container is then an unprivileged uid on the node, which the worker checks before every run
+#     (webcheck/browser/runner.py, host_root_refusal: it refuses an identity uid map);
+#   * deploy/seccomp/webcheck-browser-worker.json installed as <kubelet seccomp root>/webcheck/webcheck-browser-worker.json;
+#   * deploy/apparmor/webcheck-browser-worker loaded (on AppArmor nodes; remove appArmorProfile on others);
+#   * the kubelet's podPidsLimit (1024, as `pids` in the compose file): Kubernetes has no per-pod process limit
+#     field, and a process explosion in a browser run must not exhaust the node's process ids.
+# How the profiles reach the nodes is platform-specific (node image, a node configuration, or the Security
+# Profiles Operator): decision D-2, docs/CLOUD_ARCHITECTURE.md. NOT RUN YET: verify it in staging, and keep the
+# browser isolation tests' result with the deployment record.
+#
+# Secrets are namespaced: create `webcheck` (worker_database_url, secret_key) and `webcheck-vault` (the key pair) in
+# THIS namespace. The web tier's secrets are not needed here and must not be copied.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webcheck-browser-worker
+  namespace: webcheck-browser
+  labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: browser-worker}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: browser-worker}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: browser-worker}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostUsers: false                 # a user namespace: uid 0 here is not root on the node
+      # SIGTERM: the worker stops claiming, gives running scans 60 s, requeues the rest (docs/OPERATIONS.md)
+      terminationGracePeriodSeconds: 75
+      nodeSelector: {webcheck.io/pool: browser}
+      tolerations:
+        - {key: webcheck.io/browser, operator: Equal, value: "true", effect: NoSchedule}
+      securityContext:
+        runAsUser: 0                   # the runner drops each run to wcbrowser (docs/OPERATIONS.md)
+        runAsGroup: 0
+        seccompProfile: {type: Localhost, localhostProfile: webcheck/webcheck-browser-worker.json}
+        appArmorProfile: {type: Localhost, localhostProfile: webcheck-browser-worker}
+      initContainers:
+        - name: vault-keys
+          image: registry.example.com/webcheck-worker:2.0.0a3   # the same image as the worker, by digest
+          command: [sh, -c, "cp -L /vault-secret/*.key /vault-secret/*.pub /run/webcheck/vault/ && chmod 0600 /run/webcheck/vault/*.key && chmod 0644 /run/webcheck/vault/*.pub"]
+          volumeMounts:
+            - {name: vault-secret, mountPath: /vault-secret, readOnly: true}
+            - {name: vault, mountPath: /run/webcheck/vault}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            limits: {cpu: 100m, memory: 64Mi}
+      containers:
+        - name: worker
+          image: registry.example.com/webcheck-worker:2.0.0a3   # pin by digest: ...@sha256:<digest>
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: WEBCHECK_ENV, value: production}
+            - {name: WEBCHECK_BROWSER_TESTING, value: authorized}
+            - {name: WORKER_THREADS, value: "2"}
+            - {name: WEBCHECK_DATABASE_URL_FILE, value: /run/secrets/webcheck/worker_database_url}
+            - {name: WEBCHECK_SECRET_KEY_FILE, value: /run/secrets/webcheck/secret_key}
+            - {name: WEBCHECK_VAULT_KEY_DIR, value: /run/webcheck/vault}
+            - {name: WEBCHECK_BROWSER_MANIFEST, value: /etc/webcheck/browser-manifest.json}
+          volumeMounts:
+            - {name: secrets, mountPath: /run/secrets/webcheck, readOnly: true}
+            - {name: vault, mountPath: /run/webcheck/vault, readOnly: true}
+            - {name: tmp, mountPath: /tmp}   # memory-backed; mounted without noexec, as the sandbox needs
+          securityContext:
+            allowPrivilegeEscalation: false  # no-new-privileges
+            readOnlyRootFilesystem: true
+            procMount: Unmasked              # the sandbox mounts a fresh /proc for its PID namespace
+            capabilities:
+              drop: [ALL]
+              add: [SETUID, SETGID, SETPCAP, CHOWN, DAC_OVERRIDE, KILL]   # why each: docs/DEPLOYMENT.md
+          resources:
+            requests: {cpu: "1", memory: 2Gi}
+            limits: {cpu: "2", memory: 4Gi}
+          # healthy = this pod's worker pool wrote its heartbeat within 120 s (deploy/healthcheck/worker_healthcheck.py)
+          startupProbe:
+            exec: {command: [python, /app/deploy/healthcheck/worker_healthcheck.py]}
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            exec: {command: [python, /app/deploy/healthcheck/worker_healthcheck.py]}
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 5
+      volumes:
+        - name: secrets
+          secret:
+            secretName: webcheck
+            defaultMode: 0440
+            items:
+              - {key: worker_database_url, path: worker_database_url}
+              - {key: secret_key, path: secret_key}
+        - name: vault-secret
+          secret: {secretName: webcheck-vault, defaultMode: 0440}
+        - name: vault
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 512Mi}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: webcheck-browser-worker
+  namespace: webcheck-browser
+spec:
+  maxUnavailable: 1                    # node drains move one worker at a time; running scans are requeued
+  selector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: browser-worker}

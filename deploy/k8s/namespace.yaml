@@ -1,6 +1,6 @@
 # WebCheck's namespace. Pod Security "restricted" is enforced: the web app, the migration job and HTTP-only scan
 # workers meet it. Browser workers do not (they need user namespaces and an unmasked /proc: docs/DEPLOYMENT.md,
-# "Browser worker"); they are not part of these manifests.
+# "Browser worker"); they run in their own namespace, deploy/k8s/browser/, applied separately.
 apiVersion: v1
 kind: Namespace
 metadata:

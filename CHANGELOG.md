@@ -2,6 +2,17 @@
 
 ## Production readiness (`feature/production-readiness`, 2026-12-31)
 
+- Enterprise operation (2027-01-02):
+  - cloud architecture record `docs/CLOUD_ARCHITECTURE.md` (provider evaluation for in-Kingdom hosting,
+    recommended design, cost estimate, isolation model, operations ownership, decisions D-14 to D-16);
+  - Kubernetes browser workers in their own namespace (`deploy/k8s/browser/`), PodDisruptionBudgets and zone
+    spreading, and a policy check (`deploy/scripts/check-k8s.py`, with a self-test, in CI);
+  - the deployment path: `deploy.yml` (manual, protected environments, attested images only),
+    `check-release.sh`, `deploy-k8s.sh` (migration first, automatic rollback) and `verify-deployment.py`, with
+    tests and a self-test against the production stack;
+  - a load and concurrency test (`selftest/load/`);
+  - `audit-export` (incremental, tamper-evident audit export for a SIEM or an archive).
+
 - Security closure: SEC-03 (signed-in evidence for testers and above), SEC-04 (invitation-only membership,
   no account enumeration), SEC-05 (known-device lockout allowance), SEC-06 (hash-locked worker requirements,
   verified browser build manifest), SEC-10 (credential use, evidence and report access audited), SEC-12

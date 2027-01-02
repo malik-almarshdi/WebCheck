@@ -146,6 +146,11 @@ Branch from `feature/m1-quality-platform` (`2b76011`). Done:
   or pushed). The proxy moves from the ended 1.28 line to `nginx:1.30-alpine` (NG-01..NG-03; `nginx -t` and the
   proxy check pass with 1.30.9 built from source). Next: a second resolve run for the new tag, then the digest
   review and commit (awaiting the owner's approval).
+* The resolve stage ran again for the new tag (run 53198636646); the reviewed base digests are committed
+  (`c8a84c2`). Host B's independent check is prepared but not run (no host B available).
+* Enterprise operation: cloud architecture and costs (`docs/CLOUD_ARCHITECTURE.md`); Kubernetes browser workers
+  and a manifest policy check; deploy, verify and automatic rollback; load test; audit export. Status against the
+  14 expectations: `docs/PRODUCTION_READINESS.md`.
 
 What still prevents a production release (outside this workspace or needing the organisation):
 

@@ -8,6 +8,9 @@
 #   * systemd-analyze: the units verify (with stub binaries in a scratch prefix if WebCheck is not installed)
 #   * actionlint (with shellcheck on every run: script) and deploy/scripts/check-workflows.py: the GitHub Actions
 #     workflows, including the image build's security policy (PyYAML installed with --require-hashes)
+#   * deploy/scripts/check-k8s.py: the Kubernetes manifests keep their isolation (Pod Security levels, non-root,
+#     capabilities, the browser workers' own namespace, node pool and user namespace, identical egress rules); its
+#     --self-test proves each rule catches a broken copy
 #
 # Usage: deploy/scripts/check-deploy-configs.sh [TOOLS_DIR]      (default: ./.deploy-tools, created if missing)
 # Tools are downloaded once, at pinned versions, and each file is checked against the SHA-256 written below
@@ -59,12 +62,14 @@ step "promtool: rules, configuration, alert unit tests"
 "$TOOLS/promtool" check config --syntax-only deploy/monitoring/prometheus.yml || bad "prometheus.yml"
 (cd deploy/monitoring && "$TOOLS/promtool" test rules webcheck-alerts.test.yml) || bad "alert unit tests"
 
-step "kustomize build deploy/k8s | kubeconform (Kubernetes $K8S_VERSION, strict)"
-if "$TOOLS/kustomize" build deploy/k8s > "$TOOLS/rendered.yaml"; then
-    "$TOOLS/kubeconform" -strict -summary -kubernetes-version "$K8S_VERSION" "$TOOLS/rendered.yaml" || bad "kubeconform"
-else
-    bad "kustomize build"
-fi
+for set in deploy/k8s deploy/k8s/browser; do
+    step "kustomize build $set | kubeconform (Kubernetes $K8S_VERSION, strict)"
+    if "$TOOLS/kustomize" build "$set" > "$TOOLS/rendered.yaml"; then
+        "$TOOLS/kubeconform" -strict -summary -kubernetes-version "$K8S_VERSION" "$TOOLS/rendered.yaml" || bad "kubeconform $set"
+    else
+        bad "kustomize build $set"
+    fi
+done
 
 step "hadolint"
 "$TOOLS/hadolint" deploy/Dockerfile deploy/Dockerfile.worker && echo "clean" || bad "hadolint"
@@ -111,6 +116,13 @@ python3 -m pip install --quiet --disable-pip-version-check --no-deps --only-bina
     --require-hashes -r deploy/scripts/check-workflows-requirements.txt || bad "PyYAML (hash-checked install)"
 PYTHONPATH="$TOOLS/pyyaml" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import runpy; sys.argv = ["check-workflows", "."]; runpy.run_path("deploy/scripts/check-workflows.py", run_name="__main__")' \
     "$TOOLS/pyyaml" || bad "workflow policy (deploy/scripts/check-workflows.py)"
+
+step "Kubernetes isolation policy (deploy/scripts/check-k8s.py), and its self-test"
+for mode in "" --self-test; do
+    # shellcheck disable=SC2086  # $mode is empty or one fixed flag
+    PYTHONPATH="$TOOLS/pyyaml" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import runpy; sys.argv = ["check-k8s"] + sys.argv[2:] + ["."]; runpy.run_path("deploy/scripts/check-k8s.py", run_name="__main__")' \
+        "$TOOLS/pyyaml" $mode || bad "kubernetes policy ${mode:-check}"
+done
 
 if [ "$fail" = 0 ]; then echo "ALL DEPLOYMENT CONFIGURATION CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
 exit "$fail"

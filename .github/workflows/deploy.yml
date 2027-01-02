@@ -1,0 +1,189 @@
+# Deploy a reviewed, attested WebCheck release to a Kubernetes environment, verify it, and roll back
+# automatically if it is not healthy (docs/DEPLOYMENT.md, "Deploying and rolling back").
+#
+# Runs only by hand (Actions > deploy > Run workflow), from the default branch, into an environment an
+# administrator has created with required reviewers and deployments allowed from the default branch only
+# (production: self-review prevented, so a second person approves). The `guard` job checks that BEFORE the deploy
+# job names the environment, because naming a missing environment would create it unprotected.
+#
+# The guard is a check, not the boundary: a copy of this file on another branch could drop it. The boundaries are
+# the environment's own settings (the branch policy above, required reviewers) and the cloud trust policy, which
+# must accept only this repository's default branch, this workflow and the environment (docs/DEPLOYMENT.md,
+# "Deploying and rolling back": the Workload Identity Federation attribute condition).
+#
+# Per environment (staging, production), set by an administrator (decision D-2, docs/CLOUD_ARCHITECTURE.md):
+#   variables  CLOUD_PROVIDER (gcp; others are refused until added here), GCP_WORKLOAD_IDENTITY_PROVIDER,
+#              GCP_DEPLOY_SERVICE_ACCOUNT, GKE_CLUSTER, GKE_LOCATION, WEBCHECK_URL
+#   secrets    WEBCHECK_MONITORING_TOKEN; optionally WEBCHECK_CA_PEM (the CA that signs the site's certificate,
+#              when it is not publicly trusted)
+# No long-lived cloud keys: Google's Workload Identity Federation exchanges this job's OIDC token.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        type: choice
+        options: [staging, production]
+        required: true
+      build_run_id:
+        description: "Run id of the image-build `build` stage whose attested images are deployed"
+        required: true
+      build_commit:
+        description: "The full commit that run built (it must be on the default branch: reviewed and merged)"
+        required: true
+      web_image:
+        description: "registry/webcheck-web@sha256:<digest> (the digest recorded when it was pushed)"
+        required: true
+      worker_image:
+        description: "registry/webcheck-worker@sha256:<digest>"
+        required: true
+      browser:
+        description: "Also roll out the browser workers (deploy/k8s/browser)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: Refuse unprotected environments and other branches
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Default branch only, and the environment exists with required reviewers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ] || { echo "refused: deploy only from $DEFAULT_BRANCH (this is $REF)"; exit 1; }
+          case "$TARGET" in staging|production) ;; *) echo "refused: unknown environment $TARGET"; exit 1 ;; esac
+          if ! env_json=$(gh api "repos/$REPO/environments/$TARGET" 2>/dev/null); then
+            echo "refused: environment '$TARGET' does not exist; an administrator creates it with required reviewers"; exit 1
+          fi
+          reviewers=$(jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length' <<<"$env_json")
+          [ "$reviewers" -ge 1 ] || { echo "refused: environment '$TARGET' has no required reviewers"; exit 1; }
+          # deployments from the default branch only: a custom branch policy that names exactly that branch
+          custom=$(jq -r '.deployment_branch_policy.custom_branch_policies // false' <<<"$env_json")
+          [ "$custom" = true ] || { echo "refused: environment '$TARGET' must allow deployments from $DEFAULT_BRANCH only (custom branch policy)"; exit 1; }
+          names=$(gh api "repos/$REPO/environments/$TARGET/deployment-branch-policies" --jq '[.branch_policies[] | "\(.type // "branch"):\(.name)"] | sort | join(",")')
+          [ "$names" = "branch:$DEFAULT_BRANCH" ] || { echo "refused: environment '$TARGET' allows '$names'; it must allow branch:$DEFAULT_BRANCH only"; exit 1; }
+          if [ "$TARGET" = production ]; then
+            self=$(jq '[.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] | any' <<<"$env_json")
+            [ "$self" = true ] || { echo "refused: production must prevent self-review (a second person approves; decision D-17)"; exit 1; }
+          fi
+          echo "environment '$TARGET': required reviewers, default branch only$([ "$TARGET" = production ] && echo ', no self-review')"
+
+  deploy:
+    name: Deploy, verify, roll back on failure
+    needs: guard
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read          # download the build's evidence artifact
+      attestations: read     # verify its attestation
+      id-token: write        # Workload Identity Federation (no stored cloud key)
+    env:
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      BUILD_COMMIT: ${{ inputs.build_commit }}
+      TARGET: ${{ inputs.environment }}
+      WEB_IMAGE: ${{ inputs.web_image }}
+      WORKER_IMAGE: ${{ inputs.worker_image }}
+      BROWSER: ${{ inputs.browser }}
+      CLOUD_PROVIDER: ${{ vars.CLOUD_PROVIDER }}
+      WEBCHECK_URL: ${{ vars.WEBCHECK_URL }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0       # the release check needs the history: the built commit must be on this branch
+      - name: Inputs are well-formed
+        run: |
+          set -euo pipefail
+          [[ $BUILD_RUN_ID =~ ^[0-9]{1,20}$ ]] || { echo "build_run_id is not a run id"; exit 1; }
+          [[ $BUILD_COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "build_commit is not a full commit"; exit 1; }
+          for img in "$WEB_IMAGE" "$WORKER_IMAGE"; do
+            [[ $img =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "not pinned by digest: $img"; exit 1; }
+          done
+          [[ $WEBCHECK_URL =~ ^https://[a-z0-9.-]+$ ]] || { echo "variable WEBCHECK_URL is not set to https://<host>"; exit 1; }
+      - name: The build's evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "build-$BUILD_RUN_ID" --dir "$RUNNER_TEMP/build"
+      - name: Cloud credentials (decision D-2)
+        run: |
+          case "$CLOUD_PROVIDER" in
+            gcp) echo "provider: Google Cloud (Workload Identity Federation)" ;;
+            *) echo "refused: CLOUD_PROVIDER='$CLOUD_PROVIDER'; only 'gcp' is implemented (docs/CLOUD_ARCHITECTURE.md)"; exit 1 ;;
+          esac
+      - if: env.CLOUD_PROVIDER == 'gcp'
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - if: env.CLOUD_PROVIDER == 'gcp'
+        uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395  # v3.0.0
+        with:
+          cluster_name: ${{ vars.GKE_CLUSTER }}
+          location: ${{ vars.GKE_LOCATION }}
+      - name: Registry sign-in for the release check (Artifact Registry, short-lived token)
+        if: env.CLOUD_PROVIDER == 'gcp'
+        run: |
+          set -euo pipefail
+          host=${WEB_IMAGE%%/*}
+          case "$host" in *-docker.pkg.dev) ;; *) echo "refused: $host is not an Artifact Registry host"; exit 1 ;; esac
+          gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin "https://$host"
+      - name: The images are the attested build of a reviewed commit (run, ancestry, attestations, image ids)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          args=(--build-dir "$RUNNER_TEMP/build" --build-run-id "$BUILD_RUN_ID" --build-commit "$BUILD_COMMIT"
+                --web-image "$WEB_IMAGE" --worker-image "$WORKER_IMAGE" --default-branch "$DEFAULT_BRANCH"
+                --version-out "$RUNNER_TEMP/version")
+          [ "$TARGET" = production ] && args+=(--production)
+          REPO="$GITHUB_REPOSITORY" deploy/scripts/check-release.sh "${args[@]}"
+      - name: Secrets for the verification (files, mode 0600, removed afterwards)
+        env:
+          MONITORING_TOKEN: ${{ secrets.WEBCHECK_MONITORING_TOKEN }}
+          CA_PEM: ${{ secrets.WEBCHECK_CA_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077; mkdir -p "$RUNNER_TEMP/s"
+          [ -n "$MONITORING_TOKEN" ] || { echo "secret WEBCHECK_MONITORING_TOKEN is not set"; exit 1; }
+          printf '%s' "$MONITORING_TOKEN" > "$RUNNER_TEMP/s/token"
+          if [ -n "$CA_PEM" ]; then printf '%s\n' "$CA_PEM" > "$RUNNER_TEMP/s/ca.pem"; fi
+      - name: Deploy, verify, roll back on failure
+        run: |
+          set -euo pipefail
+          version=$(cat "$RUNNER_TEMP/version")            # from the attested build record, not this checkout
+          args=(--web-image "$WEB_IMAGE" --worker-image "$WORKER_IMAGE" --url "$WEBCHECK_URL"
+                --token-file "$RUNNER_TEMP/s/token" --expect-version "$version" --record-dir "$RUNNER_TEMP/record")
+          [ -f "$RUNNER_TEMP/s/ca.pem" ] && args+=(--ca-file "$RUNNER_TEMP/s/ca.pem")
+          [ "$BROWSER" = true ] && args+=(--browser)
+          deploy/scripts/deploy-k8s.sh "${args[@]}"
+      - if: always()
+        name: Remove the secret files and the registry sign-in
+        run: |
+          rm -rf -- "${RUNNER_TEMP:?}/s"
+          docker logout "https://${WEB_IMAGE%%/*}" || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: deploy-record-${{ inputs.environment }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/record/
+          retention-days: 90
+          if-no-files-found: warn

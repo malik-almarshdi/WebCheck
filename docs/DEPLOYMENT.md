@@ -163,9 +163,19 @@ not be built: the Claude workspace's proxy rejects the Docker Hub hosts with HTT
 the worker's own uid; its minimal root still hides the vault keys, but a sandbox escape would land on the uid that
 owns them. Prefer userns-remap.
 
-**Kubernetes** (planned, not in `deploy/k8s/`): a browser worker needs `hostUsers: false` (user namespaces),
-`securityContext.procMount: Unmasked`, a `Localhost` seccomp profile with the file above, an AppArmor profile, the
-six capabilities and `runAsUser: 0`; that violates Pod Security "restricted" and needs its own namespace.
+**Kubernetes:** `deploy/k8s/browser/` (applied separately from the base set: `kubectl apply -k deploy/k8s/browser`)
+runs browser workers in their own namespace, `webcheck-browser` (Pod Security "baseline" enforced, "restricted"
+warned and audited), with `hostUsers: false` (a user namespace, on by default from Kubernetes 1.33),
+`procMount: Unmasked`, the `Localhost` seccomp profile above, the AppArmor profile, exactly the six capabilities,
+`runAsUser: 0` inside the user namespace, and only on a tainted node pool (`webcheck.io/pool=browser`). Its secrets
+are created in that namespace: the worker's, never the web tier's. Its egress policy equals the HTTP workers'.
+`deploy/scripts/check-k8s.py` (in the deploy-configuration CI job) keeps all of this from being weakened by
+accident. **Process limit:** Kubernetes has no per-pod `pids` field like Compose's (`pids: 1024`). Set the
+kubelet's `podPidsLimit` (1024) on every node pool, and above all on the browser pool: GKE's node system
+configuration, or the equivalent elsewhere. Without it, a process explosion in a browser run can exhaust the
+node's process ids. **Not run on a cluster yet**: installing the profiles and the process limit on the nodes is
+platform-specific (`docs/CLOUD_ARCHITECTURE.md`), and the browser isolation tests must pass on the staging node
+pool before it takes real scans.
 
 ## Proxy (nginx)
 
@@ -241,14 +251,113 @@ Secret files are symbolic links, which the vault refuses); a migrate Job with it
 NetworkPolicies (default deny; web: in from the ingress controller and monitoring namespaces, out to DNS and the
 database; workers: out to DNS, the database and TCP 80/443 on public addresses only, with the same exceptions as
 the host rules; migrate: DNS and the database). Replace the placeholders (registry, database address, ingress
-namespace, `GUNICORN_FORWARDED_ALLOW_IPS`). Secrets:
+namespace, `GUNICORN_FORWARDED_ALLOW_IPS`). Web and HTTP workers have PodDisruptionBudgets (web keeps one pod
+serving during a drain; workers move one at a time) and spread over zones and nodes where the cluster has them
+(`ScheduleAnyway`, so a single-zone staging cluster still schedules). kubeconform (Kubernetes 1.31 schemas, strict)
+and `deploy/scripts/check-k8s.py` run in CI. Secrets:
 ```sh
 kubectl -n webcheck create secret generic webcheck --from-file=app_database_url --from-file=worker_database_url \
   --from-file=secret_key --from-file=monitoring_token
 kubectl -n webcheck create secret generic webcheck-owner --from-file=owner_database_url
 kubectl -n webcheck create secret generic webcheck-vault --from-file=<id>.key --from-file=<id>.pub
 kubectl -n webcheck create secret generic webcheck-vault-public --from-file=<id>.pub
+# browser workers (deploy/k8s/browser): only the worker's secrets, in their own namespace
+kubectl -n webcheck-browser create secret generic webcheck --from-file=worker_database_url --from-file=secret_key
+kubectl -n webcheck-browser create secret generic webcheck-vault --from-file=<id>.key --from-file=<id>.pub
 ```
+
+## Deploying and rolling back
+
+Every deployment goes through one path, so each release is verified and a bad one is undone automatically:
+
+1. **The release check** (`deploy/scripts/check-release.sh --build-dir DIR --build-run-id ID --build-commit SHA
+   --web-image ... --worker-image ... [--production]`):
+   * the build run is `image-build.yml`, successful, at that commit, on an `image-build/build/...` branch (or run
+     by hand on the default branch);
+   * the commit is part of the default branch, meaning it was reviewed and merged;
+   * the build's `SHA256SUMS` and `BUILD-RECORD.md` carry attestations bound to that commit and branch
+     (`--source-digest`, `--signer-digest`, `--source-ref`) from a GitHub-hosted runner;
+   * the evidence files match, and the record names the commit;
+   * each registry image, pulled by digest, has exactly the image id the attested build recorded;
+   * for production, the committed `deploy/browser/BUILD-RECORD.md` (`docs/IMAGE_BUILD.md`, step 10: both
+     recordings, host B's comparison, the reviewer) names this run and both digests.
+
+   A rebuilt, altered or swapped image, or a build of unreviewed code, is refused. The version deployed is the one
+   the attested record names. The built commit itself must reach the default branch: merge the pull request with
+   a merge commit or a rebase that keeps the commit. A squash merge makes a new commit, and the build's release
+   is then refused: this fails safe, but the build has to be run again from the merged commit.
+2. **The deployment** (`deploy/scripts/deploy-k8s.sh`): images only by digest; the migration Job runs first with
+   the new web image (if it fails, nothing else changes); then the web and worker Deployments (and, with
+   `--browser`, the browser workers) get the new images, and each rollout must finish within the timeout.
+3. **The verification** (`deploy/scripts/verify-deployment.py`, below).
+4. **Automatic rollback** if setting an image, a rollout or step 3 fails:
+   * every Deployment touched goes back to exactly the revision recorded before the change
+     (`rollout undo --to-revision`), never one release further back;
+   * the rollback is waited for and verified against the version that was running before;
+   * the script exits 1 ("rolled back") or 3 ("rollback failed": page the on-call, `docs/INCIDENT_RESPONSE.md`).
+
+   The schema stays at the newer version: migrations only extend it, and the previous code runs on it
+   (`docs/UPGRADE.md`, "Rollback").
+
+Everything is written to a deployment record: the previous images, the migration log, both verification reports
+and the result.
+
+**From GitHub Actions** (`.github/workflows/deploy.yml`): *Run workflow* with the environment, the image-build run
+id, its commit and the two image digests.
+
+1. A guard job checks, before the environment is named (naming a missing one would create it unprotected), that:
+   * the run is on the default branch;
+   * the environment exists with required reviewers and allows deployments from the default branch only;
+   * for production, self-review is prevented.
+2. The deploy job waits for a reviewer's approval and signs in to the cloud through Workload Identity Federation
+   (no stored key).
+3. It runs steps 1 to 4 and keeps the record for 90 days.
+
+**The guard is a check, not the boundary.** `workflow_dispatch` on another branch runs that branch's copy of the
+file, which could drop the guard, and `deploy/scripts/check-workflows.py` only stops accidental weakening. The
+boundaries are settings an administrator owns:
+* the environments' **deployment branch policy** (the default branch only) and **required reviewers**, with
+  self-review prevented for production: a second person approves, decision D-17;
+* the **Workload Identity Federation attribute condition**, which must accept only this repository's default
+  branch, this workflow and the environment, for example
+  `assertion.repository == 'malik-almarshdi/WebCheck' && assertion.ref == 'refs/heads/main' &&
+  assertion.workflow_ref.startsWith('malik-almarshdi/WebCheck/.github/workflows/deploy.yml@refs/heads/main') &&
+  assertion.environment in ['staging', 'production']`, with one service account per environment bound to its
+  own `assertion.environment`;
+* the deploy service account's rights: the cluster and the registry, nothing else.
+
+The environments, their variables and secrets are created by an administrator (decision D-2,
+`docs/CLOUD_ARCHITECTURE.md`). **Not run yet:** there is no cluster and no published image.
+
+Tests:
+* `tests/test_deploy_k8s.py`, the deploy script with a stub kubectl: success; the revisions and running version
+  recorded; tags refused; a failed migration changes nothing; a failed rollout, verification, set-image or
+  annotation returns exactly to the recorded revisions and checks the previous version; a rollback that fails or
+  does not verify; browser workers only when asked.
+* `tests/test_check_release.py`, with a real git repository: an unreviewed commit is refused even with valid
+  attestations; every attestation is bound to the commit and branch; the wrong run, workflow, branch or trigger is
+  refused; production needs the committed record.
+* `tests/test_verify_deployment.py`, against a local HTTPS server.
+
+## Verifying a deployment
+
+`deploy/scripts/verify-deployment.py https://<host> [--ca-file CA.pem] --monitoring-token-file FILE
+--details-url http://127.0.0.1:18000 --expect-version <version>`. It uses only the standard library and changes
+nothing. It checks:
+
+* the certificate (host name, TLS 1.2 or later, at least 14 more days of validity);
+* the redirect from plain HTTP;
+* `/healthz`;
+* the sign-in page and its security headers (one HSTS header of at least a year, CSP, nosniff, `DENY` framing,
+  Referrer-Policy, no version in `Server`);
+* that `/metrics` and `/healthz/details` are refused from the public side;
+* through the internal address (`/healthz/details` is hidden by the proxy, as the design intends): the database,
+  the running version, at least one live worker thread, and no warning.
+
+`selftest/deploy_verify/run.sh` runs it against WebCheck as production on one machine: the production gunicorn
+configuration, a separate worker, and `deploy/nginx/nginx.conf` with nginx 1.30.9. A healthy deployment passed all
+17 checks. Each failure was caught: the wrong version, an untrusted certificate, a certificate near expiry, no live
+worker (after its heartbeat lapsed) and the web tier down (`selftest/deploy_verify/results/`).
 
 ## systemd (no containers)
 

@@ -1,0 +1,87 @@
+{
+  "url": "https://localhost:9444",
+  "ok": false,
+  "checked_at": "2027-01-02T01:32:41.477485+00:00",
+  "checks": [
+    {
+      "check": "/healthz answers 200 ok",
+      "ok": true,
+      "detail": "HTTP 200 b'{\"ok\":true,\"status\":\"ok\"}\\n'"
+    },
+    {
+      "check": "TLS 1.2 or later negotiated, certificate valid for the host name",
+      "ok": true,
+      "detail": "TLSv1.3"
+    },
+    {
+      "check": "certificate valid for at least 14 more days",
+      "ok": true,
+      "detail": "29 days"
+    },
+    {
+      "check": "plain HTTP redirects to HTTPS",
+      "ok": true,
+      "detail": "HTTP 308 -> https://localhost/login"
+    },
+    {
+      "check": "sign-in page answers 200",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "check": "exactly one HSTS header, max-age of at least a year",
+      "ok": true,
+      "detail": "max-age=31536000; includeSubDomains"
+    },
+    {
+      "check": "Content-Security-Policy set",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "X-Content-Type-Options nosniff",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "X-Frame-Options DENY",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "Referrer-Policy set",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "no version in the Server header",
+      "ok": true,
+      "detail": "nginx"
+    },
+    {
+      "check": "/metrics refused without the token",
+      "ok": true,
+      "detail": "HTTP 404"
+    },
+    {
+      "check": "/healthz/details refused without the token",
+      "ok": true,
+      "detail": "HTTP 404"
+    },
+    {
+      "check": "/healthz/details with the token: database ok",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "check": "at least 1 live scan worker thread(s)",
+      "ok": false,
+      "detail": "0"
+    },
+    {
+      "check": "no warning from the service",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

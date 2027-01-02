@@ -24,6 +24,16 @@ spec:
         fsGroup: 10001
         seccompProfile: {type: RuntimeDefault}
       terminationGracePeriodSeconds: 35
+      # spread over zones and nodes where the cluster has them; a single-zone cluster still schedules (ScheduleAnyway)
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}}
       containers:
         - name: web
           image: registry.example.com/webcheck-web:2.0.0a3   # pin by digest in your registry: ...@sha256:<digest>
@@ -91,3 +101,13 @@ spec:
   selector: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}
   ports:
     - {name: http, port: 8000, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: webcheck-web
+  namespace: webcheck
+spec:
+  minAvailable: 1                       # node drains and upgrades keep one web pod serving
+  selector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: web}

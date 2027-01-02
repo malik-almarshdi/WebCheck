@@ -769,6 +769,38 @@ no digest was committed.
 | NG-02 | Low | With `set -o pipefail`, `verify` ended silently when the compose file pinned no nginx digest: the IR-07 message was never printed (it still failed closed) | **Fixed:** the message is reachable; tests for a leftover 1.28 pin and a look-alike tag |
 | NG-03 | Low | Image tags were used as patterns in `pin-bases` and `verify` (`1.30` also matched `1x30`): `--write` would fill a look-alike line's placeholder with the real tag's digest, and `--check` named it as a pin (it still failed with MISMATCH) | **Fixed:** the dots are literal; a look-alike placeholder stays zero and `pin-bases --write` stops; tested |
 
+### Enterprise operation: independent review of the deployment path (ER-01 to ER-11)
+
+An independent reviewer checked the commit that added the cloud architecture, the Kubernetes browser workers, the
+deploy, verification and rollback path, the load test and the audit export (verdict: request changes). Nothing
+had been pushed or deployed. All findings were fixed before the work left the workspace:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| ER-01 | High | The release check verified the attestation by workflow path only, not bound to the reviewed commit (as `docs/IMAGE_BUILD.md` requires, WB-02): an edited workflow on any `image-build/...` branch could sign a backdoored build that passed | **Fixed:** the build run (workflow, success, branch, trigger, commit), the commit's ancestry on the default branch, and `--source-digest`, `--signer-digest` and `--source-ref` on both attestations; the record must name the commit; production needs the committed build record; 19 tests, including "an unreviewed commit is refused even with valid attestations" |
+| ER-02 | Medium | The workflow's guard can be removed by a copy of the workflow on another branch; the environment's branch policy and self-review were not checked, and the cloud trust condition was not documented | **Fixed:** the guard checks the branch policy (default branch only) and, for production, that self-review is prevented. The docs now name the real boundaries (environment settings, the Workload Identity attribute condition, with an example) and say that the guard is a check. D-17 (second approver) |
+| ER-03 | Medium | The rollback used `rollout undo`, which goes one revision back. A Deployment whose template did not change would have been moved to an older release, and the rollback was verified against no version | **Fixed:** revisions recorded before the change, `undo --to-revision`, verified against the version running before; tests |
+| ER-04 | Medium | A failed `annotate` after other Deployments were changed exited without rolling back | **Fixed:** every Deployment is recorded as touched before its first change, and any failure there rolls back; test |
+| ER-05 | Medium | Browser pods have no process limit (Compose has `pids: 1024`; Kubernetes has no per-pod field) | **Documented as a platform requirement:** `podPidsLimit` 1024 on every node pool (manifest, `docs/DEPLOYMENT.md`, `docs/CLOUD_ARCHITECTURE.md`); checked in staging |
+| ER-06 | Medium | The audit export could skip, for good, an event whose transaction committed after a higher id had been exported (`at` is the transaction's start) | **Fixed:** skipped ids are tracked as gaps and looked up again; late commits are exported; gaps open past `--gap-hours` are reported, not dropped silently; a test reproduces the race with a long transaction |
+| ER-07 | Low | The chain's limits were not stated (unkeyed, truncation at the end undetected); a crash could leave a repeated batch that `--verify` reported as tampering; stdout mode not durable | **Fixed:** heads printed for keeping elsewhere and `--expect-head`; the output's length kept in the state, so an unacknowledged batch is cut off and a shorter file refused; limits documented |
+| ER-08 | Low | `check-k8s.py` missed container-level overrides (root, seccomp) and a one-direction default-deny; the SYS_ADMIN rule was never tested alone | **Fixed:** the rules and their self-test cases; it reads the listed files (no overlays are used; documented) |
+| ER-09 | Low | The deploy workflow's policy rules did not check the guard's permissions, an `if: always()` on the deploy job, or extra jobs | **Fixed:** all three, each caught in a broken copy |
+| ER-10 | Low | `verify-deployment.py` passed readiness on HTTP 200 with `{"ok": false}`; a failure on the sign-in page ended without a report; the expected version came from the checkout | **Fixed:** readiness needs `ok: true` (a regression test fails against the earlier script); request failures are reported; the version comes from the attested build record |
+| ER-11 | Info | The first commit's message said that only Google Cloud is generally available in the Kingdom; the record itself says "the only hyperscaler" (Oracle, Alibaba, Huawei and Tencent also are) | **Fixed** in the commit message |
+
+Re-review of the fixes (verdict: approve with fixes). ER-01 to ER-11 confirmed closed; three problems found in
+the fixes themselves, fixed before the push, each with a test that fails on the earlier code:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| ER-12 | Medium | `audit-export --out` with a missing or mistyped `--state` read an offset of 0 and would have truncated an existing archive to nothing | **Fixed:** an existing, non-empty output with no state file is refused, untouched |
+| ER-13 | Medium/Low | When the port-forward did not open, its message was captured as the "previous version". After a good rollback, the check then expected that string and reported "rollback failed" | **Fixed:** messages go to stderr; the version is empty when it cannot be read, and the rollback is then verified without a version |
+| ER-14 | Low | Abandoned gaps were saved only when nothing at all was exported; two exporters could share one state file | **Fixed:** saved whenever they change; a lock file allows one exporter per state file |
+
+Noted, not changed: the production release check finds the run and digests in the committed build record by
+text search. It does not parse host B's comparison from it; the record is a reviewed file on the default branch.
+
 ## Self-testing results
 
 `docs/SELFTEST.md`. Accepted: HTTPS findings in the development lab (environmental), SR-11 (Low: `/healthz` and

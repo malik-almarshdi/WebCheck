@@ -79,6 +79,44 @@ worker log has no errors. The retest moved from 8 High, 19 Medium, 16 Low to 0 H
 Brand settings (`WEBCHECK_BRAND_SUFFIX`, `WEBCHECK_BRAND_TAGLINE`) are optional; see decision D-9 in
 `SECURITY.md`.
 
+## 4a. Load and concurrency
+
+`selftest/load/run.sh OUT_DIR` runs WebCheck as production on one machine: the production gunicorn configuration
+(`WEB_CONCURRENCY=2`, 4 threads each), a separate scan worker, and `deploy/nginx/nginx.conf` with nginx 1.30.9
+in front. `selftest/load/load.py` signs in five synthetic accounts through the proxy (15 projects in all) and
+drives the page and API mix of normal use: the overview, the dashboard API, project lists and pages, members,
+scans and notifications. Recorded run (`selftest/load/results/`): 2 CPUs, 7.8 GB,
+Python 3.13.18, with PostgreSQL, nginx, the application and the load driver on the same machine;
+30 s per phase.
+
+| Phase | Result |
+|---|---|
+| A. Interactive use through the proxy (10 virtual users, paced to about 15 requests/s, below the proxy's 20/s per-address limit) | 459 requests, 14.8/s, **0 errors**, p50 15.8 ms, p95 45.2 ms, p99 184.1 ms |
+| C. A burst above the proxy's limit from one address (16 concurrent) | 300 answered, 10692 refused with 429, **0 server errors**: the limit holds without harming the service |
+
+B. The web tier's capacity, straight to gunicorn (as the proxy forwards), closed loop:
+
+| Concurrent requests | Requests/s | p50 ms | p95 ms | p99 ms | Errors |
+|---|---|---|---|---|---|
+| 1 | 86.6 | 10.5 | 27.9 | 37.5 | 0 |
+| 4 | 130.5 | 25.8 | 65.3 | 143.7 | 0 |
+| 8 | 142.8 | 53.2 | 107.6 | 180.3 | 0 |
+| 16 | 143.3 | 121.0 | 185.4 | 247.6 | 0 |
+| 32 | 147.2 | 263.5 | 356.8 | 415.1 | 0 |
+
+What this shows:
+
+* **No errors at any level, and none in the server logs.** Throughput levels off at about 147 requests/s on
+  these 2 CPUs from about 8 concurrent requests. Beyond that, latency grows with the queue (p95 185.4 ms at 16,
+  356.8 ms at 32) rather than failing.
+* **The initial sizing** (one to five users, `docs/CLOUD_ARCHITECTURE.md`) is far below this. More web capacity comes
+  from more replicas or CPUs: the web tier keeps no state in the process.
+* **Not covered:**
+  - scan-heavy histories: production egress refuses lab targets by design, so no scans were seeded;
+  - scan throughput, which the scan workers and the per-owner limits bound (tested in the suite);
+  - network latency between separate machines;
+  - a run on the target cloud. Repeat this there as part of the staging acceptance.
+
 ## 5. What testing cannot show
 
 - No benchmark is a complete list of weaknesses.

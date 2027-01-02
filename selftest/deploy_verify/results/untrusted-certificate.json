@@ -1,0 +1,12 @@
+{
+  "url": "https://localhost:9444",
+  "ok": false,
+  "checked_at": "2027-01-02T01:30:36.097476+00:00",
+  "checks": [
+    {
+      "check": "/healthz answers 200 ok",
+      "ok": false,
+      "detail": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain (_ssl.c:1035)"
+    }
+  ]
+}

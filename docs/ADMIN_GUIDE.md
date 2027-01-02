@@ -87,6 +87,27 @@ views and downloads, target requests and decisions, account administration, and 
 (`authz.denied`). Project owners and admins see their project's trail on the project page; platform
 administrators see everything on the admin page. Audit events outlive scans (retention does not purge them).
 
+**Shipping the trail off the system.** `python -m webcheck audit-export --state FILE --out FILE`, run with the
+owner's URL, appends every event not exported yet as JSON Lines and remembers where it stopped. Schedule it (every
+few minutes) and ship the output to the company's log system (a SIEM, Cloud Logging) or to a bucket with a
+retention lock, so the record survives the loss or compromise of the database:
+
+* **Complete, including late commits.** An event's id is taken when it is written, but the event becomes visible
+  only when its transaction commits. Every id skipped below the export point is remembered and looked up again on
+  each run, so an event from a long transaction is exported when it appears (out of id order, in chain order).
+  A gap still empty after `--gap-hours` (default 24) is almost always a rolled-back transaction: it is reported
+  on stderr and kept in the state file's `abandoned` list.
+* **Tamper-evident, within limits.** Each line carries a SHA-256 chain over all lines before it, and
+  `audit-export --verify FILE` names the first line that was changed, removed or reordered. The chain is not
+  keyed, and cutting lines off the end leaves it valid. Both are caught only against a head kept elsewhere: each
+  run prints the head to stderr. Ship those heads to a separate system and check with
+  `--verify FILE --expect-head HEX`.
+* **Crash-safe with `--out`.** The output is synced, then the state, including the file's length, is saved.
+  A batch whose state was never saved is cut off and written again. A file shorter than recorded is refused, and
+  so is an existing output with no state file: a lost or mistyped `--state` never erases an archive. A lock file
+  next to the state allows one exporter at a time. Without `--out` (stdout), use it only to inspect.
+* The output holds what the audit pages show: secrets were removed when the events were written.
+
 ## 6. Monitoring and operations
 
 * `GET /healthz` (public): `{"ok": true, "status": "ok"}` or HTTP 503.

@@ -1,5 +1,5 @@
 # Scan workers, HTTP scans only (no browser here; browser workers need the sandbox settings of
-# deploy/docker-compose.browser.yml and WEBCHECK_BROWSER_TESTING=authorized, docs/DEPLOYMENT.md). Scale with `replicas`.
+# deploy/docker-compose.browser.yml, or deploy/k8s/browser/ on Kubernetes: docs/DEPLOYMENT.md). Scale with `replicas`.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,6 +21,16 @@ spec:
       enableServiceLinks: false
       # SIGTERM: the worker stops claiming, gives running scans 60 s, requeues the rest (docs/OPERATIONS.md)
       terminationGracePeriodSeconds: 75
+      # spread over zones and nodes where the cluster has them; a single-zone cluster still schedules (ScheduleAnyway)
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10002
@@ -89,3 +99,13 @@ spec:
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 512Mi}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: webcheck-worker
+  namespace: webcheck
+spec:
+  maxUnavailable: 1                       # drains move one worker at a time; its running scans are requeued
+  selector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}

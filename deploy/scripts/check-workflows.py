@@ -11,6 +11,10 @@ The image build (.github/workflows/image-build.yml, docs/IMAGE_BUILD.md "GitHub 
   * no expression is expanded inside a shell script (values reach scripts through env);
   * each stage runs the checked steps of deploy/scripts/build-images.sh;
   * the embedded stage-selection and registry-refusal scripts behave as intended (run here).
+The deploy workflow (.github/workflows/deploy.yml): only by hand; a guard job, with no environment or secrets,
+checks the default branch and the environment's required reviewers before the deploy job names the environment;
+the deploy job writes nothing but its OIDC token, checks the release's attestation before deploying, and changes
+the cluster only through deploy/scripts/deploy-k8s.sh (verification and rollback).
 
 These checks guard against ACCIDENTAL weakening of the workflow. They are not a security boundary: a person with
 write access can always write a script that no static check recognises, so every change to the workflow (and to the
@@ -299,6 +303,55 @@ def image_build(doc: dict) -> None:
     behaviour(jobs)
 
 
+def deploy(doc: dict) -> None:
+    """The deploy workflow (docs/DEPLOYMENT.md, "Deploying and rolling back")."""
+    name = "deploy.yml"
+    on = doc.get("on") or {}
+    if set(on) != {"workflow_dispatch"}:
+        bad(f"{name}: must run only by hand (workflow_dispatch), not on {sorted(set(on) - {'workflow_dispatch'})}")
+    if doc.get("permissions") != {}:
+        bad(f"{name}: top-level permissions must be empty ({{}}); each job names its own")
+    jobs = doc.get("jobs") or {}
+    guard, dep = jobs.get("guard"), jobs.get("deploy")
+    if not guard or not dep:
+        bad(f"{name}: needs the jobs 'guard' and 'deploy'")
+        return
+    if set(jobs) != {"guard", "deploy"}:
+        bad(f"{name}: only the jobs 'guard' and 'deploy' (found {sorted(jobs)})")
+    if "environment" in guard or secrets_in(guard):
+        bad(f"{name}/guard: must not name an environment or use secrets (it runs before the environment is trusted)")
+    if guard.get("permissions") != {"actions": "read"}:
+        bad(f"{name}/guard: permissions must be exactly actions: read ({guard.get('permissions')})")
+    g = runs_of(guard)
+    for needle, what in (('refs/heads/$DEFAULT_BRANCH', "the default branch"), ("required_reviewers", "required reviewers"),
+                         ("deployment-branch-policies", "the branch policy"), ("prevent_self_review", "self-review")):
+        if needle not in g:
+            bad(f"{name}/guard: must check {what}")
+    cond = str(dep.get("if", ""))
+    if re.search(r"always\(|failure\(|cancelled\(|success\(\)\s*\|\|", cond):
+        bad(f"{name}/deploy: 'if: {cond}' could run the deploy after the guard failed")
+    needs = dep.get("needs")
+    if needs != "guard" and needs != ["guard"]:
+        bad(f"{name}/deploy: must need the guard job")
+    if dep.get("environment") != "${{ inputs.environment }}":
+        bad(f"{name}/deploy: must run in the chosen environment (its reviewers approve the deployment)")
+    perms = dep.get("permissions") or {}
+    if any(v == "write" for k, v in perms.items() if k != "id-token"):
+        bad(f"{name}/deploy: only id-token may be write ({perms})")
+    r = _joined(dep)
+    if "--build-commit" not in r or "--build-run-id" not in r:
+        bad(f"{name}/deploy: check-release.sh must be bound to the build run and its commit")
+    if "deploy/scripts/check-release.sh" not in r or "deploy/scripts/deploy-k8s.sh" not in r:
+        bad(f"{name}/deploy: must run check-release.sh before deploy-k8s.sh")
+    elif r.index("deploy/scripts/check-release.sh") > r.index("deploy/scripts/deploy-k8s.sh"):
+        bad(f"{name}/deploy: check-release.sh must run before deploy-k8s.sh")
+    if re.search(r"kubectl\s+(apply|set|delete|rollout|patch|replace|scale|edit)", r):
+        bad(f"{name}/deploy: changes the cluster outside deploy-k8s.sh (no verification or rollback there)")
+    for st in steps(dep):
+        if "${{" in str(st.get("run", "")):
+            bad(f"{name}/deploy: an expression inside a run script (pass values through env)")
+
+
 def _sh(script: str, env: dict) -> subprocess.CompletedProcess:
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "out")
@@ -366,6 +419,8 @@ def main(root: str) -> int:
             general(f, doc)
             if f == "image-build.yml":
                 image_build(doc)
+            if f == "deploy.yml":
+                deploy(doc)
     if not os.path.exists(os.path.join(wf, "image-build.yml")):
         bad("image-build.yml is missing")
     for p in problems:

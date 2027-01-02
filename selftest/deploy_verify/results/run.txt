@@ -1,0 +1,79 @@
+1. database webcheck_demo_deployverify, roles, secrets, lab TLS
+2. production web (gunicorn), a separate worker, deploy/nginx/nginx.conf
+   NOTE  proxy: no IPv6 on this kernel: IPv6 listeners dropped
+   nginx: nginx version: nginx/1.30.9
+3. the checks
+OK    healthy: PASS as expected
+      PASS  /healthz answers 200 ok  [HTTP 200 b'{"ok":true,"status":"ok"}\n']
+      PASS  TLS 1.2 or later negotiated, certificate valid for the host name  [TLSv1.3]
+      PASS  certificate valid for at least 14 more days  [29 days]
+      PASS  plain HTTP redirects to HTTPS  [HTTP 308 -> https://localhost/login]
+      PASS  sign-in page answers 200  [HTTP 200]
+      PASS  exactly one HSTS header, max-age of at least a year  [max-age=31536000; includeSubDomains]
+      PASS  Content-Security-Policy set
+      PASS  X-Content-Type-Options nosniff
+      PASS  X-Frame-Options DENY
+      PASS  Referrer-Policy set
+      PASS  no version in the Server header  [nginx]
+      PASS  /metrics refused without the token  [HTTP 404]
+      PASS  /healthz/details refused without the token  [HTTP 404]
+      PASS  /healthz/details with the token: database ok  [HTTP 200]
+      PASS  running the expected version  ['2.0.0a3', expected '2.0.0a3']
+      PASS  at least 1 live scan worker thread(s)  [2]
+      PASS  no warning from the service
+OK    wrong-version: FAIL as expected
+      PASS  /healthz answers 200 ok  [HTTP 200 b'{"ok":true,"status":"ok"}\n']
+      PASS  TLS 1.2 or later negotiated, certificate valid for the host name  [TLSv1.3]
+      PASS  certificate valid for at least 14 more days  [29 days]
+      PASS  plain HTTP redirects to HTTPS  [HTTP 308 -> https://localhost/login]
+      PASS  sign-in page answers 200  [HTTP 200]
+      PASS  exactly one HSTS header, max-age of at least a year  [max-age=31536000; includeSubDomains]
+      PASS  Content-Security-Policy set
+      PASS  X-Content-Type-Options nosniff
+      PASS  X-Frame-Options DENY
+      PASS  Referrer-Policy set
+      PASS  no version in the Server header  [nginx]
+      PASS  /metrics refused without the token  [HTTP 404]
+      PASS  /healthz/details refused without the token  [HTTP 404]
+      PASS  /healthz/details with the token: database ok  [HTTP 200]
+      FAIL  running the expected version  ['2.0.0a3', expected '0.0.0-not-deployed']
+      PASS  at least 1 live scan worker thread(s)  [2]
+      PASS  no warning from the service
+OK    untrusted-certificate: FAIL as expected
+      FAIL  /healthz answers 200 ok  [SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain (_ssl.c:1035)]
+OK    certificate-expiring: FAIL as expected
+      PASS  /healthz answers 200 ok  [HTTP 200 b'{"ok":true,"status":"ok"}\n']
+      PASS  TLS 1.2 or later negotiated, certificate valid for the host name  [TLSv1.3]
+      FAIL  certificate valid for at least 365 more days  [29 days]
+      PASS  plain HTTP redirects to HTTPS  [HTTP 308 -> https://localhost/login]
+      PASS  sign-in page answers 200  [HTTP 200]
+      PASS  exactly one HSTS header, max-age of at least a year  [max-age=31536000; includeSubDomains]
+      PASS  Content-Security-Policy set
+      PASS  X-Content-Type-Options nosniff
+      PASS  X-Frame-Options DENY
+      PASS  Referrer-Policy set
+      PASS  no version in the Server header  [nginx]
+      PASS  /metrics refused without the token  [HTTP 404]
+      PASS  /healthz/details refused without the token  [HTTP 404]
+   worker stopped; waiting 125 s for its heartbeat to lapse (WORKER_SEEN_SECONDS = 120)
+OK    no-live-worker: FAIL as expected
+      PASS  /healthz answers 200 ok  [HTTP 200 b'{"ok":true,"status":"ok"}\n']
+      PASS  TLS 1.2 or later negotiated, certificate valid for the host name  [TLSv1.3]
+      PASS  certificate valid for at least 14 more days  [29 days]
+      PASS  plain HTTP redirects to HTTPS  [HTTP 308 -> https://localhost/login]
+      PASS  sign-in page answers 200  [HTTP 200]
+      PASS  exactly one HSTS header, max-age of at least a year  [max-age=31536000; includeSubDomains]
+      PASS  Content-Security-Policy set
+      PASS  X-Content-Type-Options nosniff
+      PASS  X-Frame-Options DENY
+      PASS  Referrer-Policy set
+      PASS  no version in the Server header  [nginx]
+      PASS  /metrics refused without the token  [HTTP 404]
+      PASS  /healthz/details refused without the token  [HTTP 404]
+      PASS  /healthz/details with the token: database ok  [HTTP 200]
+      FAIL  at least 1 live scan worker thread(s)  [0]
+      PASS  no warning from the service
+OK    web-down: FAIL as expected
+      FAIL  /healthz answers 200 ok  [HTTP 502 b'<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad']
+
+DEPLOY VERIFY SELFTEST: ALL AS EXPECTED
