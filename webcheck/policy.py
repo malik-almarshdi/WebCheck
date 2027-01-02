@@ -55,15 +55,23 @@ PERMISSIONS: dict[str, str] = {
     "environment.view": "viewer",
     "environment.manage": "admin",
     "evidence.view": "viewer",
+    # SEC-03 / decision D-11: evidence captured while signed in with the project's credential (screenshots,
+    # page HTML of signed-in pages) can show what the credential sees, so viewers cannot open it
+    "evidence.view_authenticated": "tester",
     "project.retention": "owner",
     # Phase 4
     "credential.view": "tester",
     "credential.manage": "admin",
     "finding.review": "tester",
+    # production readiness (0025): the target owner's authorisation for real-site browser testing is recorded
+    # by a project owner and approved by a platform administrator outside the project
+    "browser_auth.request": "owner",
+    "browser_auth.view": "admin",
 }
 
 # actions only a platform administrator may take (no project role grants them)
-PLATFORM_ACTIONS = frozenset({"target.approve", "target.revoke", "user.manage", "audit.view_all"})
+PLATFORM_ACTIONS = frozenset({"target.approve", "target.revoke", "user.manage", "audit.view_all",
+                              "browser_auth.approve", "browser_auth.revoke"})
 
 
 class Forbidden(PermissionError):

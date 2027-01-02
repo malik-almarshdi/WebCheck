@@ -5,6 +5,7 @@ vs scan save deadlock (N-09). PostgreSQL required.
 "Processes" are separate app instances on one database (each with its own lease identity) and,
 for the worker command, real child processes started with ``python -m webcheck worker``.
 """
+from _monitor import MONITORING_TOKEN  # noqa: E402,I001
 import os
 import signal
 import subprocess
@@ -28,7 +29,7 @@ SMALL = {"max_pages": 2, "max_depth": 1}
 
 def _app(db, tmp_path, name, **env):
     from app import create_app
-    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
+    a = create_app(load_settings({"WEBCHECK_ENV": "testing", "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1", "WEBCHECK_MONITORING_TOKEN": MONITORING_TOKEN,
                                   "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_DATABASE_URL": db.url, **env}),
                    start_background=False)
     a.config.update(TESTING=True, REPORTS_DIR=str(tmp_path / name))
@@ -133,7 +134,7 @@ def test_two_workers_never_claim_the_same_scan(apps, db, site, monkeypatch):
 
 
 def _worker_process(db, threads=1, **env):
-    e = {**os.environ, "WEBCHECK_DATABASE_URL": db.url, "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1",
+    e = {**os.environ, "WEBCHECK_DATABASE_URL": db.url, "WEBCHECK_DEV_ALLOW_HOSTS": "127.0.0.1", "WEBCHECK_MONITORING_TOKEN": MONITORING_TOKEN,
          "WEBCHECK_SECRET_KEY": SECRET, "WEBCHECK_LOG_LEVEL": "INFO", **env}
     return subprocess.Popen([sys.executable, "-m", "webcheck", "worker", "--threads", str(threads)], cwd=ROOT, env=e,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -148,7 +149,8 @@ def test_the_worker_command_runs_scans_and_stops_cleanly(apps, db, site):
         assert _wait(lambda: _status(db, sid) == "completed", timeout=60), proc.stdout.read() if proc.poll() else ""
         with db.session() as s:
             assert s.scalar(select(func.count()).select_from(ScanWorker)) == 1
-        assert web.test_client().get("/healthz").get_json()["workers"] == 2
+        from _monitor import AUTH
+        assert web.test_client().get("/healthz/details", headers=AUTH).get_json()["workers"] == 2
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=30) == 0
     finally:
@@ -346,7 +348,8 @@ def test_health_reports_workers_and_a_stuck_queue(apps, db, site):
     web = apps("web", WEBCHECK_EMBEDDED_WORKERS="0")
     c = web.test_client()
     c.post("/api/scan", json={"url": site + "/"})
-    body = c.get("/healthz").get_json()
+    from _monitor import AUTH
+    body = c.get("/healthz/details", headers=AUTH).get_json()
     assert body["workers"] == 0 and body["queued"] == 1 and "no scan worker" in body["warning"]
 
 

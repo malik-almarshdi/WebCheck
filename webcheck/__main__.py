@@ -21,6 +21,9 @@ Commands:
                          restore (docs/OPERATIONS.md). Also checks WEBCHECK_APP_DB_ROLE and
                          WEBCHECK_WORKER_DB_ROLE when set. Exit status 1 if anything failed.
     deactivate-user EMAIL  stop an account from signing in and end all its sessions now. Audited.
+    audit-export --state FILE --out FILE [--settle-seconds 60] [--gap-hours 24] [--limit N]   (owner's URL) the audit
+                         events not exported yet as JSON Lines with a SHA-256 chain, for a SIEM or an archive;
+                         --verify FILE checks an export's chain (docs/ADMIN_GUIDE.md, "Audit trail").
     activate-user EMAIL    allow a deactivated account to sign in again. Audited.
     vault-keygen [--dev] [DIR]  create a credential-vault key pair in DIR (default WEBCHECK_VAULT_KEY_DIR):
                          <id>.key (private, 0600: scan workers only) and <id>.pub (web app and workers).
@@ -30,6 +33,13 @@ Commands:
     unlock-signin EMAIL    clear an address's sign-in lockout (failures and attempts in flight) at once.
                          Needs WEBCHECK_SECRET_KEY (the web app's: the stored keys are HMACs with it).
                          Prints the count before and after. Audited.
+    browser-manifest write|verify PATH [--browsers-path DIR]  (SEC-06) record, or check, the Playwright version
+                         and the SHA-256 of every file of the Chromium builds it launches. verify exits 1 on any
+                         difference. Workers with WEBCHECK_BROWSER_MANIFEST=PATH refuse browser runs that do not
+                         match. Needs no database.
+    browser-manifest compare A B   two manifests recorded by independent builds must be identical (docs/IMAGE_BUILD.md)
+    browser-manifest check-expected PATH [--lock FILE]   the manifest records the Playwright pinned in
+                         requirements-worker-lock.txt and the Chromium revisions that Playwright expects
 
 The database URL comes from WEBCHECK_DATABASE_URL and is never printed.
 """
@@ -40,8 +50,22 @@ import sys
 
 
 def main(argv: list[str]) -> int:
+    from config import ConfigError, apply_secret_files
+    try:
+        filled = apply_secret_files(os.environ)    # WEBCHECK_*_FILE secrets for every command
+    except ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    for base in filled:                            # applied once: load_settings() (worker, vault-rekey) applies the
+        os.environ.pop(base + "_FILE", None)       # files again and would refuse "both X and X_FILE are set"
     if argv and argv[0] == "vault-keygen":
         return _vault_keygen(argv[1:])
+    if argv and argv[0] == "browser-manifest":
+        from webcheck.browser.pin import cli as browser_manifest
+        return browser_manifest(argv[1:])
+    if argv[:2] == ["audit-export", "--verify"]:      # checks a file: needs no database
+        from webcheck.audit_export import cli as audit_export
+        return audit_export(None, argv[1:])
     url = os.environ.get("WEBCHECK_DATABASE_URL")
     if not url:
         print("Set WEBCHECK_DATABASE_URL first.", file=sys.stderr)
@@ -81,6 +105,10 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "create-user":
         return _create_user(url, argv[1:])
+    if cmd == "audit-export":
+        from webcheck.audit_export import cli as audit_export
+        from webcheck.db import Database
+        return audit_export(Database(url, pool_size=1), argv[1:])
     if cmd in ("grant-admin", "revoke-admin"):
         return _set_admin(url, argv[1:], cmd == "grant-admin")
     if cmd in ("deactivate-user", "activate-user"):

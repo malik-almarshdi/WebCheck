@@ -155,7 +155,8 @@ def test_cross_process_cancel_checks_the_role(two_apps, site, monkeypatch):
     pid = owner.post("/api/projects", json={"name": "Team"}).get_json()["project"]["id"]
     wid = owner.post("/api/websites", json={"url": site + "/", "project_id": pid}).get_json()["website"]["id"]
     register(app_a.test_client(), email="viewer@example.com")
-    owner.post(f"/api/projects/{pid}/members", json={"email": "viewer@example.com", "role": "viewer"})
+    from test_auth import invite
+    invite(app_a, owner, pid, "viewer@example.com", "viewer")
     sid = owner.post(f"/api/websites/{wid}/scan").get_json()["scan"]["id"]
     assert scan.running.wait(10)
     viewer_b = app_b.test_client()

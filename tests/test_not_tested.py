@@ -233,7 +233,21 @@ def test_huge_specification_keeps_the_api_log_bounded():
     n = MAX_PATHS + MAX_UNREAD_LISTED + 40
     checks, log = _run(_Api(_spec(n)))
     assert len(log["operations"]) == MAX_PATHS + MAX_UNREAD_LISTED
-    assert log["operations_documented"] == n and log["operations_not_listed"] == 40
+    assert log["operations_documented"] == n and log["operations_unread_not_listed"] == 40
     by = {c.check_id: c for c in checks}
     assert by["api_contract"].summary.startswith(f"{MAX_OPERATIONS} of {n} documented operation(s)")
     assert f"{n - MAX_OPERATIONS} other operation(s) not executed" in by["api_contract"].summary
+
+
+def test_report_meta_counts_what_the_report_does_not_list():
+    """Info note from the FR-09 confirmation: the engine-level formula, checked directly."""
+    from webcheck.engines import REPORT_OPERATIONS, api_report_meta
+    ops = [{"operation": f"GET /r{i}", "executed": i < 60, "status": 200 if i < 60 else None,
+            "reason": None if i < 60 else "x"} for i in range(4000)]
+    exchange = {"operations": ops, "operations_documented": 9000, "operations_unread_not_listed": 5000,
+                "requests": [{}] * 61, "skipped_unsafe": 0}
+    m = api_report_meta(exchange, "https://api.example.test/o.json", False)
+    assert m["operations_executed"] == 60 and len(m["operations"]) == REPORT_OPERATIONS
+    assert m["operations_not_listed"] == 9000 - REPORT_OPERATIONS and m["requests"] == 61
+    small = api_report_meta({"operations": ops[:5], "requests": []}, None, False)
+    assert small["operations_documented"] == 5 and small["operations_not_listed"] == 0

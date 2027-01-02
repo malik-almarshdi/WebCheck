@@ -1,0 +1,14 @@
+1. database webcheck_demo_load, roles, secrets, lab TLS
+2. production web (gunicorn), a separate worker, deploy/nginx/nginx.conf
+   NOTE  proxy: no IPv6 on this kernel: IPv6 listeners dropped
+   nginx: nginx version: nginx/1.30.9
+3. load (2 CPUs, WEB_CONCURRENCY=2, GUNICORN_THREADS=4)
+setup: 5 accounts signed in through the proxy, 15 projects
+A {"requests": 459, "per_second": 14.8, "ok": 459, "errors_5xx": 0, "rate_limited_429": 0, "other_4xx": 0, "p50_ms": 15.8, "p95_ms": 45.2, "p99_ms": 184.1, "max_ms": 258.9, "mean_ms": 20.8, "codes": {"200": 459}}
+B concurrency 1 {"requests": 2600, "per_second": 86.6, "ok": 2600, "errors_5xx": 0, "rate_limited_429": 0, "other_4xx": 0, "p50_ms": 10.5, "p95_ms": 27.9, "p99_ms": 37.5, "max_ms": 63.8, "mean_ms": 11.5, "codes": {"200": 2600}}
+B concurrency 4 {"requests": 3920, "per_second": 130.5, "ok": 3920, "errors_5xx": 0, "rate_limited_429": 0, "other_4xx": 0, "p50_ms": 25.8, "p95_ms": 65.3, "p99_ms": 143.7, "max_ms": 172.3, "mean_ms": 30.6, "codes": {"200": 3920}}
+B concurrency 8 {"requests": 4293, "per_second": 142.8, "ok": 4293, "errors_5xx": 0, "rate_limited_429": 0, "other_4xx": 0, "p50_ms": 53.2, "p95_ms": 107.6, "p99_ms": 180.3, "max_ms": 306.7, "mean_ms": 56.0, "codes": {"200": 4293}}
+B concurrency 16 {"requests": 4316, "per_second": 143.3, "ok": 4316, "errors_5xx": 0, "rate_limited_429": 0, "other_4xx": 0, "p50_ms": 121.0, "p95_ms": 185.4, "p99_ms": 247.6, "max_ms": 313.2, "mean_ms": 111.4, "codes": {"200": 4316}}
+B concurrency 32 {"requests": 4465, "per_second": 147.2, "ok": 4465, "errors_5xx": 0, "rate_limited_429": 0, "other_4xx": 0, "p50_ms": 263.5, "p95_ms": 356.8, "p99_ms": 415.1, "max_ms": 513.5, "mean_ms": 215.9, "codes": {"200": 4465}}
+C {"requests": 10992, "per_second": 1098.3, "ok": 300, "errors_5xx": 0, "rate_limited_429": 10692, "other_4xx": 0, "p50_ms": 12.3, "p95_ms": 32.7, "p99_ms": 49.7, "max_ms": 119.6, "mean_ms": 14.5, "codes": {"200": 300, "429": 10692}}
+LOAD TEST: PASS

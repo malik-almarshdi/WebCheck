@@ -1,0 +1,8 @@
+# Browser workers, applied separately from the base set (which must never start browsers by accident):
+#   kubectl apply -k deploy/k8s/browser   (after the node pool, its profiles and this namespace's Secrets exist)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - networkpolicies.yaml
+  - worker.yaml

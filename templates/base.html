@@ -42,7 +42,7 @@
             <li class="nav-item"><a class="nav-link" href="{{ url_for('notifications.page') }}" aria-label="Notifications{% if unread_notifications %}, {{ unread_notifications }} unread{% endif %}"><i class="bi bi-bell"></i>{% if unread_notifications %} <span class="nav-badge" id="unreadBadge">{{ unread_notifications }}</span>{% endif %}</a></li>
           </ul>
           <div class="d-flex align-items-center gap-2 nav-account">
-            <span class="nav-user" title="Signed in"><i class="bi bi-person-circle"></i> {{ current_user.email }}</span>
+            <a class="nav-user" href="{{ url_for('auth.account_security') }}" title="Account security"><i class="bi bi-person-circle"></i> {{ current_user.email }}</a>
             <form method="post" action="{{ url_for('auth.logout') }}" class="m-0">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button class="btn btn-sm btn-outline-light" type="submit"><i class="bi bi-box-arrow-right"></i> Sign out</button>

@@ -156,7 +156,9 @@ live database.
 
 ## 5. Restore drill
 
-Restoring is only proven by doing it. The drill is automated: `tests/test_restore_drill.py` runs on
+Restoring is only proven by doing it. `deploy/scripts/drill.sh` runs the whole cycle with the operators' scripts
+(`deploy/scripts/backup.sh`, `restore.sh`) against throw-away `webcheck_demo_drill*` databases (docs/BACKUP_RECOVERY.md).
+The drill is also automated as a test: `tests/test_restore_drill.py` runs on
 every CI push. It fills a database through the app (projects, members, a role change, an
 internal-target request, audit events), dumps it with `pg_dump --format=custom`, restores it with
 `pg_restore --exit-on-error --single-transaction` into a new database and runs `verify-db`. It then
@@ -170,6 +172,7 @@ to hosting or backup tooling (the schedule follows D-4). Record each drill here.
 | Date (UTC) | Who | Source | Dump size | Dump / restore time | verify-db | Row counts match |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-29 03:12 | Claude (P1 development) | Local test database after the drill test (PostgreSQL 16.15, schema 0016) | 75,881 bytes | 0.10 s / 0.12 s | 9/9 PASS | Yes (users 4, projects 5, project_members 7, websites 1, audit_events 10, project_membership_events 8, internal_targets 1) |
+| 2026-12-31 10:26 | Claude (infrastructure workstream) | `deploy/scripts/drill.sh`: synthetic `webcheck_demo_drill` filled through the app (PostgreSQL 16.15, schema 0023); `backup.sh` + `restore.sh` | 98,542 bytes | 0.98 s / 2.31 s (with verify-db and migrate) | 24/24 PASS; `--no-acl` copy reported FAIL | Yes (users 4, projects 6, project_members 8, websites 1, audit_events 11, project_membership_events 9, internal_targets 1); RLS, append-only audit trail and membership history re-checked on the copy |
 
 Since that drill, verify-db gained checks for function search paths, temporary-table rights, the
 worker role's least-privilege grants and fingerprints of every policy and protected function body
@@ -230,7 +233,8 @@ owner's database URL on a worker host, then remove the old `.key` everywhere and
 * PostgreSQL must not trust local connections on worker hosts (`trust` in `pg_hba.conf`), and secret files
   there must not be world-readable: defence in depth behind the sandbox's minimal root.
 
-Real-target browser testing stays disabled until approved (docs/SECURITY.md, browser isolation).
+Real websites are browser-tested only with `WEBCHECK_BROWSER_TESTING=authorized` and the website owner's approved
+authorisation (docs/SECURITY.md, "Browser testing authorisation").
 
 **Upgrading from a version before P1 (schema below 0014).** Stop **every** old web app instance before
 running the migration. Old instances keep running their own stale-scan recovery, which marks every

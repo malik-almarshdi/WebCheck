@@ -359,9 +359,8 @@ service-worker removal the hostile-page test fails.
 explicit approval; nothing Critical or High remains open". Its one Medium (P3-18) and the Low/Info items are
 fixed above; P3-17 is fixed by the worker's orphan sweep (a cgroup is still recommended).
 
-**Still gated:** real-target browser testing stays **off** until the repository owner approves it after
-an independent review of this layer (directive: "do not enable real-target browser testing until
-isolation and egress enforcement have been implemented and independently verified"). Memory and CPU
+**Gate:** real websites are browser-tested only with `WEBCHECK_BROWSER_TESTING=authorized` and the website
+owner's approved authorisation, enforced when every run starts (section "Browser testing authorisation" below). Memory and CPU
 limits need cgroups (a container runtime or systemd slice) in deployment: `RLIMIT_AS` is incompatible
 with Chromium's address-space reservations (docs/OPERATIONS.md, browser workers).
 
@@ -468,7 +467,7 @@ What the extended scan does on top of the HTTP scan, and the controls on each pa
 | Credential to the browser | Sent **once over standard input** to the sandboxed child; `job.json` never holds it (asserted on every run in the e2e test). Header credentials (Basic, bearer, custom header) are added **only to requests for the target origin**; other origins never see them | `tests/e2e/test_engines_browser.py` |
 | Credential in outputs | Screenshots mask password and card fields; a screenshot that shows any credential value as text is withheld. Cookies are recorded by name and flags only. Evidence is redacted with the credential values before storage. The stored result, the evidence rows and the API exchange log are checked for the token in tests | `test_demo_workflow_end_to_end`, e2e test |
 | Embedded workers | The web process never opens credentials in production (embedded workers refuse; only `python -m webcheck worker` loads private keys) | `test_embedded_workers_never_open_credentials_in_production` |
-| Browser gate | Unchanged from Phase 3: `off` by default (reported as skipped with the reason); `local` = loopback targets only, outside production. Real-target browser testing needs the owner's approval and is not a setting | `test_browser_is_skipped_and_recorded…` |
+| Browser gate | `off` by default (reported as skipped with the reason); `local` = loopback targets only, outside production; `authorized` = real websites with the owner's approved authorisation only (migration 0025, below) | `test_browser_is_skipped_and_recorded…` |
 | Non-destructive by default | `SafeHttpClient.fetch` still refuses anything but GET/HEAD; the new `api_request` allows GET/HEAD/OPTIONS, and POST/PUT/PATCH/DELETE only when the profile has `allow_unsafe_api`, which needs `confirm_unsafe: true` in the same request and is audited (`unsafe_api_enabled`). Unsafe methods never follow redirects | `test_client_refuses_data_changing_methods…`, `test_unsafe_api_operations_run_only_when_allowed` |
 | SSRF | Every API and probe request goes through the same validated, pinned client (redirects re-checked). An OpenAPI document cannot redirect testing: its server must be the website's own host, otherwise nothing is called | `test_api_request_keeps_ssrf_rules`, `test_api_server_outside_the_website_is_never_called` |
 | Probes | Reflection uses a random marker with HTML metacharacters (no script); SQL indicators add one quote to existing parameters and look for database errors (no timing, union or stacked payloads). Both are labelled **partial**: a person confirms | `test_security_probes_find_the_planted_flaws` |
@@ -532,16 +531,16 @@ reviewer's; none was lowered.
 | --- | --- | --- | --- |
 | SEC-01 | **High** (confirmed by running, with stubs) | Any project admin could have a stored credential sent to a host they control (website URL changed, or credential attached to a new website) | **Fixed:** origin sealed with the secret and checked by the worker; credential cleared from a moved website's profile; `tests/test_qa_security.py` (end-to-end scenario fails without the fix) |
 | SEC-02 | Low | Credentials sent over plain HTTP | **Fixed:** refused except loopback in development |
-| SEC-03 | Low | Viewers can download evidence (screenshots, HTML) captured while signed in with the project's credential | **Open, decision D-11** |
-| SEC-04 | Low | Adding a member reveals whether an address has an account; first registrant of an address receives invitations | **Open:** needs invitations and address verification (D-8, e-mail) |
-| SEC-05 | Low | Anyone can lock any account for 15 minutes (per-address lockout) | **Open, accepted** (same as I5-08; lasting fix with D-1) |
-| SEC-06 | Low | The browser that renders hostile pages was not pinned | **Partly fixed:** Playwright pinned to 1.63.0 in `requirements-dev.txt`; the Chromium build is recorded in every browser result. **Open:** a hash-locked worker requirements file |
+| SEC-03 | Low | Viewers can download evidence (screenshots, HTML) captured while signed in with the project's credential | **Fixed (D-11 decided):** evidence of a scan that was given a credential is for testers, admins and owners only (`evidence.view_authenticated`; refusals audited); for viewers, that scan's result and reports lose evidence excerpts, snippets and browser/API detail (FR-08). Residual: finding descriptions remain visible to viewers |
+| SEC-04 | Low | Adding a member reveals whether an address has an account; first registrant of an address receives invitations | **Fixed:** members are added only by invitation, answered identically whether or not an account exists; the invitation is accepted only by someone who holds the one-time link *and* signs in with (or creates an account for) the invited address; tokens stored as SHA-256; acceptance through a definer function. Tested |
+| SEC-05 | Low | Anyone can lock any account for 15 minutes (per-address lockout) | **Fixed (mitigated):** a browser that signed in to an address before carries a signed known-device cookie and has its own failure budget, so a stranger who exhausts the address's budget locks out only new browsers, not the owner's. A stranger can still delay the owner's first sign-in from a new browser for 15 minutes (accepted; administrators can unlock, `unlock-signin`). Second-factor codes have their own lock. Tested |
+| SEC-06 | Low | The browser that renders hostile pages was not pinned | **Partly fixed:** `requirements-worker-lock.txt` pins Playwright 1.63.0 and its dependencies with hashes (installed with `--require-hashes` in CI); `python -m webcheck browser-manifest write|verify` records and checks the Playwright driver and both Chromium builds file by file (`webcheck/browser/pin.py`); with `WEBCHECK_BROWSER_MANIFEST` set, browser runs refuse to start on any change; the worker image refuses to build without a committed manifest (independent review FR-07). **Open:** the reviewed manifest itself is not committed yet, so the first download is pinned by Playwright's version only. The build-and-verification procedure is ready and its tooling tested without Docker (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`, `browser-manifest compare` and `check-expected`); it has **not been carried out**: the Claude workspace's proxy rejects the Docker Hub hosts with HTTP 403 (workspace network policy) (checked 2027-01-01; not a missing runtime, not authentication), so it must run on two external build hosts. A GitHub Actions workflow for host A (`.github/workflows/image-build.yml`: the same checked steps on a GitHub-hosted runner, provenance attestations, no credentials, no push unless approved) is prepared and policy-checked, **not run**; host B must still be an ordinary non-GitHub host (`docs/IMAGE_BUILD.md`, "Independence"). Fixed only when the criteria in `docs/IMAGE_BUILD.md`, "When SEC-06 / FR-07 may be marked fixed", are met |
 | SEC-07 | Low | `WEBCHECK_EXTRA_CA_FILE` (lab CA) trusted for every host and allowed in production | **Fixed:** refused in production; a corporate CA in production is decision D-10 |
 | SEC-08 | Info | TLS settings for the development server accepted in production; key permissions unchecked | **Fixed:** refused in production; warning when the key is readable by others |
 | SEC-09 | Info | Every PDF download left a copy in `reports/`, outside RLS, retention and backups | **Fixed:** no copy is written; every leftover copy is deleted at start |
-| SEC-10 | Info | Opening a credential, and evidence/report downloads, write no audit event | **Open** (the worker role has no audit insert right by design; needs a P2 design) |
+| SEC-10 | Info | Opening a credential, and evidence/report downloads, write no audit event | **Fixed:** every credential use by a worker is audited in the same transaction that opens it (refusals too); every evidence download (and refusal) and every report view or PDF download is audited. Tested |
 | SEC-11 | Info | The sandbox mounted all of `/etc/ssl` | **Fixed:** `/etc/ssl/certs` and `openssl.cnf` only |
-| SEC-12 | Info | `/healthz` and the OpenAPI document show version, queue and route list | **Open, accepted** (= SR-11) |
+| SEC-12 | Info | `/healthz` and the OpenAPI document show version, queue and route list | **Fixed:** public `/healthz` returns only `ok`/`status`; `/healthz/details` and `/metrics` need `WEBCHECK_MONITORING_TOKEN` (or a platform administrator); `/api/openapi.json` needs sign-in when sign-in is required. Tested |
 
 ### Risks of the new probes (QA phase, independent review QA-05)
 
@@ -552,6 +551,294 @@ reviewer's; none was lowered.
 | QP-3 | The opt-in sign-in rate-limit probe can trip the site's per-address or per-IP lock-outs and alarms | Low | Off unless the profile sets `rate_limit_probe`; a made-up user name; 15 attempts at most; runs last | Accepted; operators enable it knowingly |
 | QP-4 | URLs seen only by the signed-in browser are re-probed with GET requests (harmless markers, AND conditions, a quote) without credentials | Low | Same origin, at most 12 URLs, same probes as public pages | Accepted |
 | QP-5 | The browser replays the app's own `Authorization` header for the neighbouring-object probe | Low | Same origin only; values kept in memory and added to the redaction list, never recorded (tested) | Accepted |
+
+## Production readiness: independent security review (PR #11, FR-01 to FR-20)
+
+An independent reviewer read the complete change (`2b76011..8d779b9`) and reproduced two High findings. Status
+after the fixes (tests in `tests/test_production_identity.py`, `tests/test_deploy.py`, `tests/test_browser_pin.py`):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| FR-01 | High | Single sign-on skipped the local second factor | **Fixed:** the session records that the second factor was used (`mfa_ok`); an account with TOTP needs it in every session (single sign-on without the provider's MFA goes through `/login/mfa`; older sessions are ended) |
+| FR-02 | High | Single sign-on linked by address to accounts someone else could have created | **Fixed, re-review confirmed:** linking by address only to accounts whose address was proven (`users.email_verified_at`: an e-mailed reset or invitation used, or the provider verified it) and with no other identity at that issuer; otherwise the owner signs in locally and links from Account security. Whether an invitation was e-mailed comes from the definer lookup (row-level security hides the row from the invitee; tested as the app role) |
+| FR-03 | Medium | One-time tokens in the nginx and gunicorn access logs | **Fixed:** both redact `/reset/` and `/invitations/` tokens |
+| FR-04 | Medium | Turning on two-step sign-in needed no password | **Fixed:** the current password is required |
+| FR-05 | Medium | `/forgot` timing showed whether an account exists | **Fixed:** the reset mail is sent from a background thread |
+| FR-06 | Medium → Low | Browser worker as the host's root | **Fixed (guard), re-review:** browser runs refuse to start as the host's real root without a user namespace, in every environment. With real-site browser testing now possible (`authorized`, migration 0025), the override `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` is **refused in production** (configuration error); it remains only for the test configuration and loopback lab scripts in development. Low: the Medium condition (host root behind hostile pages) cannot be configured in production |
+| FR-07 | Medium | The browser manifest vouched for itself | **Partly fixed (open):** the worker image refuses to build without a committed manifest; the reviewed manifest is not committed yet (SEC-06). The procedure that closes it (two independent recording builds compared file by file, checked against the locked Playwright, a tampered-manifest build that must fail, a second person's review) is in `docs/IMAGE_BUILD.md`, with a GitHub Actions workflow for host A; **not yet executed** |
+| FR-08 | Low | Viewers got signed-in content through the result and reports | **Fixed:** for viewers, signed-in results lose evidence excerpts, snippets, and browser, API and asset detail (counts only); finding descriptions and check summaries stay |
+| FR-09 | Low | `/api/scan/<id>` result reads are not audited | **Open, accepted:** the endpoint is polled during scans; report views and downloads and every evidence download are audited |
+| FR-10 | Low | New definer functions executable by PUBLIC and workers | **Fixed:** PUBLIC revoked; EXECUTE for the web app role only; workers explicitly refused |
+| FR-11 | Low | No long-window cap on second-factor guessing | **Fixed:** 20 wrong codes per account per 24 hours, besides 5 per 15 minutes |
+| FR-12 | Low | Invitations outlived the inviter's authority | **Fixed:** acceptance requires the inviter to still be an owner. The table's row-level security allows any member to write invitation rows at the database level (the application requires an owner): defence in depth only, open |
+| FR-13 | Low | Invitations created password accounts with password sign-in off | **Fixed:** with `WEBCHECK_PASSWORD_LOGIN=0` the invitee signs in with single sign-on, then accepts. With automatic account creation also off, a new person cannot join until an administrator creates their account (`create-user`) or turns on `WEBCHECK_OIDC_AUTO_CREATE` for their domain |
+| FR-14 | Low | No throttling of password re-checks; turning MFA off kept other sessions | **Fixed:** a per-account lock (5 per 15 minutes) on the account pages' password and code checks; turning MFA off signs out every other session |
+| FR-15 | Low | Known-device cookie not revocable | **Fixed:** bound to the account's session version (sign out everywhere, password reset and administrator sign-out end it). Side effect (Info): after a password change or turning MFA on, the person's own browser also loses its allowance until its next sign-in |
+| FR-16 | Low | Free text on the sign-in page from the URL | **Fixed:** fixed message codes only |
+| FR-17 | Low | The invitation page tells the link holder whether the address has an account | **Open, accepted:** with e-mail configured only the invitee holds the link; without e-mail the inviting owner does |
+| FR-18 | Low | Egress gaps: NAT64 prefix; worker systemd unit allows all loopback services | **Partly fixed:** `64:ff9b::/96` blocked in nftables, iptables and Kubernetes. Restricting the worker unit's `IPAddressAllow` to the database's address is a per-site setting (`docs/DEPLOYMENT.md`) |
+| FR-19 | Info | `WEBCHECK_EXTRA_CA_FILE` read as a secret file; issuer trailing "/" stripped; web container has no egress for SMTP/OIDC | **Fixed** for the first two; the third is a deployment choice (allow the web service to reach the mail server and the identity provider) |
+| FR-20 | Info | `auth.login` audited at the password step; bootstrap of required MFA | **Open, documented:** the password step is audited as `auth.login` and the second step as `auth.mfa_verify`; enrol administrators' second factor when their accounts are created |
+
+Migration 0024 was changed in place during the review (new columns and grants). No database outside this
+workspace was ever migrated with an earlier 0024; anyone who did must recreate it or migrate down to 0023 and up
+again.
+
+## Browser testing authorisation (production readiness, migration 0025)
+
+The repository owner's conditions for testing real websites with the isolated browser, and how each is enforced
+(`webcheck/browser_authorizations.py`, `webcheck/engines.py`, `webcheck/worker.py`, `webcheck/browser/child.py`;
+tests in `tests/test_browser_authorizations.py` and `tests/e2e/test_engines_browser.py`. Each rule below has a test
+that fails when the rule is removed (mutation-checked, including the protections the reviews found untested, NR-03
+and RV-03). Two checks are redundant by design and are not separately caught: the second origin check before typing
+covers the first, and in `authorized` mode the browser's own probes are already off without `intrusive_allowed`):
+
+| Condition | Enforcement |
+|---|---|
+| The target owner explicitly authorised testing | A project **owner** records who authorised it, their contact and where the written authorisation is kept; a **platform administrator** who is not the requester and never belonged to the project approves it (the internal-target rules, R-04/N-02/R-05), for 1–90 days. WebCheck cannot check a signature: the approver must |
+| The exact target and scope are registered | The record names the website's exact origin (scheme, host, port) and up to 10 host names (the website's own host required; wildcards only inside the website's own registrable domain, as computed from a built-in list of common public suffixes and shared hosting domains, so `*.co.uk` or `*.github.io` are refused; suffixes missing from that list (for example `*.co.il`) are not recognised, so the approver must check every wildcard (all scope entries are shown, and hosts outside the website's domain are flagged)). A run is refused unless an approved, unexpired record of the website's own project matches the website's **current** origin, re-read when the run starts; the browser always starts from the registered address, never from where the site redirects. If several records are active, the most recently approved one decides. Moving a website revokes its open records in the same transaction (each audited as `browser_auth.revoke`) |
+| SSRF and egress protections remain enforced | The run uses the production egress policy with exactly the registered scope: public addresses only, metadata and the other never-allowed ranges always refused, private hosts only through an approved internal target; third-party hosts blocked unless the record allows public ones. Development loopback allowances only outside production |
+| Destructive, load or intrusive testing off unless separately authorised | Without `intrusive_allowed`, on a server with `authorized`: no input or search-field probes, no neighbouring-object reads, no re-probing of URLs seen in the browser, and **none of the scan's HTTP probes** either (injection, reflection, open-redirect, exposed-file, error-page and CORS probes, the sign-in rate-limit probe: reported as skipped with the reason; review NR-01). What still happens is observation: the HTTP crawl, the passive header, cookie, TLS and disclosure checks, the browser's signed-in crawl of GET links (links that look like sign-out, delete or other actions are skipped, but a GET link with side effects can still be followed: NR-10), and the sign-in itself, whose form POST may go only to the target origin (below). Data-changing API operations keep their own confirmation (`allow_unsafe_api`) |
+| The credential stays on the target origin in the browser | A form login types nothing unless the sign-in page is still on the target origin after any redirect, and while the credential is in the form every navigation, form post, fetch or XHR to another origin is aborted; a body-preserving 307/308 redirect of the sign-in POST is followed only within the target origin and for at most 5 hops (re-review RV-01, RV-05: Chromium would otherwise re-send the password to the redirect's target without asking route handlers again). Header credentials were already added for the target origin only (P5R-04). Tested end to end with the egress policy deliberately allowing the other origin: form posting elsewhere, sign-in page redirecting elsewhere, 307 and 308 after the POST. While the password is in the form, **nothing at all** goes to another origin (no navigation, form post, fetch, XHR, beacon, prefetch or subresource: an image's address can carry the password as well as a form can; CDN content of the pages seen during sign-in may be missing), cross-origin WebSockets are left unconnected, and the guard covers the whole browser context: pop-ups (and their pop-ups) and dedicated workers. It stays until the sign-in page is closed and no new page has appeared for a quiet period (every page opened since the sign-in began is closed), and pages that could not be closed are discarded with the whole sign-in context (below). Service and shared workers are removed from pages. Underneath the browser's routes, **the egress proxy itself allows only the target's host and port for the whole sign-in** (a sign-in lock, refused before any DNS lookup), which also covers what the routes do not see: beacons and keep-alive requests sent as a page goes away, and a dedicated worker's WebSocket. The password is typed in a browser context of its own, which is closed (cancelling anything of the sign-in still in flight, such as a keep-alive request the target holds open and later redirects elsewhere) before the child lifts the lock, with a token from its job file that page content cannot read; the crawl then continues in a new context that starts from the signed-in cookies, local storage and IndexedDB (session storage through the filter below). If the sign-in context cannot be closed or the lock cannot be lifted, the run stays on the target. A target whose host name is not plain ASCII (IDN) cannot be signed in to (it fails closed). With third parties blocked, the egress proxy refuses an out-of-scope host by name, before any DNS lookup (a page could otherwise send the password as a host name to an attacker's name server). Session storage carried to later pages never includes a value containing the password itself (the literal string: an encoded copy is not recognised). Tested end to end with real Chromium, through the real runner and proxy: a form, a redirect, 307/308, a pop-up posting, navigating or fetching, a delayed pop-up, a burst of pop-ups racing the clean-up, a dedicated worker's fetch and its WebSocket, an image, a page's WebSocket, a beacon and a keep-alive request on page close, session storage read by a later page; each leaked without its fix. A keep-alive request that the target holds open and then redirects elsewhere after the sign-in is also tested (it leaked when the lock was lifted before the sign-in context was closed). Cookies, local-storage items and IndexedDB records carried to the crawl are dropped whole when their data (names, values, record keys) hold a secret of the credential, plainly or decoded: as a whole or in tokens inside the value (such as `Basic <base64>`, a query string, a JWT-like value), percent- or form-encoded, HTML entities, JSON (also nested), base64 or base64url, hex; an entry nested more than 64 levels or a value longer than 256 KB is dropped too (not checked); only Playwright's known fields are carried, and metadata fields (domain, path, expiry, key paths) drop an entry only when equal to a secret (a secret inside a cookie's path, for example, is carried; a store's `keyPathArray` and `indexes`, the database layout, are carried unchecked); session storage is filtered for the password itself; a secret in a database or store name, a state costing more than a fixed decoding budget, or any failure carries nothing and the result says so (tested end to end: a copy in each place, read by a later page, leaked before this; unit tests for each encoding, for nesting 3 000 levels deep, and for passwords equal to a cookie's domain or path, which drop nothing). **Not covered:** the target origin itself (the password is for it); a script that keeps a copy transformed otherwise (split, reversed, encrypted, or encoded more than four layers deep, or embedded in a metadata field with other text) in the target origin's storage and sends it from a later page; a secret shorter than 4 characters (not searched for) (the site receives the password anyway; this matters for a compromised third-party script on it); a shared worker could not reach any server in the sandbox even with the protections removed, so its removal is defence in depth, not demonstrated |
+| Checked at execution time | The worker checks the record when each browser run starts, not when the scan is queued; every decision (allowed or refused, with the reason) is audited as `browser.run`; requests, approvals, rejections and revocations as `browser_auth.*` |
+| Host root (FR-06) | `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` is refused in production: browser workers run as a non-root user or as root inside a user namespace |
+
+Residual risks (accepted, documented):
+
+* **Authenticity of the authorisation** is a human check: WebCheck records the reference; the approving
+  administrator must verify the written authorisation. Requester and approver are different people only as far
+  as accounts map to people (decision D-1: single sign-on binds accounts to people).
+* **Revocation during a run:** a run that has already started finishes (at most 150 seconds); the next run is refused.
+* **The requester losing the owner role after approval** does not end the authorisation (as for internal targets);
+  owners and platform administrators can revoke it.
+* **Websites added by IP address** cannot use wildcards; IPv6-literal websites cannot be authorised (fail closed).
+* **`third_party: public`** lets the browser load other public hosts the site uses (CDNs, fonts, analytics), as a
+  visitor's browser would; scope wildcards (`*.example.com`) cover all subdomains. Both are chosen per record and
+  shown to the approver.
+* **Isolation on the production host** depends on the deployment: user-namespace remapping or rootless Docker,
+  AppArmor and cgroup v2 were not available where this was built (docs/DEPLOYMENT.md, "What was not verified").
+  Verify them on the staging host before approving the first authorisation.
+
+### Independent security review of the authorisation change (NR-01 to NR-10)
+
+Reviewed at `595b29d`; no Critical or High. Status after the fixes (tests in `tests/test_browser_authorizations.py`,
+`tests/e2e/test_engines_browser.py`):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| NR-01 | Medium | "Intrusive only if separately authorised" covered the browser probes, not the scan's HTTP probes | **Fixed:** with `authorized`, the worker withholds the HTTP probes and the rate-limit probe unless an active authorisation allows intrusive testing; reported as skipped; tested that nothing is sent |
+| NR-02 | Medium | A form-login credential could be typed into, or posted to, another origin after a redirect or by the form's `action` | **Fixed:** origin checked after loading and before typing; cross-origin navigations, posts, fetches and XHRs aborted while the credential is in the form; 307/308 handled (RV-01); e2e with the other origin allowed by egress |
+| NR-03 | Low | Four protections had no failing test; the docs said every rule was mutation-checked | **Fixed:** tests for a former member, a demoted requester, a website moved before approval and browser-seen URLs; all mutation-checked |
+| NR-04 | Low | Wildcards not tied to the website's domain | **Fixed:** inside the registrable domain only; public suffixes and shared hosting domains refused; outside hosts flagged to the approver |
+| NR-05 | Low | Move-revocations only in `website.update`; no audit for missing websites; project not tied to the website | **Fixed:** each a `browser_auth.revoke` event; refusals audited; records of another project ignored |
+| NR-06 | Low | Docs overclaimed (private sites, the scan's address, TLS 1.0, X-Real-IP, rate limit) | **Fixed:** wording corrected; the proxy check now tests TLS 1.0 too (with a control) and that the 429 is nginx's own page; X-Real-IP is cleared by the proxy configuration (`proxy_set_header X-Real-IP ""`), not observed at the app |
+| NR-07 | Info | An older, broader authorisation outranked a newer, narrower one | **Fixed:** the most recently approved one decides |
+| NR-08 | Info | Requester losing the role after approval; two accounts per person; revocation during a run | **Accepted, documented** (residual risks above; D-1) |
+| NR-09 | Info | Unnormalised stored origins make the browser's origin match fail (fewer pages; fails closed) | **Fixed:** the job's origin and every comparison in the browser use one normalised form (lower case, no default port, no user info, no trailing dot, IPv6 in brackets), and a malformed origin matches nothing, not even another malformed one (`tests/test_origin_normalisation.py`) |
+| NR-10 | Info | Observation still includes the sign-in POST and a GET crawl | **Documented** (condition 4 above) |
+
+Re-review at `af9501e` (verdict: approve; no Critical, High or Medium):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| RV-01 | Low (reproduced) | A 307/308 answer to the sign-in POST made the browser re-send the password to another origin | **Fixed:** body-preserving redirects followed only within the target origin, otherwise refused; e2e for 307 and 308 |
+| RV-02 | Low | The public-suffix list is partial (`*.co.il`, `*.com.pk`, `*.s3.amazonaws.com` accepted) | **Fixed:** wildcards are checked against the full Public Suffix List (ICANN and private sections), and refused also when a public suffix lies below them (IR-01), vendored unchanged from upstream commit `fb7b2f6c` and pinned by SHA-256 (`webcheck/public_suffix.py`; a changed or missing file is refused); `amazonaws.com`, `wordpress.com` and `com.ae` are treated as suffixes as well (stricter). Tests replay all 78 official upstream test vectors and the three examples above (`tests/test_public_suffix.py`). The list must be refreshed from upstream from time to time; a new suffix missing from an old copy is the remaining (Low) risk, and the approver still reviews every wildcard |
+| RV-03 | Info | Four protections without a failing test; overstated doc claims | **Fixed:** tests for the rate-limit withholding, the fail-closed authorisation check and the missing-website audit; the docs name the two redundant checks |
+| RV-05 | Low (reproduced, re-review at `4fb9c36`: approve) | More than 5 same-origin 307/308 hops reopened the RV-01 leak | **Fixed:** a body-preserving redirect still pending after 5 hops is refused; e2e case with 7 hops then another origin |
+| RV-04 | Info | The probe decision is taken when the scan starts; the HTTP-probe condition applies only with `authorized` | **Documented:** a revocation during the HTTP phase (up to 300 s) stops the next scan's probes; with `off`, the HTTP probes of registered websites follow their test profiles as before this change |
+
+
+Review of the deployment tooling, the image procedure and RV-02 at `678d754` (verdict: approve with changes; no
+Critical or High); re-review of the fixes at `629944e`: **approve**. Each fix has a test that fails without it, unless noted:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| IR-01 | Medium (reproduced) | A wildcard could still cover public suffixes nested below a domain (`*.kawasaki.jp`, `*.fastly.net`, `*.windows.net`, `*.sch.uk`; 1 169 such names in the list) | **Fixed:** a wildcard is refused when any rule of the list lies below its name (`public_suffix.has_suffix_below`); tests for `*.fastly.net`, `*.windows.net`, `*.platform.sh`, `*.kawasaki.jp` |
+| IR-02 | Medium | The independence check (`compare`) ran inside an image built by the host being checked | **Fixed:** `compare` runs on the host with the checked-out code (`host_pin`), and prints both files' SHA-256; a test runs it for real. `check-expected` still runs in the image (it needs the installed Playwright); the independent evidence is the host-side comparison of two builds |
+| IR-03 | Low | Only `preflight` checked for a clean tree, and untracked files were ignored; the production images were labelled with a commit not containing their manifest | **Fixed:** `record`, `build` and `verify` refuse changes and untracked files; `build` requires the manifest committed (step 5 commits it locally before building); `BUILD-RECORD.md` kept out of the build context |
+| IR-04 | Low (reproduced) | A binary left in the tools directory was used without a check | **Fixed:** every run re-extracts the tools from the hash-checked archives (a planted stub is overwritten; verified by hand) |
+| IR-05 | Low (reproduced) | `check-expected` accepted a manifest without the headless shell, with an empty driver, or with a one-file Chromium; `compare` ignored the build directory and extra fields | **Fixed:** every build the locked Playwright uses is required, the driver is compared with the installed wheel's, the directory must be the expected one, a plausibility floor of 50 entries; `compare` checks directories and, last, that nothing else differs |
+| IR-06 | Low | Paths pasted into `sh -c` strings in `build-images.sh`; a pipeline's status hidden by `tee` | **Fixed:** values passed as arguments to `bash -c` with `pipefail` |
+| IR-07 | Low | `verify` could fall back to an unpinned `nginx:1.28-alpine` | **Fixed:** it stops if the compose file pins no digest |
+| IR-08 | Low | Requests and approvals made under the older wildcard rules were not checked again | **Fixed:** the scope is re-validated when an administrator approves and when every run starts |
+| IR-09 | Low (pre-existing) | `KEEP=0` or a non-number in `backup.sh` would delete every backup set | **Fixed:** `KEEP` must be a positive whole number (checked by hand: 0, 00, 08, abc, -1 refused) |
+| IR-10 | Info | Vector count stated as 75 (it is 78); the list's pin guards against accidental, not malicious, change; a missing or changed list fails closed with a server error | **Fixed** (count) / **documented** |
+| IR-11 | Low (reproduced, re-review at `629944e`: approve) | The clean-tree check did not see files hidden by `.gitignore` (`build/`, `venv/`) that `.dockerignore` still sends into the image | **Fixed:** ignored files under the build-context directories are refused too (Python caches excepted: `.dockerignore` drops them) |
+| IR-12 | Info | The database test for IR-08 is refused for the IP-literal reason, as its fixture website is `127.0.0.1` | **Documented:** it still fails without the fix; the list-based reason is covered by the non-database `_decide_run` test |
+| IR-13 | Info | `compare` printed whole-file hashes that always differ (dates); a missing list raised in the run check | **Fixed:** only the content SHA-256 is printed; a missing or changed list refuses the run with a reason |
+
+Review of the sign-in pop-up guard, NR-09 and the image-build docs at `c2d9577` (verdict: request changes):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| SR-01 | Medium (introduced, reproduced) | A pop-up opened at the end of sign-in could escape the clean-up and outlive the guard | **Fixed:** the sign-in page is closed first, new pages are closed until none appears for 300 ms (waiting for the page event), the guard is lifted only then, and kept if a page cannot be closed; a burst test fails 3/3 against the previous clean-up |
+| SR-02 | Medium (pre-existing) | GET subresources (images, scripts) could carry the password to another origin | **Fixed:** the browser's routes refuse every cross-origin request while the guard is on, and the egress proxy's sign-in lock refuses whatever the routes do not see (SR-12) |
+| SR-03 | Medium (pre-existing) | The egress proxy resolved a host before checking the scope: DNS exfiltration under `third_party=block` | **Fixed:** out-of-scope names are refused before any lookup (`refuse_before_resolving`; tested, and mutation-checked) |
+| SR-04 | Low (pre-existing) | WebSockets and shared workers are not seen by routes | **Fixed:** a page's cross-origin WebSockets are left unconnected while the guard is on, a worker's are refused by the sign-in lock (SR-13; both tested, both leak without their fix); SharedWorker removed from pages (defence in depth: it reached no server in the sandbox even without the fix) |
+| SR-05 | Low (pre-existing) | The password could be kept in storage and sent from a later page | **Fixed for plain and encoded copies:** no cookie, local-storage item or IndexedDB record whose value holds a secret, plainly or percent-, form-, JSON- or base64-encoded, is carried to the crawl (tested end to end; review WB-05); otherwise transformed copies (split, encrypted) remain, **documented** above |
+| SR-06 | Low (introduced) | A backslash in the host part reads differently in Chromium and Python | **Fixed:** refused by every normaliser (tested, both sides mutation-checked) |
+| SR-07 | Info | A third normaliser kept a trailing dot | **Fixed:** the credential vault and the API tests use the same form |
+| SR-08, SR-09, SR-11 | Info | No false equality found; IPv6 bracketing changes no stored data; wording | **No change needed** |
+| SR-10 | Low | `pin-bases --check` accepted a bare tag and did not read CI's postgres digest | **Fixed:** bare tags outside comments fail, and `.github/workflows/ci.yml` is checked too (tested) |
+
+Re-review of the SR fixes at `cdab799` (verdict: request changes):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| SR-12 | Medium (pre-existing, reproduced) | Beacons and keep-alive requests sent as a page closes or navigates bypass the browser's routes | **Fixed:** the egress proxy's sign-in lock allows only the target's host and port until the child lifts it (tested end to end: both reached the other origin without the lock) |
+| SR-13 | Low–Medium (pre-existing, reproduced) | A dedicated worker's WebSocket is not seen by Playwright's WebSocket routing | **Fixed** by the same sign-in lock (tested end to end; leaks without it) |
+| SR-14 | Low | `pin-bases --check` missed a bare tag on a line that also held the pinned one; a silent exit when a reference had no pinned copy | **Fixed:** comments removed first, every occurrence checked; no silent exit (tested) |
+| SR-15 | Low | The session-storage filter recognises only the literal password | **Documented** (wording corrected) |
+| SR-16 | Info | The WebSocket route stays installed for the rest of the run | **Fixed** by SR-17: it lives in the sign-in context, which is closed after the sign-in |
+
+Re-review of the sign-in lock at `ba7b6e9` (verdict: approve with changes):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| SR-17 | Low (reproduced) | A keep-alive request to the target, still in flight when the lock was lifted, could be redirected elsewhere afterwards | **Fixed:** the sign-in runs in a context of its own, closed before the lock is lifted (closing it cancels the request); tested end to end: the password reached the other origin when the lock was lifted with the sign-in context still open |
+| SR-18 | Info | The lock's host was not in the proxy's canonical form (IPv6), failing closed | **Fixed:** the proxy's own normaliser (tested) |
+| SR-19 | Info | The lock stays for a run whose sign-in never starts; the token stays valid after use | **As intended** (fails closed; the lock is already gone) |
+| SR-20 | Info | `pin-bases --check` read digests in comments (a false mismatch, failing safe) | **Fixed:** comments ignored (tested) |
+
+Final re-review at `5bf7592` (verdict: **approve**):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| SR-21 | Low | IndexedDB was not carried from the sign-in context to the crawl | **Fixed:** `storage_state(indexed_db=True)` (tested end to end; fails without it) |
+| SR-22 | Low | The lock was lifted even if closing the sign-in context failed | **Fixed:** lifted only after a successful close; otherwise the run stays on the target (not tested: a failing close could not be induced) |
+| SR-23 | Info | Wording about a guard kept for the rest of the run | **Fixed** (pages are discarded with the sign-in context) |
+| SR-24 | Info | IDN target hosts cannot be signed in to (fails closed) | **Documented** |
+
+Review of the GitHub Actions image build and the carried-state filter at `0b761aa` (verdict: approve with changes;
+no Critical or High):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| WB-01 | Medium | The publish job would never run (a skipped job upstream made its implicit `success()` false) | **Fixed:** `always() && !cancelled() && ...`; the checker requires the exact condition |
+| WB-02 | Medium | The documented attestation check did not tie a signature to a commit or to the reviewed workflow | **Fixed (docs):** verify with `--source-digest`, `--signer-digest`, `--source-ref`, `--deny-self-hosted-runners`, and an empty `git diff` of the workflow and `build-images.sh` against the reviewed commit |
+| WB-03 | Medium | `permissions: {}` does not contain a malicious trivy: runners have passwordless `sudo` and the job's runtime token (artifacts, cache) | **Fixed:** trivy runs in a `FROM scratch` container (nobody, read-only, no capabilities, no Docker socket, archives read-only), after the attestations; downloads are trusted only through `gh attestation verify` (tested here: the container builds and produces a CycloneDX SBOM from an image archive; the vulnerability mode needs trivy's database, not reachable from this workspace) |
+| WB-04 | Medium (reproduced) | The workflow policy checker could be bypassed by simple reformulations | **Fixed:** `on:` as a string or list, `toJSON(secrets)` and `secrets[...]`, the exact publish condition, job-level `uses`/`secrets`/`container`/`services`, `write-all`, download-artifact options, trivy outside the scan job, a push split over lines, the scan's isolation flags; every workflow is checked for pull_request_target, unpinned reusable workflows and `secrets: inherit`; each has a test that breaks it |
+| WB-05 | Low (reproduced) | The carried-state filter missed common encodings of the password | **Fixed:** values are decoded (percent, form, JSON, nested JSON, base64; tokens too since WB-15) and every secret of the credential is searched for; tested per encoding |
+| WB-06 | Low (reproduced) | A password equal to a key name wiped the whole state silently | **Fixed:** only values are compared; a wipe is reported in the result |
+| WB-07 | Low (reproduced) | The registry refusal listed only Docker Hub names and accepted dotless names (Docker Hub namespaces) | **Fixed:** a registry host is required, malformed names refused, and `IMAGE_REGISTRY` must equal the administrator's `IMAGE_REGISTRY_APPROVED`; visibility cannot be checked (documented: the registry must be private) |
+| WB-08 | Low | `verify` would run any trivy on `PATH` in the build job | **Fixed:** `WEBCHECK_NO_TRIVY=1` in the build job (tested) |
+| WB-09 | Low | Publishing needs the default branch, and the archives expire after 3 days | **Documented** (publish by hand from an organisation machine until the merge; approve within 3 days) |
+| WB-10 | Info | Artifact names repeat across re-run attempts | **Fixed:** `overwrite: true`; integrity still comes from the build job's hash output |
+| WB-11 | Info | The pushed record labelled the image id as the config digest | **Fixed** (labelled `image-id`) |
+| WB-12 | Info | Artifact-storage wording; the Docker Hub token is reachable by any writer | **Fixed (docs):** storage wording; the token must be read-only, public repositories only |
+
+Re-review at `f0b4eeb` (verdict: approve with changes):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| WB-13 | Medium | The scan container's writable host folder would let a malicious scanner plant a link for the host's upload to follow (the upload process's environment holds the runtime token) | **Fixed:** no writable host folder; reports on standard output, written by the host; the database in a Docker volume; scanning with no network (tested here: the SBOM comes back this way) |
+| WB-14 | Low (reproduced) | Further checker bypasses (extra `docker run` flags, checkout of another repository, `shell:`, artifact names across jobs, `gh`) | **Fixed** (each with a test), and documented: the checker guards against accidental weakening, not a security boundary |
+| WB-15 | Low (reproduced) | The filter decoded only whole values (missed `Basic <base64>`, base64 in a query string, JWT payloads, hex, HTML entities) | **Fixed:** tokens inside values are decoded too; tested per form; wording narrowed |
+| WB-16 | Low | The documented diff check did not cover everything the jobs run | **Fixed (docs):** `git diff --stat` against the reviewed commit must list only the expected files |
+| WB-17 | Low | Evidence files other than the archives and the build record were not attested | **Fixed:** `SHA256SUMS` is attested, which covers every file it lists |
+| WB-18 | Low (reproduced) | Deep nesting crashed the browser run; metadata fields (domain, path, expiry) were compared | **Fixed:** iterative, depth-capped walk (too deep = dropped), only data fields compared, any failure carries nothing and is reported |
+| WB-19 | Info | `docker.io.` (fully qualified) accepted | **Fixed** |
+| WB-20 | Info | Workflow commands in printed reports; a missing SBOM unnoticed; the scanner's network | **Fixed:** neutralised, checked, no network while scanning |
+
+Second re-review at `4b2b84d` (verdict: **approve**). The follow-ups, done afterwards:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| WB-21 | Low (reproduced) | The scan's `docker run` check was a denylist (`--volume=`, `-v/`, `--net host`, `-u0`, `--env-file`, `docker container run` ...) | **Fixed:** every `docker` command of the scan job is parsed with `shlex` and compared with an exact allowlist of options, values, volumes and the image; tested per form |
+| WB-22 | Low (reproduced) | JSON nested past the cap inside a string, values over the size limit, and unknown or metadata fields were carried unchecked | **Fixed:** such entries are dropped; only Playwright's known fields are carried; metadata drops an entry when equal to a secret; tested |
+| WB-23 | Low (reproduced) | One crafted value could cost seconds of CPU; many could stall the run | **Fixed:** values over 256 KB are dropped, and a decoding budget per state carries nothing (reported) when exceeded; a worst-case state takes about 2 s (measured here) |
+| WB-24 | Info | Filter limits not stated; the scanner's stderr reached the log raw | **Fixed:** limits documented; stderr printed through the same neutralising filter |
+| WB-25 | Info | The scanning container's memory limit (4 GB) was below its 6 GB `/tmp` | **Fixed:** 8 GB (a standard runner has 16 GB); the first real run shows whether it suffices |
+
+Confirmation of the follow-ups at `58c74d1` (verdict: **approve**; nothing weakened):
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| WB-26 | Info | The older `##[...]` workflow-command syntax was not neutralised in the scan job's output | **Fixed** (the scan job has no outputs anything uses) |
+| WB-27 | Info | The filter can drop legitimate state (a value over 256 KB, or a state over the decoding budget), turning an authenticated scan into an unauthenticated one | **Accepted, documented:** it fails closed and is reported in the result (`storage_dropped`, `storage_wiped`); a possible refinement is a plain search of over-size values instead of dropping them |
+| WB-28 | Info | Not every deliberate limit of the filter was documented | **Fixed (docs):** exact-match metadata, and the unchecked database layout fields |
+
+### The proxy image: nginx 1.28 replaced by 1.30 (NG-01 to NG-03)
+
+Found on the first resolve run (workflow run 53188359218) and while preparing the switch. Nothing was deployed, and
+no digest was committed.
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| NG-01 | Medium (not deployed) | The proxy pinned `nginx:1.28-alpine`: the 1.28 line has ended (1.28.3, 2026-03-24, is its last release; Docker's official tags no longer include it), and 34 security fixes from 1.30.1 to 1.30.9 are missing, several in features this configuration uses (the regex `map` in the access-log format, CVE-2026-42533; HTTP/2; TLS 1.3; the rewrite module) | **Fixed in configuration, digest open:** `nginx:1.30-alpine` (nginx 1.30.9). `nginx -t` passes with 1.30.9 built from the official source, and the proxy check passes 16/16 (`docs/IMAGE_BUILD.md`, "The proxy image"); the digest is resolved and reviewed with the other base images (SEC-06 / FR-07 stay open) |
+| NG-02 | Low | With `set -o pipefail`, `verify` ended silently when the compose file pinned no nginx digest: the IR-07 message was never printed (it still failed closed) | **Fixed:** the message is reachable; tests for a leftover 1.28 pin and a look-alike tag |
+| NG-03 | Low | Image tags were used as patterns in `pin-bases` and `verify` (`1.30` also matched `1x30`): `--write` would fill a look-alike line's placeholder with the real tag's digest, and `--check` named it as a pin (it still failed with MISMATCH) | **Fixed:** the dots are literal; a look-alike placeholder stays zero and `pin-bases --write` stops; tested |
+
+### Enterprise operation: independent review of the deployment path (ER-01 to ER-11)
+
+An independent reviewer checked the commit that added the cloud architecture, the Kubernetes browser workers, the
+deploy, verification and rollback path, the load test and the audit export (verdict: request changes). Nothing
+had been pushed or deployed. All findings were fixed before the work left the workspace:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| ER-01 | High | The release check verified the attestation by workflow path only, not bound to the reviewed commit (as `docs/IMAGE_BUILD.md` requires, WB-02): an edited workflow on any `image-build/...` branch could sign a backdoored build that passed | **Fixed:** the build run (workflow, success, branch, trigger, commit), the commit's ancestry on the default branch, and `--source-digest`, `--signer-digest` and `--source-ref` on both attestations; the record must name the commit; production needs the committed build record; 19 tests, including "an unreviewed commit is refused even with valid attestations" |
+| ER-02 | Medium | The workflow's guard can be removed by a copy of the workflow on another branch; the environment's branch policy and self-review were not checked, and the cloud trust condition was not documented | **Fixed:** the guard checks the branch policy (default branch only) and, for production, that self-review is prevented. The docs now name the real boundaries (environment settings, the Workload Identity attribute condition, with an example) and say that the guard is a check. D-17 (second approver) |
+| ER-03 | Medium | The rollback used `rollout undo`, which goes one revision back. A Deployment whose template did not change would have been moved to an older release, and the rollback was verified against no version | **Fixed:** revisions recorded before the change, `undo --to-revision`, verified against the version running before; tests |
+| ER-04 | Medium | A failed `annotate` after other Deployments were changed exited without rolling back | **Fixed:** every Deployment is recorded as touched before its first change, and any failure there rolls back; test |
+| ER-05 | Medium | Browser pods have no process limit (Compose has `pids: 1024`; Kubernetes has no per-pod field) | **Documented as a platform requirement:** `podPidsLimit` 1024 on every node pool (manifest, `docs/DEPLOYMENT.md`, `docs/CLOUD_ARCHITECTURE.md`); checked in staging |
+| ER-06 | Medium | The audit export could skip, for good, an event whose transaction committed after a higher id had been exported (`at` is the transaction's start) | **Fixed:** skipped ids are tracked as gaps and looked up again; late commits are exported; gaps open past `--gap-hours` are reported, not dropped silently; a test reproduces the race with a long transaction |
+| ER-07 | Low | The chain's limits were not stated (unkeyed, truncation at the end undetected); a crash could leave a repeated batch that `--verify` reported as tampering; stdout mode not durable | **Fixed:** heads printed for keeping elsewhere and `--expect-head`; the output's length kept in the state, so an unacknowledged batch is cut off and a shorter file refused; limits documented |
+| ER-08 | Low | `check-k8s.py` missed container-level overrides (root, seccomp) and a one-direction default-deny; the SYS_ADMIN rule was never tested alone | **Fixed:** the rules and their self-test cases; it reads the listed files (no overlays are used; documented) |
+| ER-09 | Low | The deploy workflow's policy rules did not check the guard's permissions, an `if: always()` on the deploy job, or extra jobs | **Fixed:** all three, each caught in a broken copy |
+| ER-10 | Low | `verify-deployment.py` passed readiness on HTTP 200 with `{"ok": false}`; a failure on the sign-in page ended without a report; the expected version came from the checkout | **Fixed:** readiness needs `ok: true` (a regression test fails against the earlier script); request failures are reported; the version comes from the attested build record |
+| ER-11 | Info | The first commit's message said that only Google Cloud is generally available in the Kingdom; the record itself says "the only hyperscaler" (Oracle, Alibaba, Huawei and Tencent also are) | **Fixed** in the commit message |
+
+Re-review of the fixes (verdict: approve with fixes). ER-01 to ER-11 confirmed closed; three problems found in
+the fixes themselves, fixed before the push, each with a test that fails on the earlier code:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| ER-12 | Medium | `audit-export --out` with a missing or mistyped `--state` read an offset of 0 and would have truncated an existing archive to nothing | **Fixed:** an existing, non-empty output with no state file is refused, untouched |
+| ER-13 | Medium/Low | When the port-forward did not open, its message was captured as the "previous version". After a good rollback, the check then expected that string and reported "rollback failed" | **Fixed:** messages go to stderr; the version is empty when it cannot be read, and the rollback is then verified without a version |
+| ER-14 | Low | Abandoned gaps were saved only when nothing at all was exported; two exporters could share one state file | **Fixed:** saved whenever they change; a lock file allows one exporter per state file |
+
+Noted, not changed: the production release check finds the run and digests in the committed build record by
+text search. It does not parse host B's comparison from it; the record is a reviewed file on the default branch.
+
+### Google Cloud deployment configuration (GCP-01 to GCP-03)
+
+Found while writing `deploy/gcp/` (the Terraform and the GKE overlay; not applied). Each has a check or a test
+that fails on the earlier version:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| GCP-01 | Medium | The first draft turned on the load balancer's request log. Google logs the full URL, so the one-time tokens of `/reset/<token>` and `/invitations/<token>`, and the OIDC callback's code, would be stored in Cloud Logging, readable by anyone with log access. nginx and gunicorn redact them; Google's log cannot | **Fixed:** the log is off in the BackendConfig; gunicorn's redacted log records the requests; `check-k8s.py --gcp` fails if it is turned on (self-test case). Turning it on is decision D-18 |
+| GCP-02 | Medium | Behind Google's load balancer the app's single hop count was wrong: Google appends two values to `X-Forwarded-For`, one `X-Forwarded-Proto`, and passes a client's `X-Forwarded-Host` through. With `WEBCHECK_TRUST_PROXY=1` the app would log and rate-limit Google's front-end address instead of the client, and trust a forged host name | **Fixed:** `WEBCHECK_TRUST_PROXY_PROTO` and `WEBCHECK_TRUST_PROXY_HOST` set the hops per header (default: the same as `WEBCHECK_TRUST_PROXY`, so existing deployments are unchanged); the GKE overlay sets 2 / 1 / 0; tests replay Google's headers (client address, `https`, the real host) and show the single-count result (Google's address, `http`, the forged host) |
+| GCP-03 | Low | The backend timeout was 60 s, equal to gunicorn's worker timeout, so the load balancer could cut a request before the app's own error page | **Fixed:** 75 s, as nginx had; `check-k8s.py --gcp` requires more than 60 s (self-test case) |
+
+Independent review of this work (commit `d1b0b7d`, verdict: request changes). All were handled before the push:
+
+| Id | Severity | Finding | Status |
+|---|---|---|---|
+| GR-01 | High | `host-b.sh verify-evidence` took the phase from the folder: a made-up `result.txt` with `phase: x` and fresh sums printed `EVIDENCE OK` with no digest checked | **Fixed:** `--phase digests\|record` is required; `result.txt` must be exactly its two lines. Test: the fabricated folder is refused |
+| GR-02 | Medium | The `MATCH` lines were counted, not compared with the pinned digests; `exit=` lines were ignored | **Fixed:** the expected file is built from the commit with git (four exact `MATCH <image> <pinned digest>` lines) and each step must end with `exit=0`. Tests: a MATCH for another digest, and a failed step with OK text, are refused |
+| GR-03 | Medium | The evidence's sums were made and kept with it, so an edit plus new sums went unnoticed; hidden files were not counted | **Fixed:** the operator posts the hash of `SHA256SUMS` on pull request #11 from his GitHub account; `verify-evidence` requires it (`--sums-sha256`); hidden files count. Test: an edited, re-summed folder is refused. Limit: it shows the folder is the one the operator reported, not that the operator's machine was honest |
+| GR-04 | Medium | Nothing enforces the host B gate before the record stage | **Documented as procedural** (`docs/IMAGE_BUILD.md`, `docs/HOST_B.md`): the record branch is pushed only after `EVIDENCE OK` is recorded on pull request #11. Not enforced by a workflow: remains a procedural control |
+| GR-05 | Medium | Cloud Armor applies the first matching rule, and the throttles (which match everything, and allow under the limit) came before the Log4Shell and WAF rules, so those never ran | **Fixed:** deny and WAF rules at 250 to 264, before the throttles at 300 and 400. The claim "Log4Shell rule enforced" is true only with this order. Not tested against Google (no project) |
+| GR-06 | Medium | The deploy workflow's GitHub runner could not reach a control plane limited to the administrators' ranges | **Fixed:** the DNS control-plane endpoint with IAM (`use_dns_based_endpoint`), a project role of exactly `container.clusters.get` and `.connect`; the IP endpoint stays limited. Verified only by `tofu validate` and the workflow checks; to confirm in staging |
+| GR-07 | Medium | The runbook created the web and worker roles with gcloud, which makes them members of `cloudsqlsuperuser` (refused by `verify-db`), and put a password on a command line | **Fixed in the runbook:** only the owner is a gcloud user (password set at a prompt); the other roles in SQL with `\password`; URLs through standard input; `verify-full` with the server CA |
+| GR-08 | Medium (uncertain) | A cluster with no default pool (`initial_node_count = 0`) needs GKE 1.36.4-gke.1469000 or later | **Open, to check at the first plan:** documented in `gke.tf` and the runbook, with the fallback |
+| GR-09 | Medium | Phase 2 on Apple silicon would build arm64 and never match GitHub's amd64 recording | **Fixed:** `host-b.sh record` stops unless Docker builds linux/amd64 (natively, or `DOCKER_DEFAULT_PLATFORM=linux/amd64`, recorded as emulated); `verify-evidence --phase record` checks it. Test |
+| GR-10 | Low | The edge sign-in limit covered only `POST /login` | **Fixed:** `/login`, `/login/mfa`, `/register`, `/forgot` |
+| GR-11 | Low (uncertain) | The monitoring paths were matched on the raw path only | **Fixed:** also the decoded, lower-case path. The app's token check stays the real control |
+| GR-12 | Low | The cloud trust bound the repository by name, and the workflow by prefix | **Fixed:** numeric repository and owner ids; the workflow reference compared exactly |
+| GR-13 | Low | The deploy identity can create Jobs and patch Deployments in `webcheck`, so a stolen deploy token could read that namespace's Secrets | **Accepted and documented** (runbook step 7), with the fix named (an admission policy); needs a change on `main` and an approved environment first |
+| GR-14 | Low | A relative `--out` was compared before being resolved | **Fixed:** resolved first; refused clearly, nothing left behind. Test |
+| GR-15 | Low | The guide packed every earlier evidence folder | **Fixed:** the exact folder the script printed |
+| GR-16 | Info | `'²'.isdigit()` made a hop setting crash instead of giving a configuration error | **Fixed:** ASCII digits only. Test |
+| GR-17 | Info | GCP-03 claimed a check that did not exist; the Log4Shell claim was wrong (GR-05) | **Fixed:** the check exists; the claim is now true with the new order |
+
+Not fixed here, with their reasons (listed in `deploy/gcp/terraform/README.md` and the checkov skips):
+the browser pool's seccomp and AppArmor profiles need an installer on GKE nodes (a separate, reviewed change;
+until then the browser Deployment's pods are refused, which fails safe); Google's WAF rules other than the
+Log4Shell rule run in preview until they are tuned (which needs D-18 or a staging period); the audit log bucket's
+retention lock is left for the company to decide (locking cannot be undone).
 
 ## Self-testing results
 
@@ -684,8 +971,10 @@ The re-verification at `5ca056f` confirmed P1-R01 to P1-R08 fixed with evidence,
 Real-target use is additionally bound by the owner's conditions (`docs/PROGRESS.md`): explicit authorisation by
 the target's owner, the exact target and scope registered, SSRF and egress protections enforced, destructive,
 load and intrusive testing off unless separately authorised. Saha internal systems remain prohibited until
-explicit organisational authorisation. Until those conditions are enforced in code, real-target browser runs
-stay refused.
+explicit organisational authorisation. **These conditions are now enforced in code** (production readiness,
+migration 0025) on servers with `WEBCHECK_BROWSER_TESTING=authorized`, for the browser and for the scan's HTTP
+probes: section "Browser testing authorisation". With `off` (the default) no browser runs, and the HTTP scan's safe
+probes of registered public websites follow their test profiles, as before.
 
 
 All of these, independently reviewed, before any browser automation or internal target is used:
@@ -702,14 +991,16 @@ All of these, independently reviewed, before any browser automation or internal 
 
 | Id | Decision | Why it matters | Default until decided |
 | --- | --- | --- | --- |
-| D-1 | Identity provider: OIDC SSO (which one?) or local accounts with MFA | F-10 account lifecycle, MFA | Local accounts, closed registration, CLI-created users |
-| D-2 | Where workers run (Docker on a VM, Kubernetes, other) | The isolated network and egress proxy (F-04), the worker service (F-09), the audit log role | Undecided. Workers run as separate processes; the isolated browser runs in a Linux namespace sandbox behind the egress proxy (`webcheck/browser/sandbox.py`); no container or cluster deployment has been built or tested |
+| D-1 | Identity provider: OIDC SSO (which one?) or local accounts with MFA | F-10 account lifecycle, MFA | **Implemented, provider to choose:** local accounts with TOTP two-step sign-in (required for platform administrators in production by default, `WEBCHECK_REQUIRE_MFA`), and generic OpenID Connect single sign-on (`WEBCHECK_OIDC_*`). Remaining: which identity provider, and whether password sign-in stays on (`WEBCHECK_PASSWORD_LOGIN`) |
+| D-2 | Where workers run (Docker on a VM, Kubernetes, other) | The isolated network and egress proxy (F-04), the worker service (F-09), the audit log role | Undecided, options prepared: Docker Compose, Kubernetes and systemd under `deploy/` (least-privilege browser worker settings tested in containers built locally; images not built from registries here), see `docs/DEPLOYMENT.md`. Remaining: which platform and host |
 | D-3 | Key management for the credential vault (environment secret or cloud KMS, paid) | F-02 | **Decided (Phase 4):** asymmetric envelope with key files outside the database; KMS later if available |
 | D-4 | Retention for results, artifacts and audit events | F-17, audit purges | Finished scans, with their evidence, are deleted after the project's `retention_days` (365 by default) by the worker; sessions 30 days after they end; rate-limit counters. The audit trail and membership history are not purged |
 | D-5 | Which internal environments may be tested, and who approves them | F-05 approvals | No targets approved; two-person rule enforced |
 | D-6 | Artifact storage (disk or an existing object store) | F-17 | Evidence (screenshots, HTML, API logs) is stored in PostgreSQL (`evidence` table, under row-level security); no object store. PDF reports are generated on request and not stored (SEC-09) |
-| D-7 | Argon2id (argon2-cffi, MIT) or keep scrypt | F-07 | scrypt at an OWASP-equivalent setting |
-| D-8 | E-mail (SMTP) for invitations, verification and alerts | F-20 sign-up enumeration, F-10 | In-app only; registration closed in production |
+| D-7 | Argon2id (argon2-cffi, MIT) or keep scrypt | F-07 | **Decided:** keep scrypt (N=2^15, r=8, p=3; OWASP-equivalent; no new native dependency) |
+| D-8 | E-mail (SMTP) for invitations, verification and alerts | F-20 sign-up enumeration, F-10 | **Implemented, server to choose:** SMTP with STARTTLS/TLS (`WEBCHECK_MAIL_BACKEND=smtp`, `WEBCHECK_SMTP_*`); without it, invitation and reset links are shown once to the manager or administrator who made them. Remaining: which mail server and sender address |
 | D-9 | Whether, and how, the Saha name may appear with WebCheck ("WebCheck by Saha") | A company name on the product implies endorsement | `WEBCHECK_BRAND_SUFFIX` / `WEBCHECK_BRAND_TAGLINE` are off by default; the demonstration sets them on request. Needs Saha's approval before any use outside a private demonstration |
 | D-10 | A company CA for scanning internal HTTPS sites in production | `WEBCHECK_EXTRA_CA_FILE` is refused in production (SEC-07) | Lab only; a production design would limit the CA to registered hosts and require name constraints |
-| D-11 | Should viewers see evidence captured with the project's credential? (SEC-03) | Screenshots of signed-in pages may show what a viewer could not see | Unchanged: viewers can open evidence |
+| D-11 | Should viewers see evidence captured with the project's credential? (SEC-03) | Screenshots of signed-in pages may show what a viewer could not see | **Decided:** no; testers and above only (SEC-03) |
+| D-12 | Who receives vulnerability reports, and the response time | `docs/SECURITY_POLICY.md` | None: to be named by the operating organisation before release |
+| D-13 | How real websites may be tested with the isolated browser | The browser renders hostile pages and acts on the target with the project's credential | **Decided and enforced (migration 0025):** only with `WEBCHECK_BROWSER_TESTING=authorized` and, per website, the target owner's authorisation recorded by a project owner and approved by a platform administrator outside the project, for at most 90 days, checked when every run starts; intrusive probes only when separately authorised (section "Browser testing authorisation"). Which websites, and who at the operating organisation may approve, remain the organisation's choice |

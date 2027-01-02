@@ -17,7 +17,7 @@ Layers, from the outside in:
 5. **Runner** (``runner.py``): unprivileged user, resource limits, a wall-clock timeout that kills the
    whole process group, a private run directory removed afterwards, and output treated as untrusted.
 
-Real-target browser testing stays off (``WEBCHECK_BROWSER_TESTING``) until the repository owner approves
-it after independent verification; the isolation itself is exercised by the test suite against local
-synthetic applications.
+Real websites are tested only with ``WEBCHECK_BROWSER_TESTING=authorized`` and, for each website, an approved
+authorisation from its owner, checked when every run starts (``webcheck/browser_authorizations.py``); the
+isolation itself is exercised by the test suite against local synthetic applications.
 """

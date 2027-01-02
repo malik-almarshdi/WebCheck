@@ -29,11 +29,17 @@ CHROMIUM_ARGS = [
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--proxy-bypass-list=<-loopback>",
 ]
+# service workers and shared workers: their requests are not seen by the browser context's routes (review SR-04),
+# so pages get neither (the context is also created with service_workers="block")
 NO_SERVICE_WORKERS = """(() => {
   try { delete Navigator.prototype.serviceWorker; } catch (e) {}
   if ('serviceWorker' in navigator) {
     try { Object.defineProperty(Navigator.prototype, 'serviceWorker', {get: () => undefined, configurable: false}); }
     catch (e) {}
+  }
+  try { delete window.SharedWorker; } catch (e) {}
+  if ('SharedWorker' in window) {
+    try { Object.defineProperty(window, 'SharedWorker', {value: undefined, configurable: false}); } catch (e) {}
   }
 })();"""
 MAX_HTML = 2 * 1024 * 1024
@@ -207,6 +213,9 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
     from webcheck.browser.relay import Relay
     relay = Relay(os.path.join(os.path.dirname(run_dir), "ctl", "proxy.sock")).start()   # run_dir is .../work
     secrets = [s for s in job.get("secrets", []) if isinstance(s, str) and len(s) >= 4]
+    job["_relay_port"] = relay.port                  # for the sign-in unlock (in memory only)
+    if job.get("egress_unlock_token"):
+        secrets.append(str(job["egress_unlock_token"]))   # never in any result
     cred: dict = {}
     if job.get("stdin_secrets"):
         try:
@@ -225,20 +234,56 @@ def run(run_dir: str, write_dir: str | None = None) -> int:
             browser = pw.chromium.launch(chromium_sandbox=True, args=CHROMIUM_ARGS,
                                          proxy={"server": f"http://127.0.0.1:{relay.port}", "bypass": "<-loopback>"})
             result["browser"] = browser.version
-            context = browser.new_context(service_workers="block", accept_downloads=False, ignore_https_errors=False,
-                                          permissions=[], java_script_enabled=True,
-                                          viewport={"width": 1280, "height": 900})
-            # Playwright's "block" setting did not stop a registration in testing: remove the API itself before
-            # any page script runs (a service worker could intercept the run's request controls)
-            context.add_init_script(NO_SERVICE_WORKERS)
-            context.set_default_timeout(int(job.get("page_timeout_ms", 15000)))
             deadline = time.monotonic() + float(job.get("total_seconds", 120))
             api_calls: list[dict] = []
-            if job.get("target_origin"):                  # the app's own API calls (names of auth headers only)
-                context.on("request", lambda r: _api_call(api_calls, r, job["target_origin"], secrets))
-            if cred and job.get("target_origin"):
-                result["login"] = _authenticate(context, job, cred, out_dir, secrets)
+            if cred and job.get("target_origin") and cred.get("kind") == "form_login":
+                # review SR-17: the password is typed in a context of its own, closed before the egress proxy's
+                # sign-in lock is lifted. Closing it cancels anything of the sign-in still in flight (a keep-alive
+                # request the target holds open and later redirects elsewhere), which outlives its pages. The crawl
+                # context then starts from the signed-in cookies and storage.
+                signin_ctx = _new_context(browser, job, api_calls, secrets)
+                result["login"] = _authenticate(signin_ctx, job, cred, out_dir, secrets)
+                state = None
+                if result["login"].get("ok"):
+                    try:                                       # review SR-21: IndexedDB too (Firebase keeps sessions there)
+                        state = signin_ctx.storage_state(indexed_db=True)
+                    except Exception:                          # noqa: BLE001 - signed in without state
+                        state = None
+                    # review SR-05: a copy of the password a script put in a cookie, local storage or IndexedDB
+                    # is not carried to the crawl (where nothing guards it any more)
+                    if state is not None:
+                        # every secret of the credential (not the user name, an identifier)
+                        held = [str(v) for k, v in cred.items()
+                                if k in SECRET_FIELDS and k != "username" and isinstance(v, str)]
+                        state, dropped, wiped = _without_secret(state, held)
+                        if dropped:
+                            result["login"]["storage_dropped"] = dropped
+                        if wiped:                  # WB-06: say so, rather than a crawl that is silently signed out
+                            result["login"]["storage_wiped"] = ("a copy of the credential was found in the signed-in "
+                                                                "state outside cookies and storage entries, so none of "
+                                                                "the state was carried: the crawl is not signed in")
+                closed = False
+                try:
+                    signin_ctx.close()
+                    closed = True
+                except Exception:                              # noqa: BLE001
+                    pass
+                if closed:                           # SR-12: only now may anything but the target be reached
+                    unlocked = _egress_unlock(job)
+                    if unlocked is not None:
+                        result["login"]["egress_unlocked"] = unlocked
+                else:                                # review SR-22: fails closed, the run stays on the target
+                    result["login"]["egress_unlocked"] = False
+                session_init = result["login"].pop("_session_init", None)
                 cred = {}                                           # not kept for the rest of the run
+                context = _new_context(browser, job, api_calls, secrets, storage_state=state)
+                if session_init:
+                    context.add_init_script(session_init)
+            else:
+                context = _new_context(browser, job, api_calls, secrets)
+                if cred and job.get("target_origin"):
+                    result["login"] = _authenticate(context, job, cred, out_dir, secrets)
+                    cred = {}                                       # not kept for the rest of the run
             queue = [u for u in job.get("pages", []) if isinstance(u, str)]
             seen = {_page_key(u) for u in queue}
             kinds: dict[str, int] = {}
@@ -359,7 +404,7 @@ def _trust_ca(pem: str) -> str:
 
 def _crawlable(url: str, origin: str) -> bool:
     """Same origin, an HTML-looking page, and nothing that sounds like an action (crawling only reads)."""
-    return (_origin(url) == origin.lower() and not SKIP_LINK.search(url) and not SKIP_EXT.search(url.split("#")[0])
+    return (_same_origin(url, origin) and not SKIP_LINK.search(url) and not SKIP_EXT.search(url.split("#")[0])
             and url.lower().startswith(("http://", "https://")) and "/socket.io/" not in url)
 
 
@@ -488,16 +533,244 @@ SECRET_FIELDS = ("password", "token", "value", "username")
 
 
 def _origin(url: str) -> str:
+    """scheme://host[:port], normalised like webcheck.browser_authorizations.origin_of_url (review NR-09): lower
+    case, no default port, no user info, no trailing dot. An unparsable address gives "", which matches nothing."""
     from urllib.parse import urlsplit
-    p = urlsplit(url)
-    return f"{p.scheme}://{p.netloc}".lower()
+    raw = str(url or "").strip()
+    if _backslash_in_authority(raw):             # review SR-06: browsers and Python read these differently
+        return ""
+    try:
+        p = urlsplit(raw)
+        host, port = (p.hostname or "").lower().rstrip("."), p.port
+    except ValueError:
+        return ""
+    scheme = p.scheme.lower()
+    if scheme not in ("http", "https") or not host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{scheme}://{host}" + (f":{port}" if port and port != (443 if scheme == "https" else 80) else "")
+
+
+def _backslash_in_authority(url: str) -> bool:
+    """For http(s) a browser reads "\\" as "/", so ``https://evil.example\\@app.example/`` is evil.example to
+    Chromium but app.example to Python's parser (review SR-06). Any backslash before the path is refused."""
+    s = url.lstrip()
+    i = s.find("://")
+    if i < 0:
+        return "\\" in s.split("/", 1)[0]
+    rest = s[i + 3:]
+    end = min([j for j in (rest.find("/"), rest.find("?"), rest.find("#")) if j >= 0] or [len(rest)])
+    return "\\" in rest[:end] or "\\" in s[:i]
+
+
+MAX_DEPTH = 64                  # deeper values are treated as holding a secret (dropped), not walked (WB-18, WB-22)
+MAX_DECODE = 256 * 1024         # longer values are treated as holding a secret (dropped), not decoded (WB-22)
+DECODE_BUDGET = 50_000_000      # characters decoded per storage state; beyond, nothing is carried (WB-23)
+
+
+class _TooDeep(ValueError):
+    """Too deep or too large to check: the entry counts as holding a secret."""
+
+
+class _OverBudget(Exception):
+    """The whole state costs too much to check: nothing is carried."""
+
+
+def _leaves(obj):
+    """Every scalar inside obj, without recursion (a hostile page can nest a value thousands of levels deep)."""
+    stack = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            raise _TooDeep("nested too deeply")
+        if isinstance(cur, dict):
+            stack.extend((v, depth + 1) for v in cur.values())
+        elif isinstance(cur, list):
+            stack.extend((v, depth + 1) for v in cur)
+        elif cur is not None and not isinstance(cur, bool):
+            yield str(cur)
+
+
+_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
+
+
+def _value_holds(value, secrets: list[str], budget: list[int] | None = None) -> bool:
+    """Does this value hold one of the secrets, plainly or decoded? Decodings, also of tokens inside a value (such
+    as "Basic <base64>", a query string or a JWT-like "a.b.c"), up to four layers: percent and form encoding, HTML
+    entities, JSON (also nested), base64 and base64url, hex. Only values are looked at, never key names (review
+    WB-05, WB-06, WB-15). Raises _TooDeep for a value nested beyond MAX_DEPTH or longer than MAX_DECODE, and
+    _OverBudget when the shared budget (characters decoded) runs out."""
+    import base64
+    import binascii
+    import html
+    from urllib.parse import unquote, unquote_plus
+    budget = budget if budget is not None else [DECODE_BUDGET]
+    seen: set[str] = set()
+
+    def decodings(text: str):
+        out = {unquote(text), unquote_plus(text), html.unescape(text)}
+        t = text.strip()
+        if t[:1] in "[{\"":
+            try:
+                parsed = json.loads(t)
+            except RecursionError:
+                raise _TooDeep("JSON nested too deeply") from None
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                out.update(_leaves(parsed))           # _TooDeep propagates (WB-22)
+        for tok in {t, *_TOKEN.findall(t)}:
+            if len(tok) < 8:
+                continue
+            b = tok.replace("-", "+").replace("_", "/").rstrip("=")
+            try:
+                out.add(base64.b64decode(b + "=" * (-len(b) % 4), validate=True).decode("utf-8"))
+            except (binascii.Error, UnicodeDecodeError, ValueError):
+                pass
+            if len(tok) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", tok):
+                try:
+                    out.add(bytes.fromhex(tok).decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    pass
+        out.discard(text)
+        return out
+
+    todo = [(leaf, 0) for leaf in _leaves(value)]
+    while todo:
+        text, depth = todo.pop()
+        if text in seen:
+            continue
+        seen.add(text)
+        if any(sec in text for sec in secrets):
+            return True
+        if len(text) > MAX_DECODE:
+            raise _TooDeep("too large to check")
+        if depth < 4:
+            budget[0] -= len(text)
+            if budget[0] < 0:
+                raise _OverBudget("the storage state is too costly to check")
+            todo.extend((d, depth + 1) for d in decodings(text))
+    return False
+
+
+# Playwright's storage-state layout: the fields each level may have (anything else is not carried, WB-22), and the
+# fields that hold the site's own data (decoded and searched); the others are metadata, searched plainly
+_LAYOUT = {
+    "cookie": ({"name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite", "partitionKey"},
+               ("name", "value")),
+    "item": ({"name", "value"}, ("name", "value")),
+    "origin": ({"origin", "localStorage", "indexedDB"}, ()),
+    "db": ({"name", "version", "stores"}, ("name",)),
+    "store": ({"name", "autoIncrement", "keyPath", "keyPathArray", "records", "indexes"}, ("name",)),
+    "record": ({"key", "keyEncoded", "value", "valueEncoded"}, ("key", "value", "keyEncoded", "valueEncoded")),
+}
+
+
+def _without_secret(state, secrets):
+    """The storage state rebuilt with Playwright's known fields only, and without every whole cookie, local-storage
+    item and IndexedDB record whose data hold a secret (see _value_holds) or that is too deep or large to check, or
+    whose metadata contain a secret plainly. A secret in an origin's, database's or store's own fields, a state too
+    costly to check, or any failure carries nothing (fails closed: the crawl starts signed out, and the result says
+    so). Returns (state, number dropped, wiped)."""
+    secrets = [str(x) for x in ([secrets] if isinstance(secrets, str) else secrets) if x and len(str(x)) >= 4]
+    if not secrets:
+        return state, 0, False
+    dropped = 0
+    budget = [DECODE_BUDGET]
+
+    def known(entry, kind) -> dict:
+        return {k: v for k, v in entry.items() if k in _LAYOUT[kind][0]} if isinstance(entry, dict) else {}
+
+    def holds(entry: dict, kind) -> bool:
+        data = _LAYOUT[kind][1]
+        meta = [v for k, v in entry.items() if k not in data and not isinstance(v, (list, dict))]
+        if any(str(m) == sec for m in meta for sec in secrets):     # metadata: an exact copy only (WB-18, WB-22)
+            return True
+        try:
+            return _value_holds([entry.get(f) for f in data], secrets, budget)
+        except _TooDeep:
+            return True
+
+    def keep(items, kind):
+        nonlocal dropped
+        out = []
+        for x in items or []:
+            entry = known(x, kind)
+            if holds(entry, kind):
+                dropped += 1
+            else:
+                out.append(entry)
+        return out
+    try:
+        out = {"cookies": keep(state.get("cookies"), "cookie"), "origins": []}
+        for o in state.get("origins") or []:
+            origin = known(o, "origin")
+            origin["localStorage"] = keep(o.get("localStorage"), "item")
+            if "indexedDB" in o:
+                dbs = []
+                for d in o.get("indexedDB") or []:
+                    db = known(d, "db")
+                    stores = []
+                    for st in d.get("stores") or []:
+                        store = known(st, "store")
+                        store["records"] = keep(st.get("records"), "record")
+                        if holds({k: v for k, v in store.items() if k != "records"}, "store"):
+                            return {"cookies": [], "origins": []}, dropped, True
+                        stores.append(store)
+                    db["stores"] = stores
+                    if holds({k: v for k, v in db.items() if k != "stores"}, "db"):
+                        return {"cookies": [], "origins": []}, dropped, True
+                    dbs.append(db)
+                origin["indexedDB"] = dbs
+            if str(origin.get("origin", "")) in secrets:
+                return {"cookies": [], "origins": []}, dropped, True
+            out["origins"].append(origin)
+        return out, dropped, False
+    except Exception:                                          # noqa: BLE001 - over budget or anything else
+        return {"cookies": [], "origins": []}, dropped, True
+
+
+def _new_context(browser, job: dict, api_calls: list, secrets: list, storage_state=None):
+    context = browser.new_context(service_workers="block", accept_downloads=False, ignore_https_errors=False,
+                                  permissions=[], java_script_enabled=True, viewport={"width": 1280, "height": 900},
+                                  storage_state=storage_state)
+    # Playwright's "block" setting did not stop a registration in testing: remove the API itself before any page
+    # script runs (a service worker could intercept the run's request controls)
+    context.add_init_script(NO_SERVICE_WORKERS)
+    context.set_default_timeout(int(job.get("page_timeout_ms", 15000)))
+    if job.get("target_origin"):                  # the app's own API calls (names of auth headers only)
+        context.on("request", lambda r: _api_call(api_calls, r, job["target_origin"], secrets))
+    return context
+
+
+def _egress_unlock(job: dict) -> bool | None:
+    """Lift the egress proxy's sign-in lock, through the relay, with the one-time token from the job file. None if
+    the run has no lock."""
+    token, port = job.get("egress_unlock_token"), job.get("_relay_port")
+    if not token or not port:
+        return None
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), 5) as s:
+            s.sendall(f"WEBCHECK-UNLOCK /signin HTTP/1.1\r\nX-WebCheck-Token: {token}\r\n\r\n".encode())
+            return s.recv(64).startswith(b"HTTP/1.1 200")
+    except OSError:
+        return False
+
+
+def _same_origin(url: str, origin: str) -> bool:
+    """Both parse, and to the same origin: an unparsable address ("") never matches, not even another one."""
+    a = _origin(url)
+    return bool(a) and a == _origin(origin)
 
 
 def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[str]) -> dict:
     """Sign in with the credential. Header-type credentials are added only to requests for the target origin
     (a third-party host on the page never sees them); a form login fills the fields and submits once."""
     import base64
-    kind, target = cred.get("kind"), job["target_origin"].lower()
+    kind, target = cred.get("kind"), _origin(job["target_origin"])
+    if not target:                               # review NR-09: an unparsable target origin matches nothing
+        return {"kind": kind, "ok": False, "error": "the target origin is not a valid http(s) origin"}
     headers: dict[str, str] = {}
     if kind == "http_basic":
         raw = f"{cred.get('username', '')}:{cred.get('password', '')}".encode()
@@ -527,11 +800,37 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
     login_url = cred.get("login_url") or job.get("login_url") or target + "/login"
     if _origin(login_url) != target:
         return {"kind": kind, "ok": False, "error": "the sign-in page is not on the target origin"}
+    pages_before = set(context.pages)           # review SR-01: every page opened from here on is closed in finally
+    guard_on = [False]                           # read by the WebSocket handler, which cannot be removed
+    blocked: list[str] = []
+
+    def _ws(ws):
+        # review SR-04: routes do not see WebSockets. Playwright routes sockets only of pages created after this
+        # call, so it is made before the sign-in page exists; afterwards every socket connects as usual
+        u = ws.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        if guard_on[0] and _origin(u) != target:
+            # not connected to its server: the socket never leaves the browser (calling close() from inside this
+            # handler blocks the sync API, so it is left unconnected)
+            blocked.append(f"WEBSOCKET {_origin(u)}"[:120])
+        else:
+            ws.connect_to_server()
+    context.route_web_socket(lambda _u: True, _ws)
     page = context.new_page()
     out: dict = {"kind": kind, "url": login_url}
+    guard = None                                 # the credential guard, once the password is in the form
+    popups: list = []                            # windows the sign-in page's scripts open while it is there
+    def _popup(p):                               # noqa: E306
+        popups.append(p)
+    context.on("page", _popup)
+
     try:
         page.goto(login_url, wait_until="load")
         _settle(page, 5000)                      # a single-page app renders its form after "load"
+        if _origin(page.url) != target:
+            # review NR-02: the sign-in page redirected to another origin; the credential is bound to the target
+            # origin (SEC-01), so nothing is typed there
+            out.update(ok=False, error="the sign-in page moved to another origin; the credential was not used")
+            return out
         try:                                     # the sign-in page is checked like any other page (forms)
             out["inventory"] = page.evaluate(INVENTORY)
             out["page_url"] = page.url
@@ -548,6 +847,50 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         if user is None or pw_field is None or submit is None:
             out.update(ok=False, error="sign-in form not found (no visible user name, password or submit control)")
             return out
+        if _origin(page.url) != target:          # NR-02: moved while the form was being found
+            out.update(ok=False, error="the sign-in page moved to another origin; the credential was not used")
+            return out
+        def same_origin_submit(route, request):
+            # review NR-02 / SR-02: while the credential is in the form, nothing at all goes to another origin: no
+            # navigation, form post, fetch or XHR, and no subresource either (an image's address can carry the
+            # password as well as a form can). CDN content of the pages seen during sign-in may be missing.
+            if _origin(request.url) != target:
+                blocked.append(f"{request.method} {_origin(request.url)}"[:120])
+                route.abort()
+            elif request.method != "GET":
+                # re-review RV-01: a 307/308 answer makes the browser re-send the POST body (the password) to wherever
+                # it points, and Chromium follows a fulfilled redirect without asking route handlers again. So the
+                # request is sent here without following redirects, body-preserving redirects are followed here only
+                # within the target origin, and one that leaves it is answered with a refusal instead. 301/302/303
+                # are passed on: the browser follows them with a GET without the body
+                from urllib.parse import urljoin
+                url, resp = request.url, route.fetch(max_redirects=0)
+                for _ in range(5):
+                    if resp.status not in (307, 308):
+                        break
+                    nxt = urljoin(url, resp.headers.get("location", ""))
+                    if _origin(nxt) != target:
+                        blocked.append(f"{request.method} {_origin(nxt)} (redirect {resp.status})"[:120])
+                        route.fulfill(status=403, content_type="text/plain",
+                                      body="WebCheck: a redirect that would re-send the sign-in to another origin was blocked.")
+                        return
+                    url, resp = nxt, route.fetch(url=nxt, max_redirects=0)
+                if resp.status in (307, 308):
+                    # re-review RV-05: still redirecting after 5 hops; passed on, Chromium would follow the rest of the
+                    # chain by itself (and could re-send the password elsewhere), so it ends here
+                    blocked.append(f"{request.method} {_origin(url)} (too many redirects)"[:120])
+                    route.fulfill(status=403, content_type="text/plain",
+                                  body="WebCheck: too many redirects of the sign-in; stopped.")
+                    return
+                route.fulfill(response=resp)
+            else:
+                route.continue_()
+        # review: a pop-up opened by the sign-in page's scripts is another page of the context, and a page route
+        # does not see its requests; the guard is therefore installed on the whole context, and it stays until
+        # every page that could hold the password (the sign-in page and its pop-ups) is closed (finally, below)
+        context.route("**/*", same_origin_submit)
+        guard = same_origin_submit
+        guard_on[0] = True
         user.fill(str(cred.get("username", "")))
         pw_field.fill(str(cred.get("password", "")))
         before = page.url
@@ -558,7 +901,13 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
         except Exception:                        # noqa: BLE001 - judged below
             pass
         _settle(page, 5000)
+        if blocked:
+            out["blocked_cross_origin"] = blocked[:10]
         out["final_url"] = page.url
+        if _origin(page.url) != target:
+            out.update(ok=False, error="the sign-in left the target origin; requests there were blocked")
+            out.update(_screenshot(page, 900, job, out_dir, secrets))
+            return out
         ok_sel = cred.get("success_selector")
         if ok_sel:
             out["ok"] = page.locator(ok_sel).count() > 0
@@ -569,13 +918,47 @@ def _authenticate(context, job: dict, cred: dict, out_dir: str, secrets: list[st
             out["ok"] = not (_route_of(page.url) == _route_of(login_url)
                              and page.locator("input[type=password]:visible").count() > 0)
         if out.get("ok"):
-            _carry_session_storage(context, page, target)
+            # review SR-05: never a value that holds the password (a script could have put it there)
+            out["_session_init"] = _carry_session_storage(page, target, [str(cred.get("password") or "")])
         out.update(_screenshot(page, 900, job, out_dir, secrets))
     except Exception as exc:                                   # noqa: BLE001 - reported
         out["ok"] = False
         out["error"] = f"{exc.__class__.__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
     finally:
-        page.close()
+        # review SR-01: the guard stays until every page opened since the sign-in began is closed. The sign-in page
+        # goes first, so it can open nothing more; then new pages (pop-ups, and pop-ups of pop-ups) are closed as
+        # they appear, until none has appeared for a quiet period. Waiting for the page event lets Playwright
+        # deliver one that was still on its way, which a plain look at context.pages would miss.
+        try:
+            page.close()
+        except Exception:                        # noqa: BLE001
+            pass
+        for _ in range(200):                     # at most about a minute, for a page that never stops opening
+            extra = [p for p in list(context.pages) + popups if p not in pages_before and not p.is_closed()]
+            for p in extra:
+                try:
+                    p.close()
+                except Exception:                # noqa: BLE001 - already closed
+                    pass
+            try:
+                context.wait_for_event("page", timeout=300)
+            except Exception:                    # noqa: BLE001 - quiet: no page event for 300 ms
+                if not extra:
+                    break
+        left = [p for p in context.pages if p not in pages_before and not p.is_closed()]
+        context.remove_listener("page", _popup)
+        if popups:
+            out["popups_closed"] = len(popups)
+        if left:                                 # fails closed: the guard is kept for the rest of the run
+            out["guard_kept"] = (f"{len(left)} page(s) opened during sign-in could not be closed; they are discarded "
+                                 "with the sign-in context")
+        elif guard is not None:
+            # (the egress proxy's sign-in lock, SR-12/SR-13, is lifted by the caller, once this whole context,
+            # with anything of the sign-in still in flight, is closed: SR-17)
+            guard_on[0] = False
+            context.unroute("**/*", guard)
+        if blocked:
+            out["blocked_cross_origin"] = blocked[:10]
     return out
 
 
@@ -590,7 +973,7 @@ def _probe_targets(pages: list, origin: str) -> list[tuple[str, str]]:
     out, kinds = [], set()
     for p in pages:
         url = p.get("final_url") or p.get("url") or ""
-        if _origin(url) != origin.lower():
+        if not _same_origin(url, origin):
             continue
         route_query = urlsplit(_hash_route(url)).query
         for name, _ in (parse_qsl(urlsplit(url).query, keep_blank_values=True)[:3] +
@@ -600,7 +983,7 @@ def _probe_targets(pages: list, origin: str) -> list[tuple[str, str]]:
                 kinds.add(key)
                 out.append((url, name))
         for form in ((p.get("inventory") or {}).get("forms") or [])[:5]:
-            if form.get("method") != "get" or _origin(form.get("action") or url) != origin.lower():
+            if form.get("method") != "get" or not _same_origin(form.get("action") or url, origin):
                 continue
             for i in (form.get("inputs") or [])[:3]:
                 if i.get("name") and i.get("type") in ("text", "search", "email", "url", "number", "textarea", ""):
@@ -664,7 +1047,7 @@ def _api_call(calls: list, request, origin: str, secrets: list) -> None:
     the names of authentication headers are kept in the results; their value stays in memory for replaying this
     session's own GET requests to the same origin, and is added to the redaction list."""
     try:
-        if request.resource_type not in ("xhr", "fetch") or _origin(request.url) != origin.lower() or \
+        if request.resource_type not in ("xhr", "fetch") or not _same_origin(request.url, origin) or \
                 "/socket.io/" in request.url or len(calls) >= 400:
             return
         hdrs = request.headers
@@ -678,18 +1061,22 @@ def _api_call(calls: list, request, origin: str, secrets: list) -> None:
         pass
 
 
-def _carry_session_storage(context, page, origin: str) -> None:
+def _carry_session_storage(page, origin: str, never: list[str] | None = None) -> str | None:
     """Session storage set at sign-in (Juice Shop keeps the basket id there) is per tab; the crawl opens a tab per
     page, so it is copied into each new tab of the target origin before the app's scripts run. Without it every
     page reported the app's own error about a missing basket (QA phase)."""
     try:
-        data = page.evaluate("() => JSON.stringify(Object.assign({}, window.sessionStorage))") or "{}"
-        if data != "{}" and len(data) < 20_000:
-            context.add_init_script("(() => { if (location.origin !== " + json.dumps(origin.rstrip("/")) + ") return;"
-                                    " const s = " + data + "; for (const k in s) { if (sessionStorage.getItem(k) === "
-                                    "null) sessionStorage.setItem(k, s[k]); } })()")
+        items = json.loads(page.evaluate("() => JSON.stringify(Object.assign({}, window.sessionStorage))") or "{}")
+        bad = [s for s in (never or []) if len(s) >= 4]
+        items = {k: v for k, v in items.items() if not any(s in str(k) or s in str(v) for s in bad)}
+        data = json.dumps(items)
+        if data != "{}" and len(data) < 20_000:        # the init script for the crawl's context (or None)
+            return ("(() => { if (location.origin !== " + json.dumps(origin.rstrip("/")) + ") return;"
+                    " const s = " + data + "; for (const k in s) { if (sessionStorage.getItem(k) === "
+                    "null) sessionStorage.setItem(k, s[k]); } })()")
     except Exception:                                          # noqa: BLE001
         pass
+    return None
 
 
 # real search fields only (independent review QA-02: "any text field outside a form" reached chat and comment
@@ -706,12 +1093,12 @@ def _probe_search_fields(context, pages: list, job: dict, deadline: float) -> li
     POST form; at most 4 pages, one field each."""
     import secrets as _s
     out, done = [], set()
-    origin = job["target_origin"].lower()
+    origin = _origin(job["target_origin"])
     for p in pages[:20]:
         url = p.get("final_url") or p.get("url") or ""
         if len(out) >= 4 or time.monotonic() > deadline:
             break
-        if _origin(url) != origin or p.get("error"):
+        if not _same_origin(url, origin) or p.get("error"):
             continue
         kind = _pattern(url).split("#", 1)[0]
         if kind in done:

@@ -239,3 +239,50 @@ def test_configure_logging_is_idempotent():
     log = configure_logging("INFO", "text", stream=buf)
     log.info("once")
     assert buf.getvalue().count("once") == 1
+
+
+# ---------------------------------------------------------------- proxies that do not add every header
+def test_proxy_proto_and_host_hops_default_to_the_proxy_hops():
+    s = load_settings({"WEBCHECK_TRUST_PROXY": "2"})
+    assert (s.trust_proxy_hops, s.trust_proxy_proto_hops, s.trust_proxy_host_hops) == (2, 2, 2)
+    s = load_settings({"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_PROTO": "1", "WEBCHECK_TRUST_PROXY_HOST": "0"})
+    assert (s.trust_proxy_hops, s.trust_proxy_proto_hops, s.trust_proxy_host_hops) == (2, 1, 0)
+
+
+@pytest.mark.parametrize("env", [
+    {"WEBCHECK_TRUST_PROXY_PROTO": "1"},                                   # no proxies trusted at all
+    {"WEBCHECK_TRUST_PROXY": "1", "WEBCHECK_TRUST_PROXY_PROTO": "2"},      # more than the proxies
+    {"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_HOST": "-1"},
+    {"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_HOST": "yes"},
+    {"WEBCHECK_TRUST_PROXY": "2", "WEBCHECK_TRUST_PROXY_HOST": "\u00b2"},   # '²'.isdigit() is True (GR-16)
+])
+def test_invalid_proxy_part_hops_are_rejected(env):
+    with pytest.raises(ConfigError):
+        load_settings(env)
+
+
+def _probe(a):
+    from flask import request
+
+    @a.route("/_probe")
+    def probe():
+        return {"addr": request.remote_addr, "scheme": request.scheme, "host": request.host}
+    return a.test_client()
+
+
+GOOGLE_LB = {"X-Forwarded-For": "6.6.6.6, 1.2.3.4, 34.120.0.1", "X-Forwarded-Proto": "https",
+             "X-Forwarded-Host": "evil.example, attacker.example", "Host": "webcheck.example.com"}
+
+
+def test_google_load_balancer_headers_with_the_documented_settings():
+    """docs/CLOUD_ARCHITECTURE.md: the LB appends the client and itself to X-Forwarded-For, sends one
+    X-Forwarded-Proto, and passes a client's X-Forwarded-Host through."""
+    c = _probe(_app(WEBCHECK_TRUST_PROXY="2", WEBCHECK_TRUST_PROXY_PROTO="1", WEBCHECK_TRUST_PROXY_HOST="0"))
+    got = c.get("/_probe", headers=GOOGLE_LB).get_json()
+    assert got == {"addr": "1.2.3.4", "scheme": "https", "host": "webcheck.example.com"}
+
+
+def test_one_hop_count_for_everything_gets_google_load_balancer_headers_wrong():
+    """Why the separate settings exist: with 2 for every header the scheme is lost and a spoofed host is taken."""
+    got = _probe(_app(WEBCHECK_TRUST_PROXY="2")).get("/_probe", headers=GOOGLE_LB).get_json()
+    assert got["scheme"] == "http" and got["host"] == "evil.example"

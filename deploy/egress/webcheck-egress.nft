@@ -1,0 +1,115 @@
+#!/usr/sbin/nft -f
+# WebCheck scan-worker egress filter (defence in depth beside the in-process SSRF and egress controls,
+# webcheck/egress.py and the browser's egress proxy). Load on the Docker host:
+#
+#   nft -c -f deploy/egress/webcheck-egress.nft     # syntax check
+#   nft -f deploy/egress/webcheck-egress.nft        # load (idempotent: replaces the table)
+#
+# It judges only traffic that ENTERS the host from the workers' bridge `wc-egress0` (docker-compose.prod.yml,
+# network worker_egress). Allowed: TCP 80 and 443 to public addresses, plus DNS to the resolvers listed in
+# @dns_resolvers_* (empty by default: Docker's embedded DNS resolves from the host's namespace, so containers
+# need no DNS egress of their own). Dropped: everything else, in particular RFC 1918, loopback, link-local
+# (cloud metadata 169.254.169.254 included), CGNAT 100.64.0.0/10, other special-purpose ranges, IPv6 ULA and
+# link-local, any other port, UDP (QUIC), and any connection from a worker to the host itself.
+#
+# It only ever DROPS; it never accepts on Docker's behalf. nftables evaluates every base chain on a hook, so a
+# drop here is final whatever Docker's own (iptables-nft) chains decide, and Docker restarts do not remove it.
+# Approved internal targets (docs/SECURITY.md, internal-target approvals) are refused here until their networks
+# are added to @internal_targets_v4/v6, a deliberate second step besides the approval in WebCheck.
+# Scanning sites on other ports (e.g. :8443) needs that port in @web_ports.
+
+table inet webcheck_egress
+delete table inet webcheck_egress
+
+table inet webcheck_egress {
+    set web_ports {
+        type inet_service
+        elements = { 80, 443 }
+    }
+
+    set blocked_v4 {
+        type ipv4_addr
+        flags interval
+        elements = {
+            0.0.0.0/8,          # "this network"
+            10.0.0.0/8,         # RFC 1918
+            100.64.0.0/10,      # CGNAT (RFC 6598)
+            127.0.0.0/8,        # loopback
+            169.254.0.0/16,     # link-local, cloud metadata 169.254.169.254
+            172.16.0.0/12,      # RFC 1918 (Docker's own networks too)
+            192.0.0.0/24,       # IETF protocol assignments
+            192.0.2.0/24,       # TEST-NET-1
+            192.88.99.0/24,     # 6to4 relay anycast
+            192.168.0.0/16,     # RFC 1918
+            198.18.0.0/15,      # benchmarking
+            198.51.100.0/24,    # TEST-NET-2
+            203.0.113.0/24,     # TEST-NET-3
+            224.0.0.0/4,        # multicast
+            240.0.0.0/4         # reserved, broadcast
+        }
+    }
+
+    set blocked_v6 {
+        type ipv6_addr
+        flags interval
+        elements = {
+            ::/127,             # unspecified and loopback
+            ::ffff:0:0/96,      # IPv4-mapped
+            64:ff9b:1::/48,     # local-use NAT64
+            100::/64,           # discard-only
+            2001::/32,          # Teredo
+            2001:db8::/32,      # documentation
+            2002::/16,          # 6to4 (embeds any IPv4 address)
+            64:ff9b::/96,       # NAT64 well-known prefix: can reach IPv4 metadata on NAT64 hosts (review FR-18)
+            fc00::/7,           # unique local (ULA)
+            fe80::/10,          # link-local
+            ff00::/8            # multicast
+        }
+    }
+
+    # networks of approved internal targets (empty: none reachable from the workers)
+    set internal_targets_v4 {
+        type ipv4_addr
+        flags interval
+    }
+    set internal_targets_v6 {
+        type ipv6_addr
+        flags interval
+    }
+
+    # resolvers the workers may query directly (empty: Docker's embedded DNS needs none)
+    set dns_resolvers_v4 {
+        type ipv4_addr
+    }
+    set dns_resolvers_v6 {
+        type ipv6_addr
+    }
+
+    chain worker_forward {
+        ct state established,related return
+        ip daddr @internal_targets_v4 tcp dport @web_ports return
+        ip6 daddr @internal_targets_v6 tcp dport @web_ports return
+        ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 return
+        ip6 daddr @dns_resolvers_v6 meta l4proto { tcp, udp } th dport 53 return
+        ip daddr @blocked_v4 counter log prefix "webcheck-egress-blocked " level warn limit rate 10/minute drop
+        ip daddr @blocked_v4 counter drop
+        ip6 daddr @blocked_v6 counter log prefix "webcheck-egress-blocked " level warn limit rate 10/minute drop
+        ip6 daddr @blocked_v6 counter drop
+        tcp dport @web_ports return
+        counter log prefix "webcheck-egress-port " level warn limit rate 10/minute drop
+        counter drop
+    }
+
+    chain forward {
+        # before Docker's filter chains (priority filter = 0)
+        type filter hook forward priority filter - 10; policy accept;
+        iifname "wc-egress0" jump worker_forward
+    }
+
+    chain input {
+        # a worker never needs the host itself (the bridge gateway, published ports, the host's services)
+        type filter hook input priority filter - 10; policy accept;
+        iifname "wc-egress0" ct state established,related accept
+        iifname "wc-egress0" counter drop
+    }
+}

@@ -48,6 +48,11 @@ SCHEMAS = {
     "Target": _obj(["id", "project_id", "hostname", "status"], id=S, project_id=S, hostname=S,
                    networks={"type": "array", "items": S}, ports={"type": "array", "items": INT}, reason=S,
                    status=S, requested_days=NI),
+    "BrowserAuthorization": _obj(["id", "project_id", "website_id", "origin", "scope", "status"], id=S, project_id=S,
+                                 website_id=S, origin=S, scope={"type": "array", "items": S}, third_party=S,
+                                 intrusive_allowed=B, owner_name=S, owner_contact=S, evidence_ref=S, reason=S,
+                                 status=S, requested_days=NI, expires_at=NS,
+                                 outside_domain={"type": "array", "items": S}),
     "Website": _obj(["id", "name", "url", "project_id", "monitoring"], id=S, name=S, url=S, project_id=NS,
                     created_at=NS, monitoring=_obj(["enabled", "frequency"], enabled=B, frequency=S,
                                                    next_scan_at=NS),
@@ -91,7 +96,9 @@ ANONYMOUS_SCAN_PATHS = ("/api/scans", "/api/scan/{scan_id}", "/api/scan/{scan_id
 
 
 # GET routes deliberately not described (not JSON): the route-coverage test keeps this list honest
-NOT_DESCRIBED = {"/api/openapi.json": "this document", "/api/scan/{scan_id}/report.pdf": "a PDF file",
+NOT_DESCRIBED = {"/healthz/details": "monitoring only (bearer token, docs/MONITORING.md)",
+                 "/metrics": "Prometheus text for monitoring (bearer token)",
+                 "/api/openapi.json": "this document", "/api/scan/{scan_id}/report.pdf": "a PDF file",
                  "/api/evidence/{evidence_id}/download": "a file download (sandboxed attachment)"}
 
 
@@ -102,6 +109,10 @@ def document(server_url: str = "/", anonymous_scans: bool = False, cookie_name: 
         "/api/projects": _get("Projects the account belongs to", _ok(projects=_arr("Project"))),
         "/api/projects/{project_id}": _get("One project", _ok(project=_ref("Project")), ["project_id"]),
         "/api/projects/{project_id}/members": _get("Members", _ok(members=_arr("Member")), ["project_id"], True),
+        "/api/projects/{project_id}/invitations": _get(
+            "Open invitations (project managers)", _ok(invitations={"type": "array", "items": _obj(
+                ["id", "email", "role", "expires_at"], id=S, email=S, role=S, created_at=S, expires_at=S,
+                expired=B)}), ["project_id"], True),
         "/api/projects/{project_id}/environments": _get("Environments", _ok(environments=_arr("Environment")),
                                                         ["project_id"]),
         "/api/projects/{project_id}/retention": _get("Retention period", _ok(retention_days=INT), ["project_id"]),
@@ -111,6 +122,9 @@ def document(server_url: str = "/", anonymous_scans: bool = False, cookie_name: 
                                                  ["project_id", "limit"], True),
         "/api/projects/{project_id}/targets": _get("Internal target requests (admins)", _ok(targets=_arr("Target")),
                                                    ["project_id"], True),
+        "/api/projects/{project_id}/browser-authorizations": _get(
+            "Browser testing authorisations from the websites' owners (admins)",
+            _ok(authorizations=_arr("BrowserAuthorization")), ["project_id"], True),
         "/api/websites": _get("Websites the account can see", _ok(websites=_arr("Website"))),
         "/api/websites/{website_id}": _get("One website", _ok(website=_ref("Website")), ["website_id"]),
         "/api/websites/{website_id}/scans": _get("Scan history", _ok(scans=_arr("ScanSummary")),
@@ -126,9 +140,10 @@ def document(server_url: str = "/", anonymous_scans: bool = False, cookie_name: 
         "/api/websites/{website_id}/reviews": _get("Finding reviews", _ok(reviews=OBJ), ["website_id"]),
         "/api/scans": _get("Recent scans", _ok(scans=_arr("ScanSummary"))),
         "/api/scan/{scan_id}": _get("One scan with its result", _ok(scan=_ref("ScanSummary")), ["scan_id"]),
-        "/api/scan/{scan_id}/evidence": _get("Evidence of a scan", _ok(evidence=_arr("Evidence")), ["scan_id"]),
+        "/api/scan/{scan_id}/evidence": _get("Evidence of a scan (signed-in scans: testers and above, SEC-03)",
+                                             _ok(evidence=_arr("Evidence")), ["scan_id"], True),
         "/api/evidence/{evidence_id}": _get("One evidence item (metadata)", _ok(evidence=_ref("Evidence")),
-                                            ["evidence_id"]),
+                                            ["evidence_id"], True),
         "/api/websites/{website_id}/scans/{scan_id}/changes": _get(
             "Changes compared with the previous scan", _ok(changes=_obj(
                 ["scan_id", "counts"], scan_id=S, previous_scan_id=NS, counts=OBJ, new={"type": "array", "items": OBJ},
@@ -145,11 +160,14 @@ def document(server_url: str = "/", anonymous_scans: bool = False, cookie_name: 
                                  ["limit"], True),
         "/api/admin/targets": _get("All internal target requests (platform administrators)",
                                    _ok(targets=_arr("Target")), forbidden=True),
-        "/healthz": {"get": {"summary": "Liveness and readiness", "security": [], "tags": ["ops"],
+        "/api/admin/browser-authorizations": _get("All browser testing authorisations (platform administrators)",
+                                                  _ok(authorizations=_arr("BrowserAuthorization")), forbidden=True),
+        "/healthz": {"get": {"summary": "Liveness and readiness (SEC-12: no details in public)", "security": [],
+                             "tags": ["ops"],
                              "responses": {"200": {"description": "Healthy", "content": {"application/json": {
-                                 "schema": _obj(["ok", "version", "database"], ok=B, version=S, database=S,
-                                                workers=INT, queued=INT)}}},
-                                 "503": {"description": "Database unavailable"}}}},
+                                 "schema": _obj(["ok", "status"], ok=B, status=S)}}},
+                                 "503": {"description": "Database unavailable", "content": {"application/json": {
+                                     "schema": _obj(["ok", "status"], ok=B, status=S)}}}}}},
     }
     if anonymous_scans:
         for path in ANONYMOUS_SCAN_PATHS:

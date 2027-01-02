@@ -258,9 +258,9 @@ def _engine(**settings):
 
 def test_browser_is_skipped_and_recorded_when_off_or_for_real_targets(demo):
     for settings, target, reason in (({}, demo.url + "/", "turned off"),
-                                     ({"browser_testing": "local"}, "https://shop.example/", "not been approved"),
+                                     ({"browser_testing": "local"}, "https://shop.example/", "limited to local test targets"),
                                      ({"browser_testing": "local", "is_production": True}, demo.url + "/",
-                                      "not been approved")):
+                                      "limited to local test targets")):
         eng, _ = _engine(**settings)
         eng.client_factory = lambda: types.SimpleNamespace(fetch=lambda u: types.SimpleNamespace(error="x"))
         result = {"checks": [], "findings": [], "summary": {}, "site_up": True, "final_url": target}

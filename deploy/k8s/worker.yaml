@@ -1,0 +1,111 @@
+# Scan workers, HTTP scans only (no browser here; browser workers need the sandbox settings of
+# deploy/docker-compose.browser.yml, or deploy/k8s/browser/ on Kubernetes: docs/DEPLOYMENT.md). Scale with `replicas`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webcheck-worker
+  namespace: webcheck
+  labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # SIGTERM: the worker stops claiming, gives running scans 60 s, requeues the rest (docs/OPERATIONS.md)
+      terminationGracePeriodSeconds: 75
+      # spread over zones and nodes where the cluster has them; a single-zone cluster still schedules (ScheduleAnyway)
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        fsGroup: 10002
+        seccompProfile: {type: RuntimeDefault}
+      # Secret volumes are symbolic links (..data/...), which the vault refuses for private keys: copy them into a
+      # memory-backed directory as regular files, mode 0600, owned by the worker's uid
+      initContainers:
+        - name: vault-keys
+          image: registry.example.com/webcheck-worker:2.0.0a3
+          command: [sh, -c, "cp -L /vault-secret/*.key /vault-secret/*.pub /run/webcheck/vault/ && chmod 0600 /run/webcheck/vault/*.key && chmod 0644 /run/webcheck/vault/*.pub"]
+          volumeMounts:
+            - {name: vault-secret, mountPath: /vault-secret, readOnly: true}
+            - {name: vault, mountPath: /run/webcheck/vault}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            limits: {cpu: 100m, memory: 64Mi}
+      containers:
+        - name: worker
+          image: registry.example.com/webcheck-worker:2.0.0a3   # pin by digest: ...@sha256:<digest>
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: WEBCHECK_ENV, value: production}
+            - {name: WORKER_THREADS, value: "3"}
+            - {name: WEBCHECK_DATABASE_URL_FILE, value: /run/secrets/webcheck/worker_database_url}
+            - {name: WEBCHECK_SECRET_KEY_FILE, value: /run/secrets/webcheck/secret_key}
+            - {name: WEBCHECK_VAULT_KEY_DIR, value: /run/webcheck/vault}
+            - {name: WEBCHECK_BROWSER_MANIFEST, value: /etc/webcheck/browser-manifest.json}
+          volumeMounts:
+            - {name: secrets, mountPath: /run/secrets/webcheck, readOnly: true}
+            - {name: vault, mountPath: /run/webcheck/vault, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+          # healthy = this pod's worker pool wrote its heartbeat within 120 s (deploy/healthcheck/worker_healthcheck.py)
+          startupProbe:
+            exec: {command: [python, /app/deploy/healthcheck/worker_healthcheck.py]}
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            exec: {command: [python, /app/deploy/healthcheck/worker_healthcheck.py]}
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 5          # 5 minutes: a database outage alone should not restart every worker
+      volumes:
+        - name: secrets
+          secret:
+            secretName: webcheck
+            defaultMode: 0440              # root:fsGroup; the worker reads them through its group
+            items:
+              - {key: worker_database_url, path: worker_database_url}
+              - {key: secret_key, path: secret_key}
+        - name: vault-secret              # <id>.key and <id>.pub (Secret `webcheck-vault`)
+          secret: {secretName: webcheck-vault, defaultMode: 0440}
+        - name: vault
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 512Mi}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: webcheck-worker
+  namespace: webcheck
+spec:
+  maxUnavailable: 1                       # drains move one worker at a time; its running scans are requeued
+  selector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: worker}

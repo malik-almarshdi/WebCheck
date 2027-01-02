@@ -207,7 +207,7 @@ def origin_of(url: str) -> tuple[str, str, int]:
         port = p.port or {"http": 80, "https": 443}.get(scheme, 0)
     except ValueError:
         port = -1
-    return scheme, (p.hostname or "").lower(), port
+    return scheme, (p.hostname or "").lower().rstrip("."), port       # review SR-07: no trailing dot
 
 
 FORBIDDEN_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te",
@@ -565,7 +565,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
         op_record(path, method, False, reason=f"under a path beyond the first {MAX_PATHS} of the specification; "
                                               "not read")
     log["operations_documented"] = documented
-    log["operations_not_listed"] = max(0, len(unread) - MAX_UNREAD_LISTED)       # counted, not listed
+    log["operations_unread_not_listed"] = max(0, len(unread) - MAX_UNREAD_LISTED)       # counted, not listed
     # unknown path
     probe = f"{base}/webcheck-nonexistent-{secrets.token_hex(4)}"
     r404, _ = call("get", probe, auth_headers)
@@ -586,7 +586,7 @@ def run_api_tests(client, spec_url: str, site_origin: str, auth_headers: dict | 
                                   "An error response contains a stack trace or debug output.",
                                   "Return generic error bodies; log details server-side.", evidence=m.group(0)[:120]))
     log["skipped_unsafe"] = skipped_unsafe
-    not_run = sum(1 for o in log["operations"] if not o["executed"]) + log["operations_not_listed"]
+    not_run = sum(1 for o in log["operations"] if not o["executed"]) + log["operations_unread_not_listed"]
     other = not_run - skipped_unsafe                     # includes requests that got no answer
     executed = sum(1 for o in log["operations"] if o["executed"])
     note = f"{executed} of {documented} documented operation(s) called" + \

@@ -38,6 +38,8 @@ class Settings:
     secret_key_generated: bool = False
     secure_cookies: bool = False
     trust_proxy_hops: int = 0
+    trust_proxy_proto_hops: int = 0      # X-Forwarded-Proto values to trust (default: trust_proxy_hops)
+    trust_proxy_host_hops: int = 0       # X-Forwarded-Host values to trust (default: trust_proxy_hops)
     debug: bool = False
     host: str = "127.0.0.1"
     port: int = 5000
@@ -52,12 +54,33 @@ class Settings:
     worker_database_url: str | None = field(default=None, repr=False)   # embedded workers' role (RLS system)
     vault_key_dir: str | None = None   # WEBCHECK_VAULT_KEY_DIR: credential vault key files (Phase 4)
     vault_current_key: str | None = None   # WEBCHECK_VAULT_CURRENT_KEY (default: the newest key id)
-    browser_testing: str = "off"       # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production)
+    # WEBCHECK_BROWSER_TESTING: off | local (synthetic fixtures; never production) | authorized (real websites,
+    # each with an approved authorisation from its owner, checked when every run starts: browser_authorizations)
+    browser_testing: str = "off"
     org_name: str | None = None        # WEBCHECK_ORG_NAME: "Prepared for …" on reports (branding is configurable)
     # WEBCHECK_BRAND_SUFFIX ("by …") and WEBCHECK_BRAND_TAGLINE: shown beside the WebCheck name in the app and the
     # reports, off by default. A company name here is a presentation setting, not a statement of adoption.
     brand_suffix: str | None = None
     brand_tagline: str | None = None
+    # ---- production readiness: monitoring, e-mail, identity --------------------------------------------
+    monitoring_token: str | None = field(default=None, repr=False)   # WEBCHECK_MONITORING_TOKEN (SEC-12)
+    public_url: str | None = None          # WEBCHECK_PUBLIC_URL: the https:// address used in e-mailed links
+    mail_backend: str = "none"             # none | smtp | file (file: development only)
+    mail_from: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = field(default=None, repr=False)
+    smtp_tls: str = "starttls"             # starttls | tls | none (none refused in production)
+    mail_dir: str | None = None            # file backend: one .eml per message
+    require_mfa: str = "off"               # off | admins | all (production default: admins)
+    password_login: bool = True            # WEBCHECK_PASSWORD_LOGIN=0 when single sign-on is mandatory
+    oidc_issuer: str | None = None
+    oidc_client_id: str | None = None
+    oidc_client_secret: str | None = field(default=None, repr=False)
+    oidc_allowed_domains: tuple = ()
+    oidc_auto_create: bool = False
+    oidc_label: str = "Single sign-on"
     extra_ca_file: str | None = None   # WEBCHECK_EXTRA_CA_FILE: one more CA trusted when scanning (never "verify off")
     tls_cert: str | None = None        # WEBCHECK_TLS_CERT / WEBCHECK_TLS_KEY: the development server serves HTTPS
     tls_key: str | None = field(default=None, repr=False)
@@ -124,9 +147,69 @@ def _proxy_hops(environ) -> int:
     return hops
 
 
+def _proxy_part_hops(environ, name: str, hops: int) -> int:
+    """WEBCHECK_TRUST_PROXY_PROTO / _HOST: how many X-Forwarded-Proto / X-Forwarded-Host values to trust, when
+    the proxies do not all add one (docs/CONFIGURATION.md). Google Cloud's external HTTPS load balancer appends
+    two X-Forwarded-For entries (the client, then itself) but sends one X-Forwarded-Proto, and passes a client's
+    own X-Forwarded-Host through: there, WEBCHECK_TRUST_PROXY=2, _PROTO=1, _HOST=0. Unset: the same as
+    WEBCHECK_TRUST_PROXY (unchanged behaviour)."""
+    raw = (environ.get(name) or "").strip()
+    if raw == "":
+        return hops
+    if not hops:
+        raise ConfigError(f"{name} is set but WEBCHECK_TRUST_PROXY is 0: set the number of trusted proxies first.")
+    if not re.fullmatch(r"[0-9]+", raw) or not 0 <= int(raw) <= hops:   # ASCII only: '²'.isdigit() (GR-16)
+        raise ConfigError(f"{name} must be a whole number from 0 to WEBCHECK_TRUST_PROXY ({hops}), not {raw!r}.")
+    return int(raw)
+
+
+FILE_SUFFIX = "_FILE"
+# settings whose own name ends in _FILE: they hold a path, not a secret to read (review FR-19)
+PATH_SETTINGS = frozenset({"WEBCHECK_EXTRA_CA_FILE"})
+MAX_SECRET_FILE_BYTES = 64 * 1024
+
+
+def apply_secret_files(environ) -> list[str]:
+    """Production secret management: ``WEBCHECK_X_FILE=/run/secrets/x`` sets ``WEBCHECK_X`` from that file
+    (Docker/Kubernetes secrets, systemd credentials), so secrets need not be in the environment or in a
+    compose file. Setting both is refused (ambiguous); the file must be readable, at most 64 KiB, and one
+    trailing newline is removed. Applied to ``environ`` in place, so modules that read the environment
+    directly see the value too. Returns the names that were filled in (never their values)."""
+    filled = []
+    for key in sorted(k for k in list(environ) if k.startswith("WEBCHECK_") and k.endswith(FILE_SUFFIX)
+                      and k not in PATH_SETTINGS):
+        base = key[: -len(FILE_SUFFIX)]
+        path = (environ.get(key) or "").strip()
+        if not path:
+            continue
+        try:
+            with open(path, "rb") as f:
+                data = f.read(MAX_SECRET_FILE_BYTES + 1)
+        except OSError as exc:
+            raise ConfigError(f"{key}: cannot read {path} ({exc.strerror or exc}).") from None
+        if len(data) > MAX_SECRET_FILE_BYTES:
+            raise ConfigError(f"{key}: {path} is larger than {MAX_SECRET_FILE_BYTES} bytes.")
+        try:
+            value = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ConfigError(f"{key}: {path} is not UTF-8 text.") from None
+        value = value[:-1] if value.endswith("\n") else value
+        value = value[:-1] if value.endswith("\r") else value
+        if not value:
+            raise ConfigError(f"{key}: {path} is empty.")
+        if environ.get(base):
+            if environ[base] == value:                 # applied before in this process: settings load again
+                continue
+            raise ConfigError(f"Both {base} and {key} are set; set only one.")
+        environ[base] = value
+        filled.append(base)
+    return filled
+
+
 def load_settings(environ=None) -> Settings:
     """Build and validate Settings from ``environ`` (default: os.environ)."""
     environ = os.environ if environ is None else environ
+    apply_secret_files(environ)
     warnings: list[str] = []
 
     env = (environ.get("WEBCHECK_ENV") or "development").strip().lower()
@@ -220,10 +303,15 @@ def load_settings(environ=None) -> Settings:
             raise ConfigError("WEBCHECK_VAULT_KEY_DIR must not be inside the application's directory in production "
                               "(keys would travel with the code).")
     browser_testing = (environ.get("WEBCHECK_BROWSER_TESTING") or "off").strip().lower()
-    if browser_testing not in ("off", "local"):
-        raise ConfigError("WEBCHECK_BROWSER_TESTING must be 'off' or 'local'. Real-target browser testing is not "
-                          "available until the repository owner approves it after independent verification of "
-                          "the isolation layer (docs/SECURITY.md, browser isolation).")
+    if browser_testing not in ("off", "local", "authorized"):
+        raise ConfigError("WEBCHECK_BROWSER_TESTING must be 'off', 'local' (local synthetic fixtures, development) "
+                          "or 'authorized' (real websites, each only with an approved authorisation from its "
+                          "owner: docs/SECURITY.md, browser testing authorisation).")
+    if production and (environ.get("WEBCHECK_BROWSER_ALLOW_HOST_ROOT") or "").strip() == "1":
+        # FR-06 with real websites (authorized mode): a sandbox escape must never land on the host's real root
+        raise ConfigError("WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 is refused in production: run browser workers as a "
+                          "non-root user or as root inside a user namespace (Docker userns-remap, rootless Docker, "
+                          "Kubernetes user namespaces; docs/DEPLOYMENT.md, browser worker).")
     if browser_testing == "local" and production:
         raise ConfigError("WEBCHECK_BROWSER_TESTING=local runs against local synthetic fixtures only and is not "
                           "allowed in production.")
@@ -264,6 +352,8 @@ def load_settings(environ=None) -> Settings:
         secret_key_generated=generated,
         secure_cookies=secure_cookies,
         trust_proxy_hops=_proxy_hops(environ),
+        trust_proxy_proto_hops=_proxy_part_hops(environ, "WEBCHECK_TRUST_PROXY_PROTO", _proxy_hops(environ)),
+        trust_proxy_host_hops=_proxy_part_hops(environ, "WEBCHECK_TRUST_PROXY_HOST", _proxy_hops(environ)),
         debug=debug,
         host=(environ.get("WEBCHECK_HOST") or "127.0.0.1").strip(),
         port=_int(environ, "WEBCHECK_PORT", 5000, 1, 65535),
@@ -286,5 +376,91 @@ def load_settings(environ=None) -> Settings:
         extra_ca_file=extra_ca,
         tls_cert=tls_cert,
         tls_key=tls_key,
+        **_identity_settings(environ, production, warnings),
         warnings=tuple(warnings),
     )
+
+
+MAIL_BACKENDS = ("none", "smtp", "file")
+MFA_POLICIES = ("off", "admins", "all")
+SMTP_TLS = ("starttls", "tls", "none")
+MIN_MONITORING_TOKEN = 32
+
+
+def _identity_settings(environ, production: bool, warnings: list) -> dict:
+    """Monitoring, e-mail, MFA and single sign-on settings (production readiness). Validated here so a
+    wrong value stops the start-up with a clear message."""
+    def get(k):
+        return (environ.get(k) or "").strip() or None
+
+    out: dict = {}
+    token = get("WEBCHECK_MONITORING_TOKEN")
+    if token and len(token) < MIN_MONITORING_TOKEN:
+        msg = f"WEBCHECK_MONITORING_TOKEN is shorter than {MIN_MONITORING_TOKEN} characters."
+        if production:
+            raise ConfigError(msg)
+        warnings.append(msg)
+    out["monitoring_token"] = token
+
+    public_url = get("WEBCHECK_PUBLIC_URL")
+    if public_url:
+        public_url = public_url.rstrip("/")
+        if not re.match(r"^https?://[^/\s?#]+$", public_url):
+            raise ConfigError("WEBCHECK_PUBLIC_URL must be a scheme and host only, e.g. https://webcheck.example.com")
+        if production and not public_url.startswith("https://"):
+            raise ConfigError("WEBCHECK_PUBLIC_URL must use https:// in production.")
+    out["public_url"] = public_url
+
+    backend = (get("WEBCHECK_MAIL_BACKEND") or "none").lower()
+    if backend not in MAIL_BACKENDS:
+        raise ConfigError(f"WEBCHECK_MAIL_BACKEND must be one of {', '.join(MAIL_BACKENDS)}, not {backend!r}.")
+    if backend == "file" and production:
+        raise ConfigError("WEBCHECK_MAIL_BACKEND=file is for development only; use smtp in production.")
+    smtp_tls = (get("WEBCHECK_SMTP_TLS") or "starttls").lower()
+    if smtp_tls not in SMTP_TLS:
+        raise ConfigError(f"WEBCHECK_SMTP_TLS must be one of {', '.join(SMTP_TLS)}, not {smtp_tls!r}.")
+    if backend == "smtp":
+        if not get("WEBCHECK_SMTP_HOST") or not get("WEBCHECK_MAIL_FROM"):
+            raise ConfigError("WEBCHECK_MAIL_BACKEND=smtp needs WEBCHECK_SMTP_HOST and WEBCHECK_MAIL_FROM.")
+        if production and smtp_tls == "none":
+            raise ConfigError("WEBCHECK_SMTP_TLS=none is not allowed in production (mail carries sign-in links).")
+    if backend == "file" and not get("WEBCHECK_MAIL_DIR"):
+        raise ConfigError("WEBCHECK_MAIL_BACKEND=file needs WEBCHECK_MAIL_DIR.")
+    if backend != "none" and not public_url:
+        raise ConfigError("E-mail needs WEBCHECK_PUBLIC_URL (the address used in links).")
+    out.update(mail_backend=backend, mail_from=get("WEBCHECK_MAIL_FROM"), smtp_host=get("WEBCHECK_SMTP_HOST"),
+               smtp_port=_int(environ, "WEBCHECK_SMTP_PORT", 465 if smtp_tls == "tls" else 587, 1, 65535),
+               smtp_user=get("WEBCHECK_SMTP_USER"), smtp_password=get("WEBCHECK_SMTP_PASSWORD"),
+               smtp_tls=smtp_tls, mail_dir=get("WEBCHECK_MAIL_DIR"))
+
+    mfa = (get("WEBCHECK_REQUIRE_MFA") or ("admins" if production else "off")).lower()
+    if mfa not in MFA_POLICIES:
+        raise ConfigError(f"WEBCHECK_REQUIRE_MFA must be one of {', '.join(MFA_POLICIES)}, not {mfa!r}.")
+    if production and mfa == "off":
+        warnings.append("WEBCHECK_REQUIRE_MFA=off: platform administrators can sign in with a password only.")
+    out["require_mfa"] = mfa
+
+    issuer = get("WEBCHECK_OIDC_ISSUER")
+    client_id = get("WEBCHECK_OIDC_CLIENT_ID")
+    if issuer or client_id:
+        if not (issuer and client_id and get("WEBCHECK_OIDC_CLIENT_SECRET")):
+            raise ConfigError("Single sign-on needs WEBCHECK_OIDC_ISSUER, WEBCHECK_OIDC_CLIENT_ID and "
+                              "WEBCHECK_OIDC_CLIENT_SECRET (or its _FILE).")
+        if not re.match(r"^https://[^\s?#]+$", issuer) and not (not production and issuer.startswith("http://127.")):
+            raise ConfigError("WEBCHECK_OIDC_ISSUER must be an https:// URL.")
+        if not public_url:
+            raise ConfigError("Single sign-on needs WEBCHECK_PUBLIC_URL (for the redirect address).")
+    domains = tuple(d.strip().lower().lstrip("@") for d in (get("WEBCHECK_OIDC_ALLOWED_DOMAINS") or "").split(",")
+                    if d.strip())
+    auto_create = _flag(environ, "WEBCHECK_OIDC_AUTO_CREATE")
+    if auto_create and not domains:
+        raise ConfigError("WEBCHECK_OIDC_AUTO_CREATE=1 needs WEBCHECK_OIDC_ALLOWED_DOMAINS (whose people may join).")
+    password_login = _flag(environ, "WEBCHECK_PASSWORD_LOGIN", default=True)
+    if not password_login and not issuer:
+        raise ConfigError("WEBCHECK_PASSWORD_LOGIN=0 needs single sign-on (WEBCHECK_OIDC_ISSUER).")
+    # the issuer exactly as configured: it must equal the provider's "iss" (some end with "/", review FR-19)
+    out.update(oidc_issuer=issuer or None, oidc_client_id=client_id,
+               oidc_client_secret=get("WEBCHECK_OIDC_CLIENT_SECRET"), oidc_allowed_domains=domains,
+               oidc_auto_create=auto_create, password_login=password_login,
+               oidc_label=(re.sub(r"[\x00-\x1f\x7f]", "", get("WEBCHECK_OIDC_LABEL") or "") or "Single sign-on")[:40])
+    return out

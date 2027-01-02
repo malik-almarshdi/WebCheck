@@ -46,6 +46,7 @@ def projects_page():
 @login_required
 def project_page(project_id):
     from webcheck.audit import audit_public
+    from webcheck.browser_authorizations import authorization_public
     from webcheck.egress import target_public
     from webcheck.projects import project_public
     from webcheck.vault import KINDS
@@ -60,14 +61,22 @@ def project_page(project_id):
         "project": project_public(project, role), "role": role, "websites": websites,
         "can": {a: allows(role, a) for a in ("project.rename", "project.members.manage", "credential.manage",
                                              "environment.manage", "project.retention", "target.request",
-                                             "audit.view", "website.create", "credential.view")},
+                                             "audit.view", "website.create", "credential.view",
+                                             "browser_auth.request", "browser_auth.view")},
         "roles": ROLE_ORDER, "credential_kinds": KINDS,
         "members": _section(lambda: _ext("webcheck_projects").members(uid, pid), []),
+        "invitations": _section(lambda: _ext("webcheck_identity").invitations(uid, pid), [])
+        if allows(role, "project.members.manage") else [],
         "credentials": _section(lambda: _ext("webcheck_credentials").list(uid, pid)) if allows(role, "credential.view")
         else None,
         "environments": _section(lambda: _ext("webcheck_environments").list(uid, pid), []),
         "retention_days": _section(lambda: _ext("webcheck_environments").retention(uid, pid)),
         "targets": _section(lambda: [target_public(t) for t in _ext("webcheck_targets").for_project(uid, pid)], []),
+        "browser_auths": _section(lambda: [authorization_public(r) for r in
+                                           _ext("webcheck_browser_auth").for_project(uid, pid)], [])
+        if allows(role, "browser_auth.view") else [],
+        "browser_mode": current_app.config["WEBCHECK_SETTINGS"].browser_testing
+        if "WEBCHECK_SETTINGS" in current_app.config else None,
         "audit": [audit_public(e) for e in _ext("webcheck_audit").list(project_id=pid, limit=50)]
         if allows(role, "audit.view") else None,
         "vault_ready": _section(lambda: bool(_ext("webcheck_credentials")._keys()), False),
@@ -85,5 +94,7 @@ def admin_page():
         raise Forbidden("Only platform administrators can open the administration page.")
     users = _ext("webcheck_users").list(user, "", 200, 0)
     targets = [target_public(t) for t in _ext("webcheck_targets").list_all(user, None)]
+    from webcheck.browser_authorizations import authorization_public
+    browser_auths = [authorization_public(r) for r in _ext("webcheck_browser_auth").list_all(user, None)]
     audit = [audit_public(e) for e in _ext("webcheck_audit").list(limit=100)]
-    return render_template("admin.html", users=users, targets=targets, audit=audit)
+    return render_template("admin.html", users=users, targets=targets, browser_auths=browser_auths, audit=audit)

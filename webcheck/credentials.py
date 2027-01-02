@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 import log_safety
 from webcheck import vault
-from webcheck.models import Credential
+from webcheck.models import AuditEvent, Credential
 from webcheck.policy import require
 
 log = logging.getLogger("webcheck.credentials")
@@ -177,18 +177,35 @@ class CredentialOpener:
             raise vault.VaultUnavailable("this process has no private vault keys (only scan workers open credentials)")
         self.db, self.keys = db, keys
 
-    def open(self, cred_id, project_id) -> dict:
+    def _audit_refused(self, cid, pid, scan_id, reason: str) -> None:
+        try:
+            with self.db.session() as s:
+                s.add(AuditEvent(action="credential.use", outcome="failure", project_id=pid, target_type="credential",
+                                 target_id=str(cid) if cid else None, client="worker",
+                                 details={"scan_id": scan_id, "reason": reason}))
+        except Exception:                                    # noqa: BLE001 - the refusal itself still stands
+            log.exception("could not audit a refused credential use", extra={"event": "audit_write_failed"})
+
+    def open(self, cred_id, project_id, scan_id: str | None = None) -> dict:
+        """Decrypt a credential for one scan. SEC-10: every use is in the audit trail, written in the same
+        transaction as ``last_used_at`` (so a use is never recorded without its audit event); a refused use is
+        audited too. The audit event holds ids and the key id only, never a value."""
         cid, pid = _uuid(cred_id), _uuid(project_id)
         with self.db.session() as s:
             c = s.scalar(select(Credential).where(Credential.id == cid, Credential.project_id == pid)) if cid else None
             if c is None:
+                self._audit_refused(cid, pid, scan_id, "not_found")
                 raise LookupError("credential not found in this project")
             priv = self.keys.private.get(c.key_id)
             if priv is None:
+                self._audit_refused(cid, pid, scan_id, "no_private_key")
                 raise vault.VaultUnavailable(f"no private key for vault key {c.key_id!r} on this worker")
             raw = vault.unseal(priv, c.ephemeral_public, c.nonce, c.ciphertext,
                                vault.aad(c.id, c.project_id, c.kind, c.key_id, c.version))
             s.execute(update(Credential).where(Credential.id == c.id).values(last_used_at=func.now()))
+            s.add(AuditEvent(action="credential.use", project_id=c.project_id, target_type="credential",
+                             target_id=str(c.id), client="worker",
+                             details={"scan_id": scan_id, "kind": c.kind, "key_id": c.key_id, "version": c.version}))
             kind = c.kind
         payload = {k: vault.Secret(v) for k, v in json.loads(raw).items()}
         for v in vault.secret_values(payload):

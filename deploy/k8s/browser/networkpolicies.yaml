@@ -1,0 +1,66 @@
+# Generated from the `worker` policy in ../networkpolicies.yaml (same address exceptions; a test keeps them equal).
+# Default deny for the namespace, then the browser workers' egress. REPLACE the database address as there.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: webcheck-browser}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Browser workers: nothing in; out to DNS, the database, and TCP 80/443 on PUBLIC addresses only (the same
+# rule as the HTTP workers; the sandbox's per-run egress proxy narrows each run to its registered scope).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: browser-worker, namespace: webcheck-browser}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: browser-worker}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock: {cidr: 10.20.0.10/32}                                   # REPLACE: the PostgreSQL server
+      ports:
+        - {protocol: TCP, port: 5432}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10          # CGNAT
+              - 127.0.0.0/8
+              - 169.254.0.0/16         # link-local, metadata 169.254.169.254
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.88.99.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::/127
+              - ::ffff:0:0/96
+              - 64:ff9b:1::/48
+              - 100::/64
+              - 2001::/32              # Teredo
+              - 2001:db8::/32
+              - 2002::/16              # 6to4
+              - 64:ff9b::/96           # NAT64 (review FR-18)
+              - fc00::/7               # ULA
+              - fe80::/10              # link-local
+              - ff00::/8
+      ports:
+        - {protocol: TCP, port: 80}
+        - {protocol: TCP, port: 443}

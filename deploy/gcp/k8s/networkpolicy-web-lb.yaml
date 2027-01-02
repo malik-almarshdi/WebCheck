@@ -1,0 +1,14 @@
+# The web pods accept port 8000 only from Google's load-balancer and health-check ranges, and from the monitoring
+# namespaces (the repository's Prometheus, or Google Managed Prometheus in gmp-system).
+- op: replace
+  path: /spec/ingress
+  value:
+    - from:
+        - ipBlock: {cidr: 130.211.0.0/22}
+        - ipBlock: {cidr: 35.191.0.0/16}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: gmp-system}
+      ports:
+        - {protocol: TCP, port: 8000}

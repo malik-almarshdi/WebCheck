@@ -1,0 +1,63 @@
+# AppArmor profile for the WebCheck BROWSER worker container (docker-compose.browser.yml), for AppArmor hosts
+# (Ubuntu, Debian, SUSE). Docker's `docker-default` profile has `deny mount,`, which stops the browser sandbox
+# from building its private root; Ubuntu 23.10+ additionally restricts unprivileged user namespaces to profiles
+# that allow `userns`. This profile is docker-default (github.com/moby/profiles, apparmor/template.go at commit
+# 8c7b0d245fcc96dcb12ded02e1c2a976933cda90, Apache-2.0) with exactly these changes:
+#   * `userns,`                 unprivileged user namespaces (AppArmor 4)
+#   * `mount`/`pivot_root`      allowed (the kernel still checks them against the new user namespace's
+#                               capabilities: they only ever affect the sandbox's own mount namespace)
+#   * everything else as in docker-default, including the /proc and /sys write denials.
+#
+# NOT TESTED where it was written (no AppArmor there). Load and check on the target:
+#   sudo apparmor_parser -r -W deploy/apparmor/webcheck-browser-worker
+#   then uncomment `apparmor=webcheck-browser-worker` in deploy/docker-compose.browser.yml and run the browser
+#   check in docs/DEPLOYMENT.md ("Browser worker", verification).
+abi <abi/4.0>,
+#include <tunables/global>
+
+profile webcheck-browser-worker flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  deny network alg,
+  deny network vsock,
+  capability,
+  file,
+  umount,
+  userns,
+  mount,
+  pivot_root,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=webcheck-browser-worker,
+  ptrace (trace,tracedby,read,readby) peer=webcheck-browser-worker,
+}

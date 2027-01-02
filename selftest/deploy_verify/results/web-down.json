@@ -1,0 +1,12 @@
+{
+  "url": "https://localhost:9444",
+  "ok": false,
+  "checked_at": "2027-01-02T01:33:04.992338+00:00",
+  "checks": [
+    {
+      "check": "/healthz answers 200 ok",
+      "ok": false,
+      "detail": "HTTP 502 b'<html>\\r\\n<head><title>502 Bad Gateway</title></head>\\r\\n<body>\\r\\n<center><h1>502 Bad'"
+    }
+  ]
+}

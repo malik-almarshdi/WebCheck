@@ -180,7 +180,7 @@ def test_p5r06_result_is_redacted_with_the_credential_values():
     from webcheck.engines import ExtendedEngine
     s = types.SimpleNamespace(browser_testing="off", is_production=False, vault_key_dir=None, vault_current_key=None)
     eng = ExtendedEngine(None, s, evidence=types.SimpleNamespace(add=lambda *a, **k: None))
-    eng.opener = lambda: types.SimpleNamespace(open=lambda c, p: {"kind": "bearer_token", "token": SECRET,
+    eng.opener = lambda: types.SimpleNamespace(open=lambda c, p, **kw: {"kind": "bearer_token", "token": SECRET,
                                                                    "origin": "https://shop.example"})
     eng.client_factory = lambda: types.SimpleNamespace(
         fetch=lambda u: types.SimpleNamespace(error="x"))
@@ -253,7 +253,7 @@ def test_r202_metadata_and_asset_evidence_are_redacted():
         ok=True, timed_out=False, seconds=1, data=data, egress={}, files={}))
     eng = ExtendedEngine(None, s, runner=runner, evidence=types.SimpleNamespace(
         add=lambda scan, kind, name, d, secrets=(): saved.append(json.dumps(d))))
-    eng.opener = lambda: types.SimpleNamespace(open=lambda c, p: {"kind": "form_login", "username": "u@example.test",
+    eng.opener = lambda: types.SimpleNamespace(open=lambda c, p, **kw: {"kind": "form_login", "username": "u@example.test",
                                                                   "password": pw, "origin": "http://127.0.0.1:9"})
     import webcheck.credentials as creds
     orig = creds.CredentialOpener.forget

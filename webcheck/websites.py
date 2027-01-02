@@ -201,6 +201,25 @@ class WebsiteService:
                         if kept != row.test_profile:
                             changes["test_profile"] = "sign-in and API document URLs cleared (new origin)"
                             row.test_profile = kept
+                from webcheck.browser_authorizations import origin_of_url
+                if origin_of_url(row.url) != origin_of_url(new_url):
+                    # production readiness (0025): the target owner authorised browser testing of the old
+                    # address only; open authorisations end with the move (runs also refuse a mismatch)
+                    from sqlalchemy import select as _select
+
+                    from webcheck.models import BrowserAuthorization
+                    open_auths = list(s.scalars(_select(BrowserAuthorization).where(
+                        BrowserAuthorization.website_id == row.id,
+                        BrowserAuthorization.status.in_(("pending", "approved"))).with_for_update()))
+                    for a in open_auths:
+                        a.status, a.decided_by, a.decided_at = "revoked", user_id, datetime.now(timezone.utc)
+                        # review NR-05: each one is its own browser_auth.revoke event, not only website.update detail
+                        self._record(s, actor_id=user_id, action="browser_auth.revoke", project_id=row.project_id,
+                                     target_type="browser_authorization", target_id=a.id,
+                                     details={"website_id": str(row.id), "origin": a.origin,
+                                              "reason": "the website moved to a new origin"})
+                    if open_auths:
+                        changes["browser_authorizations"] = f"{len(open_auths)} revoked (new origin)"
                 row.name, row.url, row.normalized_url = new_name, new_url, normalise_url(new_url)
                 row.updated_at = datetime.now(timezone.utc)
                 if changes:

@@ -1,0 +1,12 @@
+# Plain HTTP answers only with a permanent redirect to HTTPS (308, as the reviewed nginx configuration does);
+# TLS 1.2+ with the modern cipher set (the SSL policy from deploy/gcp/terraform).
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: webcheck
+  namespace: webcheck
+spec:
+  redirectToHttps:
+    enabled: true
+    responseCodeName: PERMANENT_REDIRECT
+  sslPolicy: webcheck-tls12

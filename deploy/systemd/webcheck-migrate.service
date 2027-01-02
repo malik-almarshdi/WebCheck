@@ -1,0 +1,45 @@
+# One-shot before the web app starts (webcheck-web.service Requires= it): schema migration and role grants as the
+# OWNER role, then verify-db. Safe to repeat (concurrent runs wait on an advisory lock).
+[Unit]
+Description=WebCheck database migration and verification
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=webcheck
+Group=webcheck
+WorkingDirectory=/opt/webcheck/app
+Environment=WEBCHECK_ENV=production PYTHONDONTWRITEBYTECODE=1
+Environment=WEBCHECK_APP_DB_ROLE=webcheck_app WEBCHECK_WORKER_DB_ROLE=webcheck_worker
+LoadCredential=owner_database_url:/etc/webcheck/credentials/owner_database_url
+Environment=WEBCHECK_DATABASE_URL_FILE=/run/credentials/webcheck-migrate.service/owner_database_url
+ExecStart=/opt/webcheck/venv/bin/python -m webcheck migrate
+ExecStart=/opt/webcheck/venv/bin/python -m webcheck verify-db
+TimeoutStartSec=15min
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077

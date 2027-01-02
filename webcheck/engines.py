@@ -5,10 +5,12 @@ restricted paths) → API tests from the OpenAPI document → front-end asset au
 appended and the summary recomputed. Every phase records what it did or why it was skipped, so a report never
 implies a test ran when it did not.
 
-Gates (unchanged from Phase 3):
+Gates:
 * ``WEBCHECK_BROWSER_TESTING=off`` (default): no browser runs; the check is reported as skipped.
 * ``local``: only loopback targets (synthetic local fixtures and the demo app), never in production.
-  Real-target browser testing needs the owner's approval and a new setting; it is not implemented as a switch.
+* ``authorized`` (production readiness): real websites, each only with an approved authorisation from its owner,
+  checked when the run starts (``webcheck/browser_authorizations.py``): exactly the registered scope under the
+  production egress rules, intrusive browser probes only when separately authorised, every decision audited.
 * API tests and safe probes go through the SSRF-safe HTTP client like the rest of the scan; data-changing
   API operations run only if the website's test profile allows them (admin, audited).
 """
@@ -53,6 +55,23 @@ def _loopback(host: str) -> bool:
 
 class CredentialRefused(Exception):
     pass
+
+
+REPORT_OPERATIONS = 200
+
+
+def api_report_meta(exchange: dict, spec_url, unsafe_allowed: bool) -> dict:
+    """What the report shows about the API run. ``operations_not_listed`` here is every documented operation
+    the report does not list (past the first REPORT_OPERATIONS records, or never recorded one by one because the
+    specification was huge); the exchange log's ``operations_unread_not_listed`` counts only the latter."""
+    ops = exchange.get("operations") or []
+    documented = exchange.get("operations_documented", len(ops))
+    return {"spec_url": spec_url, "requests": len(exchange.get("requests") or []),
+            "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": unsafe_allowed,
+            "operations_documented": documented,
+            "operations_executed": sum(1 for o in ops if o.get("executed")),
+            "operations": ops[:REPORT_OPERATIONS],
+            "operations_not_listed": max(0, documented - min(len(ops), REPORT_OPERATIONS))}
 
 
 def credential_refusal(opened: dict, origin: str, settings) -> str | None:
@@ -128,8 +147,11 @@ class ExtendedEngine:
         # Review R2-01: the authorised origin is the registered website's, never where its pages redirect to
         authorised = options.site_url or result.get("target_url") or target
         parts = urlsplit(authorised)
-        origin = f"{parts.scheme}://{parts.netloc}"
-        host = (parts.hostname or "").lower()
+        # review NR-09: normalised (lower case, no default port, no user info, no trailing dot), the same form as
+        # the recorded authorisations and the browser's own addresses, so the origin checks match exactly
+        from webcheck.browser_authorizations import origin_of_url
+        origin = origin_of_url(authorised) or f"{parts.scheme}://{parts.netloc}"
+        host = (parts.hostname or "").lower().rstrip(".")
         left = origin_of(target) != origin_of(authorised)
         checks: list[CheckResult] = []
         meta: dict = {"browser": None, "api": None, "assets": None, "credential": None,
@@ -142,7 +164,7 @@ class ExtendedEngine:
             checks.append(_skipped("authentication", why))
         elif options.credential_id:
             try:
-                opened = self.opener().open(options.credential_id, options.project_id)
+                opened = self.opener().open(options.credential_id, options.project_id, scan_id=scan_id)
                 secrets = [str(v) for k, v in opened.items() if k != "kind" and isinstance(v, str) and len(v) >= 4
                            and k in ("password", "token", "value", "username")]
                 refusal = credential_refusal(opened, origin, self.settings)
@@ -180,7 +202,9 @@ class ExtendedEngine:
             if not (stop and stop.is_set()):
                 self._assets(scan_id, target, inventories, checks, meta, secrets)
             login_url = options.login_url or (opened or {}).get("login_url")
-            if options.rate_limit_probe and login_url and not (stop and stop.is_set()):
+            if options.rate_limit_probe and options.probes_withheld is not None:
+                checks.append(_skipped("login_rate_limit", options.probes_withheld))
+            if options.rate_limit_probe and options.probes_withheld is None and login_url and not (stop and stop.is_set()):
                 from scanner.api_tests import origin_of
                 from scanner.security_extra import check_login_rate_limit
                 if origin_of(login_url) == origin_of(origin + "/"):      # last: a lock-out must not hurt the rest
@@ -203,12 +227,20 @@ class ExtendedEngine:
     def _browser(self, scan_id, options, result, target, origin, host, opened, secrets, checks, meta) -> list:
         from scanner import browser_checks as bc
         mode = getattr(self.settings, "browser_testing", "off")
-        if mode != "local":
+        auth = None
+        if mode == "authorized":
+            # the target owner's authorisation, checked now (when the run starts), audited either way
+            from webcheck.browser_authorizations import check_run
+            auth = check_run(self.db, options.website_id, options.site_url or origin, scan_id)
+            why = None if auth.allowed else auth.reason
+        elif mode != "local":
             why = "Browser testing is turned off on this server (WEBCHECK_BROWSER_TESTING=off)."
         elif self.settings.is_production or not _loopback(host):
-            why = ("Browser testing is limited to local test targets; real-target browser testing has not been "
-                   "approved by the owner.")
+            why = ("Browser testing is limited to local test targets on this server "
+                   "(WEBCHECK_BROWSER_TESTING=local).")
         else:
+            why = None
+        if why is None:
             problem = self.runner().available()
             why = f"The isolated browser is not available on this worker: {problem}" if problem else None
         if why:
@@ -217,12 +249,24 @@ class ExtendedEngine:
             return []
         from webcheck.browser.proxy import EgressPolicy
         port = urlsplit(origin).port or (443 if origin.startswith("https") else 80)
-        policy = EgressPolicy(scope=(host,), third_party="block", dev_loopback={host: {port}}, production=False)
+        intrusive = bool(options.security_probes) and options.probes_withheld is None
+        if auth is None:                                # local synthetic fixtures (development)
+            policy = EgressPolicy(scope=(host,), third_party="block", dev_loopback={host: {port}}, production=False)
+        else:
+            # exactly the registered scope, under the production egress rules; private hosts only through an
+            # approved internal target of this project; the loopback allowance only for lab tests outside
+            # production
+            from webcheck.egress import TargetService
+            targets = tuple(TargetService(self.db).approved_for(options.project_id)) if options.project_id else ()
+            lab = (not self.settings.is_production) and _loopback(host)
+            policy = EgressPolicy(scope=auth.scope, third_party=auth.third_party, targets=targets,
+                                  dev_loopback={host: {port}} if lab else {}, production=not lab)
+            intrusive = intrusive and auth.intrusive_allowed      # condition 4: separately authorised
         from scanner.api_tests import origin_of
         pages = [p["url"] for p in result.get("pages", []) if isinstance(p, dict) and p.get("url")
                  and origin_of(p["url"]) == origin_of(origin)][:options.max_pages]      # R2-01
         start = [origin + "/"] + [u for u in pages if u.rstrip("/") != origin]       # signed in, start at home
-        job = {"pages": start, "crawl": True, "responsive": True, "probe_inputs": bool(options.security_probes),
+        job = {"pages": start, "crawl": True, "responsive": True, "probe_inputs": intrusive,
                "max_pages": min(40, max(options.max_pages, 30)), "page_timeout_ms": 15000,
                "total_seconds": 150, "screenshots": True, "html": True, "secrets": [],
                "target_origin": origin, "login_url": options.login_url,
@@ -240,14 +284,18 @@ class ExtendedEngine:
         meta["browser"] = {"ran": True, "ok": rr.ok, "timed_out": rr.timed_out, "seconds": rr.seconds,
                            "pages": len(data.get("pages") or []), "browser": str(data.get("browser", ""))[:40],
                            "egress": rr.egress, "error": str(data.get("error", ""))[:300] or None,
-                           "trusted_ca": str(data.get("trusted_ca"))[:60] if data.get("trusted_ca") else None}
+                           "trusted_ca": str(data.get("trusted_ca"))[:60] if data.get("trusted_ca") else None,
+                           "mode": mode, "intrusive_probes": intrusive}
+        if auth is not None:
+            meta["browser"]["authorization"] = {"id": auth.authorization_id, "scope": list(auth.scope),
+                                                "third_party": auth.third_party, "expires_at": auth.expires_at}
         resp = bc.responsive(data)
         checks += [bc.navigation(data), bc.console(data), bc.network(data), *bc.forms(data),
                    *([resp] if resp else []), *bc.input_probes(data), *bc.script_signals(data),
                    *bc.object_access(data, standard_account=options.standard_account),
                    *bc.authentication(data, origin + "/", opened and opened.get("kind")),
                    *bc.access_control(data, origin + "/", options.login_url)]
-        if options.security_probes:
+        if intrusive:
             checks += self._app_request_probes(data, origin, result)
         self._save_browser_evidence(scan_id, data, rr, secrets)
         return [{**p["inventory"], "_page": str(p.get("url"))[:500]} for p in data.get("pages") or []
@@ -340,13 +388,7 @@ class ExtendedEngine:
                                              anon_client=self.client(), examples=dict(options.api_examples),
                                              standard_account=options.standard_account)
         checks += api_checks
-        ops = exchange.get("operations") or []
-        meta["api"] = {"spec_url": options.api_spec_url, "requests": len(exchange["requests"]),
-                       "skipped_unsafe": exchange.get("skipped_unsafe", 0), "unsafe_allowed": options.allow_unsafe_api,
-                       "operations_documented": exchange.get("operations_documented", len(ops)),
-                       "operations_executed": sum(1 for o in ops if o.get("executed")),
-                       "operations": ops[:200],
-                       "operations_not_listed": exchange.get("operations_documented", len(ops)) - min(len(ops), 200)}
+        meta["api"] = api_report_meta(exchange, options.api_spec_url, options.allow_unsafe_api)
         self._add(scan_id, "json", "API requests and responses - no credential values", exchange, secrets)
 
     def _assets(self, scan_id, target, inventories, checks, meta, secrets=()):

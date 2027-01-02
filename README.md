@@ -16,6 +16,15 @@
 
 ---
 
+## Documentation
+
+Installation `docs/INSTALL.md` · production deployment `docs/DEPLOYMENT.md` · configuration
+`docs/CONFIGURATION.md` · administrators `docs/ADMIN_GUIDE.md` · users `docs/USER_GUIDE.md` · troubleshooting
+`docs/TROUBLESHOOTING.md` · backup and recovery `docs/BACKUP_RECOVERY.md` · incidents
+`docs/INCIDENT_RESPONSE.md` · security policy `docs/SECURITY_POLICY.md` (design and reviews: `docs/SECURITY.md`) ·
+upgrades `docs/UPGRADE.md` · building and verifying the images `docs/IMAGE_BUILD.md` · monitoring `docs/MONITORING.md` · operations `docs/OPERATIONS.md` · what still prevents
+a production release `docs/PRODUCTION_READINESS.md`.
+
 ## Overview
 
 WebCheck is a web application built with Python and Flask. Enter the URL of any publicly accessible website, click **Start Scan**, and WebCheck crawls the site's public pages. There's no registration, no login and no API key. Every result comes from real HTTP requests and real HTML analysis; there is no mock data.
@@ -584,6 +593,15 @@ All settings are validated when the app starts. An invalid value stops it with a
 | `WEBCHECK_DATABASE_URL` | empty | PostgreSQL URL (`postgresql://user:password@host:5432/db`). Turns on the quality platform: accounts, websites, history, monitoring and alerts. It's never printed or logged. |
 | `WEBCHECK_REGISTRATION` | `open`; **`closed` in production** | `closed` hides the sign-up page; create accounts with `python -m webcheck create-user`. |
 | `WEBCHECK_REQUIRE_LOGIN` | on in production with a database; otherwise off | `1` requires signing in for the scanner and its API too: no anonymous scanning. Needs `WEBCHECK_DATABASE_URL`. `0` allows anonymous scanning. |
+| `WEBCHECK_<NAME>_FILE` | — | Any `WEBCHECK_*` variable can be read from a file instead (Docker/Kubernetes secrets, systemd credentials); setting both is refused. |
+| `WEBCHECK_BROWSER_MANIFEST` | empty | Path of the browser build manifest (`python -m webcheck browser-manifest write PATH`); browser runs refuse to start when the installed browser differs (SEC-06). |
+| `WEBCHECK_MONITORING_TOKEN` | empty | Bearer token (32+ characters) for `/healthz/details` and `/metrics`; public `/healthz` shows only ok/status. |
+| `WEBCHECK_PUBLIC_URL` | empty | The `https://` address of this installation, used in e-mailed and one-time links. Needed for e-mail and single sign-on. |
+| `WEBCHECK_REQUIRE_MFA` | `off`; **`admins` in production** | `admins` or `all`: those accounts must use two-step sign-in (TOTP). |
+| `WEBCHECK_MAIL_BACKEND` | `none` | `smtp` (with `WEBCHECK_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_TLS`, `WEBCHECK_MAIL_FROM`) for invitations and password resets; `file` (development, `WEBCHECK_MAIL_DIR`). Without e-mail, links are shown once to the person who created them. |
+| `WEBCHECK_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` | empty | OpenID Connect single sign-on; optional `WEBCHECK_OIDC_ALLOWED_DOMAINS`, `WEBCHECK_OIDC_AUTO_CREATE`, `WEBCHECK_OIDC_LABEL`, and `WEBCHECK_PASSWORD_LOGIN=0` to turn password sign-in off. |
+
+The complete reference, with production requirements, is `docs/CONFIGURATION.md`.
 
 ### Logging
 
@@ -802,7 +820,7 @@ The tests use a local fixture website and cover:
   Object-level authorisation (IDOR) is checked with neighbouring ids only. The sign-in rate-limit probe covers
   HTML sign-in forms only. Details: `docs/QA_REPORT.md`.
 
-- **JavaScript isn't executed by the HTTP scan.** The isolated browser checks run pages in Chromium, but only for local test targets until real-target browser testing is approved. The HTTP scan analyses the HTML the server returns, as most crawlers and link previews do. For single-page apps (React, Vue and so on) that build their links and content in the browser, only the initial HTML shell is analysed, so fewer pages, links and images are found. WebCheck **detects** this situation and explains it with an informational "JavaScript-rendered page" finding.
+- **JavaScript isn't executed by the HTTP scan.** The isolated browser checks run pages in Chromium: for local test targets in development, and for real websites only with `WEBCHECK_BROWSER_TESTING=authorized` and the website owner's approved authorisation (docs/SECURITY.md). The HTTP scan analyses the HTML the server returns, as most crawlers and link previews do. For single-page apps (React, Vue and so on) that build their links and content in the browser, only the initial HTML shell is analysed, so fewer pages, links and images are found. WebCheck **detects** this situation and explains it with an informational "JavaScript-rendered page" finding.
 - Line numbers refer to the HTML as the server sent it (what Ctrl+U shows), not to template or source files in your project.
 - **External links aren't checked** (by design in this version). External images are checked only when you enable the option.
 - **`robots.txt` isn't read.** Crawl rules aren't consulted. The page limit, depth limit, 5-minute cap and rate limiting keep the load on a site low.

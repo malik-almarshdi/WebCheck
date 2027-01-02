@@ -163,7 +163,8 @@ def _setup(app, db, monkeypatch):
     ana = client_for(app, "ana@example.com")                 # project owner (and admin role)
     pid = ana.post("/api/projects", json={"name": "Portal"}).get_json()["project"]["id"]
     tester = client_for(app, "tester@example.com")
-    ana.post(f"/api/projects/{pid}/members", json={"email": "tester@example.com", "role": "tester"})
+    from test_auth import invite
+    invite(app, ana, pid, "tester@example.com", "tester")
     sec = client_for(app, "sec@example.com")
     monkeypatch.setenv("WEBCHECK_DATABASE_URL", db.url)
     assert cli.main(["grant-admin", "sec@example.com"]) == 0

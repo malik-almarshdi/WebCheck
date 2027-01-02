@@ -1,5 +1,83 @@
 # Changelog
 
+## Production readiness (`feature/production-readiness`, 2026-12-31)
+
+- Enterprise operation (2027-01-02):
+  - cloud architecture record `docs/CLOUD_ARCHITECTURE.md` (provider evaluation for in-Kingdom hosting,
+    recommended design, cost estimate, isolation model, operations ownership, decisions D-14 to D-16);
+  - Kubernetes browser workers in their own namespace (`deploy/k8s/browser/`), PodDisruptionBudgets and zone
+    spreading, and a policy check (`deploy/scripts/check-k8s.py`, with a self-test, in CI);
+  - the deployment path: `deploy.yml` (manual, protected environments, attested images only),
+    `check-release.sh`, `deploy-k8s.sh` (migration first, automatic rollback) and `verify-deployment.py`, with
+    tests and a self-test against the production stack;
+  - a load and concurrency test (`selftest/load/`);
+  - `audit-export` (incremental, tamper-evident audit export for a SIEM or an archive).
+
+- Security closure: SEC-03 (signed-in evidence for testers and above), SEC-04 (invitation-only membership,
+  no account enumeration), SEC-05 (known-device lockout allowance), SEC-06 (hash-locked worker requirements,
+  verified browser build manifest), SEC-10 (credential use, evidence and report access audited), SEC-12
+  (minimal public health; token-protected details and Prometheus metrics; API description behind sign-in).
+- Identity: TOTP two-step sign-in (required for platform administrators in production by default), password
+  change and recovery, administrator reset links, two-step reset and sign-out, OpenID Connect single sign-on,
+  configurable SMTP e-mail. Migration 0024.
+- Production: secrets from files (`WEBCHECK_*_FILE`), gunicorn, containers, compose, Kubernetes and systemd
+  units, reverse proxy, egress firewall rules, backup/restore and upgrade scripts, Prometheus alerts
+  (`deploy/`); production-configuration check (`selftest/production_check/`): 51/51, including the production
+  reverse proxy itself (`deploy/nginx/nginx.conf`, `nginx -t` and its rules) and the production gunicorn
+  configuration.
+- Real-site browser testing under the owner's conditions (migration 0025): `WEBCHECK_BROWSER_TESTING=authorized`;
+  per-website authorisations from the target's owner (recorded by a project owner, approved by a platform
+  administrator outside the project, 1–90 days), checked when every run starts, exactly the registered scope under
+  the production egress rules, intrusive browser probes only when separately authorised, every decision audited;
+  moving a website revokes its authorisations; `WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1` refused in production.
+- Independent review of that change (NR-01..NR-10): with `authorized`, the scan's HTTP probes and the rate-limit
+  probe also need the owner's separate authorisation for intrusive testing; a form-login credential is never typed
+  into or sent to another origin; wildcards only inside the website's domain; the newest approval decides; every
+  revocation audited.
+- A host nginx must be 1.25.1 or later (`http2 on;`); the container image pins the 1.30 stable line
+  (`nginx:1.30-alpine`; 1.28 has ended and lacks 34 later security fixes). `nginx -t` and the proxy check pass
+  with 1.30.9 built from source; the image digest is still to be resolved and reviewed (`docs/IMAGE_BUILD.md`,
+  "The proxy image"). In `build-images.sh`, the tag is set once (`NGINX_BASE`), image tags are matched
+  literally (their dots were patterns), and `verify` now prints why it stops when no nginx pin is found (review
+  NG-01..NG-03).
+- Deployment checks with the real tools (`deploy/scripts/check-deploy-configs.sh`, CI job `deploy-configs`):
+  promtool with alert unit tests, kubeconform on the rendered Kubernetes files, hadolint, shellcheck,
+  systemd-analyze. Fixes in `backup.sh` (retention) and `drill.sh` (masked failures) found that way.
+- Image build and verification procedure (`docs/IMAGE_BUILD.md`, `deploy/scripts/build-images.sh`),
+  `browser-manifest compare` and `check-expected`. **Not yet carried out**: SEC-06 / FR-07 stay open.
+- Wildcard scopes checked against the full, pinned Public Suffix List (RV-02).
+- `.github/workflows/image-build.yml`: the image build procedure on a GitHub-hosted runner (host A only; host B
+  stays an ordinary non-GitHub host): stages resolve, record and build, run only by hand or on `image-build/<stage>/**`
+  branches; GitHub artifact attestations for the archives, the build record and the manifest; trivy isolated with no
+  rights; publishing only by hand to an approved private registry in a protected environment. Its security policy is
+  checked by `deploy/scripts/check-workflows.py` (with actionlint, in `deploy-configs`). **Not run yet**: SEC-06 /
+  FR-07 stay open.
+- Sign-in guard on the whole browser context: while the password is in the form nothing goes to another origin
+  (pop-ups, dedicated workers, subresources, WebSockets included); pop-ups are closed before the guard is lifted;
+  service and shared workers are removed from pages; during the sign-in the egress proxy itself allows only the
+  target origin (beacons and keep-alive requests on page close, a worker's WebSocket), lifted by the child with a
+  token once the sign-in's own browser context is closed (which cancels anything still in flight); cookies, local
+  storage and IndexedDB carried to the crawl hold no plain or encoded copy of a secret (percent, form, HTML, JSON, base64, hex; whole values or tokens in them; up to four layers; values over 256 KB or nested past 64 levels are dropped); out-of-scope names are refused
+  before any DNS lookup (review SR-01..SR-24). Not covered: a copy transformed otherwise (split, encrypted) that a script keeps in the target origin's storage.
+- NR-09: origins compared in one normalised form; a malformed origin matches nothing.
+- `docs/IMAGE_BUILD.md` states the exact blocker (the Claude workspace's proxy rejects the Docker Hub hosts with
+  HTTP 403, workspace network policy) and the external build-host procedure: prerequisites, the exact pinned
+  inputs, a command summary and the required evidence; `pin-bases --check` confirms the base digests on host B.
+- Docs: installation, deployment, configuration reference, administrator and user manuals, troubleshooting,
+  backup and recovery, incident response, security policy, upgrade, monitoring.
+- Health score version 3 unchanged; history does not compare scores of different versions.
+- Host B package (decided 2027-01-02: the lead engineer's own computer): `deploy/scripts/host-b.sh` (`digests`,
+  `record`, `verify-evidence`) and `docs/HOST_B.md` for Linux, macOS and Windows (WSL2). Each of the four base
+  digests is matched separately, Prometheus also against quay.io; the evidence is checksummed and checked before
+  the record stage may start (12 tests).
+- Google Cloud deployment as code, not applied: `deploy/gcp/terraform` (network, company-held keys, Cloud Armor,
+  private GKE with Binary Authorization and `podPidsLimit`, Cloud SQL HA, registry, secrets, the deploy
+  workflow's keyless identity bound to the repository, branch, workflow and environment) and the GKE overlay
+  `deploy/gcp/k8s`, with `deploy/gcp/deploy-rbac.yaml`. Checked in CI: kubeconform, `check-k8s.py --gcp` with a
+  self-test, `tofu fmt` and `tofu validate`.
+- `WEBCHECK_TRUST_PROXY_PROTO` and `WEBCHECK_TRUST_PROXY_HOST`: trusted hops per header, for load balancers that
+  append to `X-Forwarded-For` and pass `X-Forwarded-Host` through (GCP-02). Defaults keep the old behaviour.
+
 ## QA phase (`feature/qa-hardening`, 2026-12-31)
 
 Self-testing turned into product fixes; full report in `docs/QA_REPORT.md`.

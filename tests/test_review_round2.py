@@ -50,7 +50,8 @@ def team(app, db, site, **roles):
     wid = ana.post("/api/websites", json={"url": site + "/", "project_id": pid}).get_json()["website"]["id"]
     for email, role in roles.items():
         clients[email] = client_for(app, email)
-        assert ana.post(f"/api/projects/{pid}/members", json={"email": email, "role": role}).status_code == 201
+        from test_auth import invite
+        assert invite(app, ana, pid, email, role).status_code == 202
     return pid, wid, clients
 
 

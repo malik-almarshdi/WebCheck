@@ -51,6 +51,11 @@ class ScanOptions:
     security_probes: bool = False    # extended HTTP security checks + safe probes (test profiles turn it on)
     site_url: str | None = None      # the registered website: the only origin credentials are used on
     api_examples: tuple = ()         # (name, value) pairs for API path/query parameters (e.g. real ids)
+    website_id: str | None = None    # set by the worker from the scan row (never from input): the browser
+                                     # authorisation is looked up for this website when the run starts
+    probes_withheld: str | None = None  # set by the worker (never from input): why intrusive probes do not run
+                                        # (WEBCHECK_BROWSER_TESTING=authorized without the owner's separate
+                                        # authorisation, review NR-01); the probe checks are then reported skipped
 
     @classmethod
     def from_dict(cls, data: dict | None, *, extended: bool = False) -> "ScanOptions":
@@ -208,7 +213,14 @@ def _run_scan(url: str, options: ScanOptions, progress, cancel_event, client: Sa
             report("analysis", 96, "Running safe security probes")
             from urllib.parse import urlsplit as _split
             linked = [u for u in crawl.link_sources if _split(u).query]     # links with parameters, crawled or not
-            checks += run_security_checks(client, first.final_url, first, [p.url for p in pages] + linked)
+            checks += run_security_checks(client, first.final_url, first, [p.url for p in pages] + linked,
+                                          probes=options.probes_withheld is None)
+            if options.probes_withheld is not None:
+                from .catalogue import describe
+                for cid in ("cors", "error_handling", "exposed_files", "open_redirect", "xss_indicators",
+                            "sqli_indicators", "sqli_boolean"):
+                    d = describe(cid)
+                    checks.append(CheckResult(cid, d["name"], d["category"], "skipped", options.probes_withheld, []))
             slow = [p for p in pages if (p.elapsed_ms or 0) >= 3000]
             checks.append(CheckResult("page_speed", "Slow pages", "Performance", "passed" if not slow else "warning",
                                       f"{len(pages)} page(s) timed", [Finding(

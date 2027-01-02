@@ -234,6 +234,58 @@ def sweep_orphans(uid: int, base_dir: str | None = None, max_age: float = 600.0)
     return {"processes": killed, "dirs": removed}
 
 
+def _uid_map_is_identity(path: str = "/proc/self/uid_map") -> bool:
+    """True when uid 0 here is uid 0 of the host (no user-namespace remapping)."""
+    try:
+        with open(path) as f:
+            for line in f:
+                inside, outside, _count = (int(x) for x in line.split())
+                if inside == 0:
+                    return outside == 0
+    except (OSError, ValueError):
+        return True                                        # unknown: assume the worst
+    return False
+
+
+def host_root_refusal(environ=None, euid: int | None = None, uid_map: str = "/proc/self/uid_map") -> str | None:
+    """Independent review FR-06: the browser renders hostile pages, so its worker must not be the host's real root (a sandbox escape would then be host root). Allowed: a non-root worker, or root inside a
+    user namespace (Docker userns-remap, rootless Docker, Kubernetes user namespaces). An operator who accepts the
+    risk sets WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 (logged at every refusal check)."""
+    environ = os.environ if environ is None else environ
+    # every environment (re-review of FR-06: production refuses real-site browser runs anyway, so a production-only
+    # guard never ran where the browser does run)
+    if (os.geteuid() if euid is None else euid) != 0 or not _uid_map_is_identity(uid_map):
+        return None
+    if environ.get("WEBCHECK_BROWSER_ALLOW_HOST_ROOT") == "1":
+        log.warning("browser worker runs as the host's root (WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1)",
+                    extra={"event": "browser_host_root"})
+        return None
+    return ("the browser worker runs as the host's root without a user namespace: run it as a non-root user or "
+            "with user-namespace remapping (docs/DEPLOYMENT.md), or set WEBCHECK_BROWSER_ALLOW_HOST_ROOT=1 to "
+            "accept the risk")
+
+
+def signin_lock_for(job: dict, secret_input: dict | None) -> tuple[tuple[str, int] | None, str | None]:
+    """Review SR-12/SR-13: a form-login run starts with the egress proxy allowing only the target origin; the child
+    lifts that with a one-time token once its sign-in guard is lifted. Other credentials add nothing to a form."""
+    if not secret_input or secret_input.get("kind") != "form_login":
+        return None, None
+    import secrets as _secrets
+    from urllib.parse import urlsplit
+    from webcheck.browser.proxy import normalise_host
+    try:
+        p = urlsplit(str(job.get("target_origin") or ""))
+        # review SR-18: the same form the proxy compares with (IPv6 in its canonical form)
+        raw = p.hostname or ""
+        host = normalise_host(f"[{raw}]" if ":" in raw else raw) or ""
+        port = p.port or (443 if p.scheme == "https" else 80)
+    except ValueError:
+        host, port = "", 0
+    if not host:                                  # no target: nothing may be reached until the child unlocks
+        host, port = "invalid.", 0
+    return (host, port), _secrets.token_urlsafe(32)
+
+
 class BrowserRunner:
     def __init__(self, browser_user: str = "wcbrowser", browsers_path: str | None = None,
                  timeout_seconds: float = 180.0, base_dir: str | None = None, limits: Limits | None = None):
@@ -266,6 +318,9 @@ class BrowserRunner:
 
     def available(self) -> str | None:
         """Why isolated browser runs cannot start here, or None."""
+        refused = host_root_refusal()
+        if refused:
+            return refused
         for tool in ("unshare",) + (("setpriv",) if os.geteuid() == 0 else ()):
             if shutil.which(tool) is None:
                 return f"{tool} (util-linux) is not installed"
@@ -286,6 +341,12 @@ class BrowserRunner:
             for target in (base, CODE_PACKAGE, self.browsers_path):
                 if not _traversable(target):
                     return f"the browser user cannot reach {target!r} (a parent directory has no search permission for others)"
+        from webcheck.browser.pin import check_environment
+        # SEC-06: with WEBCHECK_BROWSER_MANIFEST set, only the recorded build runs (hashed once per process);
+        # checked before anything else about Playwright, so a mismatch is reported whatever else is missing
+        refused = check_environment(self.browsers_path)
+        if refused:
+            return refused
         try:
             import playwright  # noqa: F401
         except ImportError:
@@ -357,9 +418,13 @@ class BrowserRunner:
             os.mkdir(ctl, 0o711)
             os.chmod(ctl, 0o711)
             sock = os.path.join(ctl, "proxy.sock")
-            proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident)
+            lock, token = signin_lock_for(job, secret_input)
+            proxy = EgressProxy(sock, policy, self.limits, resolver=resolver, socket_owner=ident,
+                                signin_lock=lock, unlock_token=token)
             proxy.start()
             job = {**job, "socket": "ctl/proxy.sock", "stdin_secrets": secret_input is not None}
+            if token:                                 # only the child reads job.json (0600); page content cannot
+                job["egress_unlock_token"] = token
             job_path = os.path.join(work, "job.json")
             with open(job_path, "w", encoding="utf-8") as f:
                 json.dump(job, f)

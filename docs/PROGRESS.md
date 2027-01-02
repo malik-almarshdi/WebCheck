@@ -88,11 +88,13 @@ The owner allows browser testing of real websites **only** when all of these hol
 
 Saha internal systems remain prohibited until explicit organisational authorisation is obtained.
 
-**State of the code:** real-target browser runs are still refused (`WEBCHECK_BROWSER_TESTING` accepts only
-`off` and `local`). Turning them on needs a small, reviewed change that enforces the conditions in code:
-an authorisation record per website (who authorised, the exact origin and scope, expiry), checked by the worker
-before a browser run; the egress policy scoped to that registered origin; and data-changing API tests still
-requiring their separate confirmation. Until then the safe default stands.
+**State of the code (PR #11, migration 0025):** the conditions are enforced in code by
+`WEBCHECK_BROWSER_TESTING=authorized`: an authorisation record per website (who authorised, contact, where the
+written authorisation is kept, the exact origin and scope, third-party policy, intrusive flag, at most 90 days),
+requested by a project owner and approved by a platform administrator who never belonged to the project; checked
+by the worker when each browser run starts; the egress policy limited to the registered scope with the production
+rules; intrusive browser probes only when separately authorised; data-changing API tests still need their own
+confirmation. Every decision is audited (`browser.run`). See `docs/SECURITY.md`, "Browser testing authorisation".
 
 ## Self-testing (2026-12-30)
 
@@ -106,7 +108,7 @@ WebCheck scans itself with no finding above Info in the HTTPS lab; 33/33 script 
 (after tuning; 0/11 independent), each detection re-checked by hand against the lab; blind benchmark 27/28 (after
 tuning; 13/28 independent, earlier); shop 22/22 with 0 false positives on its fixed twin. No check is reported
 Passed without having tested something. Independent reviews: PR #9 ready; PR #10 FR-01..FR-09 fixed and
-confirmed (FR-09 and its follow-up N-1/N-2 by a second confirmation); two Info notes left open (QA report §16).
+confirmed (FR-09 and its follow-up N-1/N-2 by a second confirmation); the two Info notes left open then were resolved in PR #11 (`3f9dcdc`).
 
 ## Final integration (2026-12-31, approved by the repository owner)
 
@@ -122,16 +124,61 @@ one chain (single head, applied to an empty database); full suites at `6111239`:
 each 1136 passed, 14 skipped; 3.13 with the browser tests 1168 passed, 14 skipped; 0 failures. `main` is
 unchanged (`4918352`); nothing is deployed.
 
+## Production readiness (PR #11, `feature/production-readiness`, draft, not merged)
+
+Branch from `feature/m1-quality-platform` (`2b76011`). Done:
+
+* Security closure: SEC-03, SEC-04, SEC-05, SEC-10, SEC-12 fixed; SEC-06 partly (the reviewed browser manifest
+  needs a clean image build, see below); independent review FR-01..FR-20 fixed or accepted.
+* Identity: TOTP two-step sign-in, password change and recovery, invitations, OIDC single sign-on, SMTP (migration
+  0024).
+* Real-site browser testing under the owner's conditions, enforced in code (migration 0025,
+  `WEBCHECK_BROWSER_TESTING=authorized`); independent review NR-01..NR-10: two Medium (NR-01 HTTP probes, NR-02
+  form-login origin) and the Lows fixed; Info accepted or documented; re-review RV-01..RV-05: approve, RV-01 and
+  RV-05 (redirect leaks) fixed. Report: `docs/PRODUCTION_READINESS.md`.
+* Deployment files (`deploy/`), operations and user documentation, production-configuration check (51/51, with
+  the real nginx and gunicorn configuration), backup/restore drill and upgrade/rollback at schema 0025.
+* Deployment files checked with the real tools, also in CI (promtool with alert unit tests, kubeconform, hadolint,
+  shellcheck, systemd-analyze); RV-02 fixed (full, pinned Public Suffix List); the image build and verification
+  procedure prepared and tested without Docker (`docs/IMAGE_BUILD.md`), **not yet carried out**.
+* Sign-in credential guard on the whole browser context (pop-ups, dedicated workers, subresources, WebSockets), plus an egress-proxy sign-in lock (only the target origin until the child lifts it); out-of-scope names refused before DNS; NR-09 fixed (review SR-01..SR-24).
+* Image build on GitHub Actions: the resolve stage ran and passed (run 53188359218, 2027-01-01; no image built
+  or pushed). The proxy moves from the ended 1.28 line to `nginx:1.30-alpine` (NG-01..NG-03; `nginx -t` and the
+  proxy check pass with 1.30.9 built from source). Next: a second resolve run for the new tag, then the digest
+  review and commit (awaiting the owner's approval).
+* The resolve stage ran again for the new tag (run 53198636646); the reviewed base digests are committed
+  (`c8a84c2`). Host B's independent check is prepared but not run (no host B available).
+* Enterprise operation: cloud architecture and costs (`docs/CLOUD_ARCHITECTURE.md`); Kubernetes browser workers
+  and a manifest policy check; deploy, verify and automatic rollback; load test; audit export. Status against the
+  14 expectations: `docs/PRODUCTION_READINESS.md`.
+* Decided 2027-01-02: public cloud HTTPS; the lead engineer's computer is host B. Done: the host B package
+  (`docs/HOST_B.md`, `deploy/scripts/host-b.sh`, tested); the Google Cloud deployment as code (`deploy/gcp/`,
+  validated, not applied); proxy trust per header (GCP-01..GCP-03). Next: the lead engineer runs host B's
+  `digests` phase; the record stage only after its evidence passes `verify-evidence`.
+
+What still prevents a production release (outside this workspace or needing the organisation):
+
+1. **Container images were never built** here (the Claude workspace's proxy rejects the Docker Hub hosts with HTTP 403 (workspace network policy)): base, nginx and
+   Prometheus digests are placeholders, and the **reviewed browser manifest (SEC-06, FR-07: Medium, partly fixed)**
+   can only be recorded from a clean image build checked against a second build: follow `docs/IMAGE_BUILD.md` on
+   two external build hosts (host A can be GitHub Actions: `.github/workflows/image-build.yml`, prepared, not run).
+   SEC-06 / FR-07 stay open until then.
+2. A staging deployment on the target platform (D-2): user-namespace remapping or rootless Docker, AppArmor, cgroup
+   v2, IPv6 egress rules, a live Prometheus and alerting, Kubernetes if chosen; then the drill on staging.
+3. Organisation decisions: D-1 identity provider, D-8 mail server, D-9 use of the Saha name, D-10 company CA,
+   D-12 vulnerability contact, D-13 which websites and who approves browser testing.
+4. Merging PR #11 (the owner's approval), then `feature/m1-quality-platform` into `main` (the owner's decision).
+
 ## Next steps (resume here)
 
 Phases 1–11, the self-testing phase and the QA phase are complete and integrated in
 `feature/m1-quality-platform`. Remaining, each needing a decision or a separate change:
 
-1. Real-target browser testing under the owner's conditions above (authorisation record, enforced in code).
+1. ~~Real-target browser testing under the owner's conditions~~ (done in PR #11, migration 0025).
 2. Merging `feature/m1-quality-platform` into `main` (the owner's decision; not done).
 3. Deployment (D-2) and the pending decisions D-1, D-5, D-7, D-8 in `docs/SECURITY.md`.
 4. Accepted residual risks: `docs/SECURITY.md` (P5-01…05, R3-02/03; Info items), and the QA phase's open items:
    SEC-03 (D-11), SEC-04 (D-8), SEC-05 (accepted), SEC-06 (partly), SEC-10, SEC-12 (accepted); decisions D-9
    (Saha name) and D-10 (company CA).
-5. Before any deployment: a scan of the production configuration (SR-14); independent re-labelling of the
-   Juice Shop findings.
+5. Before any deployment: the production-configuration check exists (PR #11, 51/51 on one machine); a scan of the
+   real production configuration (SR-14) and independent re-labelling of the Juice Shop findings remain.

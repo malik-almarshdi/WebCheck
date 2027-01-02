@@ -1,0 +1,51 @@
+# One-shot: `migrate` (schema + role grants) then `verify-db`, as the OWNER role. Run before rolling out a new
+# version (delete the finished Job first: kubectl -n webcheck delete job webcheck-migrate --ignore-not-found).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: webcheck-migrate
+  namespace: webcheck
+  labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: migrate}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: webcheck, app.kubernetes.io/component: migrate}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: migrate
+          image: registry.example.com/webcheck-web:2.0.0a3   # the SAME version as the web image being rolled out
+          command: [sh, -c, "python -m webcheck migrate && python -m webcheck verify-db"]
+          env:
+            - {name: WEBCHECK_ENV, value: production}
+            - {name: WEBCHECK_DATABASE_URL_FILE, value: /run/secrets/webcheck/owner_database_url}
+            - {name: WEBCHECK_APP_DB_ROLE, value: webcheck_app}
+            - {name: WEBCHECK_WORKER_DB_ROLE, value: webcheck_worker}
+          volumeMounts:
+            - {name: secrets, mountPath: /run/secrets/webcheck, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            limits: {cpu: "1", memory: 512Mi}
+      volumes:
+        - name: secrets
+          secret:
+            secretName: webcheck-owner          # a separate Secret: only this Job can read the owner's URL
+            defaultMode: 0440
+            items:
+              - {key: owner_database_url, path: owner_database_url}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}

@@ -11,7 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 import jobs
-from test_auth import make_app, register
+from test_auth import invite, make_app, register
 from test_history import LINK, Script, run
 from webcheck import policy
 from webcheck.models import PROJECT_ROLES, AuditEvent, Notification, ProjectMember
@@ -46,8 +46,8 @@ def team(app, site, *roles):
     clients = {"owner": ana}
     for role in roles:
         c = client_for(app, f"{role}@example.com")
-        r = ana.post(f"/api/projects/{pid}/members", json={"email": f"{role}@example.com", "role": role})
-        assert r.status_code == 201, r.get_json()
+        r = invite(app, ana, pid, f"{role}@example.com", role)
+        assert r.status_code == 202, r.get_json()
         clients[role] = c
     return pid, wid, clients
 
@@ -256,7 +256,8 @@ def test_security_events_are_audited(app, db, site, script):
     login(bad, email="nobody@example.com", password="wrong-password-123")
     acts = _actions(db)
     for expected in [("account.register", "success"), ("project.create", "success"), ("website.create", "success"),
-                     ("member.add", "success"), ("authz.denied", "denied"), ("scan.start", "success"),
+                     ("member.invite", "success"), ("member.invite_accept", "success"), ("authz.denied", "denied"),
+                     ("scan.start", "success"),
                      ("website.delete", "success"), ("auth.login", "failure")]:
         assert expected in acts, f"missing {expected} in {acts}"
     with db.session() as s:
@@ -293,7 +294,7 @@ def test_audit_details_never_hold_secrets():
 def test_project_audit_visible_to_admins_only(app, db, site):
     pid, _, clients = team(app, site, "tester", "admin")
     events = clients["admin"].get(f"/api/projects/{pid}/audit").get_json()["events"]
-    assert {e["action"] for e in events} >= {"project.create", "website.create", "member.add"}
+    assert {e["action"] for e in events} >= {"project.create", "website.create", "member.invite"}
     assert clients["tester"].get(f"/api/projects/{pid}/audit").status_code == 403
     assert clients["owner"].get("/api/admin/audit").status_code == 403        # not a platform administrator
 
@@ -338,9 +339,13 @@ def test_permission_table_changes_are_deliberate():
         "project.rename": "owner", "project.members.manage": "owner",
         # Phase 2 and 4 (reviewed with them)
         "environment.view": "viewer", "environment.manage": "admin", "evidence.view": "viewer",
+        "evidence.view_authenticated": "tester",
         "project.retention": "owner", "credential.view": "tester", "credential.manage": "admin", "finding.review": "tester",
+        # production readiness (migration 0025, reviewed with it: NR-01..NR-10)
+        "browser_auth.request": "owner", "browser_auth.view": "admin",
     }
-    assert policy.PLATFORM_ACTIONS == {"target.approve", "target.revoke", "user.manage", "audit.view_all"}
+    assert policy.PLATFORM_ACTIONS == {"target.approve", "target.revoke", "user.manage", "audit.view_all",
+                                       "browser_auth.approve", "browser_auth.revoke"}
 
 
 def test_platform_admin_is_granted_only_from_the_command_line_and_audited(app, db, monkeypatch, capsys):

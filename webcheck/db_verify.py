@@ -16,15 +16,17 @@ from sqlalchemy import text
 
 RLS_TABLES = ("projects", "project_members", "websites", "scans", "findings", "notifications",
               "alerted_issues", "internal_targets", "project_membership_events", "environments", "evidence",
-              "credentials", "finding_reviews")
+              "credentials", "finding_reviews", "project_invitations", "browser_authorizations")
 PINNED_FUNCTIONS = ("audit_events_append_only", "audit_events_server_fields", "project_membership_events_append_only",
                     "project_membership_record", "webcheck_uid", "webcheck_is_system", "webcheck_is_platform_admin",
                     "webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
-                    "webcheck_project_claimable", "projects_created_by")
+                    "webcheck_project_claimable", "projects_created_by", "webcheck_invitation_lookup",
+                    "webcheck_accept_invitation", "webcheck_scan_metrics")
 SAFE_PATH = "search_path=pg_catalog, public, pg_temp"
 DEFINER_FUNCTIONS = ("webcheck_member_projects", "webcheck_project_is_empty", "webcheck_scan_counts",
                      "webcheck_project_claimable",
-                     "project_membership_record")
+                     "project_membership_record", "webcheck_invitation_lookup", "webcheck_accept_invitation",
+                     "webcheck_scan_metrics")
 # Review Q-03: what the protections must look like, not only that they exist. Regenerate from a freshly
 # migrated database with `python -m webcheck verify-db --print-fingerprints` whenever a migration changes a
 # policy or one of these functions (tests/test_review_p1.py checks a fresh database matches).
@@ -41,10 +43,14 @@ FUNCTION_SHA256 = {                               # sha256(prosrc)[:16]: the sto
     "webcheck_project_is_empty": "fa08e800fd068327",
     "webcheck_scan_counts": "6191686d51e03e47",
     "webcheck_uid": "f32fec1377de1d08",
+    "webcheck_invitation_lookup": "95a89ff8da627cc9",      # 0024 (production readiness)
+    "webcheck_accept_invitation": "7b1642831598adbd",
+    "webcheck_scan_metrics": "13ea9af15487a42d",
 }
 POLICIES = {                                      # (table, name, command); all permissive
     ("alerted_issues", "alerted_issues_member", "ALL"), ("findings", "findings_of_visible_scans", "ALL"),
     ("internal_targets", "internal_targets_member_or_platform_admin", "ALL"), ("notifications", "notifications_own", "ALL"),
+    ("browser_authorizations", "browser_authorizations_member_or_platform_admin", "ALL"),       # 0025
     ("project_members", "project_members_add", "INSERT"), ("project_members", "project_members_change", "UPDATE"),
     ("project_members", "project_members_platform_admin_lock", "UPDATE"), ("project_members", "project_members_read", "SELECT"),
     ("project_members", "project_members_remove", "DELETE"),
@@ -54,6 +60,7 @@ POLICIES = {                                      # (table, name, command); all 
     ("projects", "projects_read_write", "ALL"), ("scans", "scans_visible", "ALL"), ("websites", "websites_member", "ALL"),
     ("environments", "environments_member", "ALL"), ("evidence", "evidence_of_visible_scans", "ALL"),
     ("credentials", "credentials_member", "ALL"), ("finding_reviews", "finding_reviews_member", "ALL"),
+    ("project_invitations", "project_invitations_member", "ALL"),
 }
 TRIGGER_DEFS = {                                  # (table, trigger) -> (function, tgtype); every one enabled "O"
     ("audit_events", "audit_events_no_truncate"): ("audit_events_append_only", 34),
@@ -66,11 +73,12 @@ TRIGGER_DEFS = {                                  # (table, trigger) -> (functio
 }
 # Policy expressions are printed by the server, and the printing can differ between major versions: the hash
 # is checked on the version WebCheck is tested on, and reported (not passed) on others.
-POLICY_EXPR_SHA256 = {16: "86db6fec660f3f32"}   # 0023 added finding_reviews_member
+POLICY_EXPR_SHA256 = {16: "a3862724e405354b"}   # 0025 added browser_authorizations_member_or_platform_admin
 
 COUNTED = ("users", "projects", "project_members", "websites", "scans", "findings", "audit_events",
            "project_membership_events", "internal_targets", "environments", "evidence", "credentials",
-           "finding_reviews")
+           "finding_reviews", "project_invitations", "password_resets", "mfa_recovery_codes", "oidc_identities",
+           "browser_authorizations")
 
 
 # Review F3-02: has_table_privilege ignores column-level grants; a column INSERT on webcheck_system_roles was

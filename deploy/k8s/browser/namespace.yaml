@@ -1,0 +1,16 @@
+# Browser workers get their own namespace. They cannot meet Pod Security "restricted": they run as root INSIDE a
+# user namespace (hostUsers: false), with six capabilities, a Localhost seccomp profile and an unmasked /proc
+# (docs/DEPLOYMENT.md, "Browser worker"). "baseline" is enforced: it allows those six capabilities, Localhost
+# seccomp and AppArmor profiles, and uid 0. It forbids host namespaces, hostPath volumes, privileged containers
+# and CAP_SYS_ADMIN. If your cluster's baseline refuses `procMount: Unmasked` for these pods even with
+# `hostUsers: false`, the pods are rejected: fail closed. Then change `enforce` to `privileged` for THIS namespace
+# only, keep `warn`/`audit`, and record the exception (staging check, docs/CLOUD_ARCHITECTURE.md).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: webcheck-browser
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

@@ -1,0 +1,4 @@
+# Copy to production.tfvars (not committed).
+project_id  = "REPLACE-webcheck-production"
+environment = "production"
+admin_cidrs = [{ cidr = "203.0.113.0/24", name = "REPLACE-company-office" }]

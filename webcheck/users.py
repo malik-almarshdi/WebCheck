@@ -53,6 +53,7 @@ class UserAdminService:
 
     def _public(self, u: User) -> dict:
         return {"id": str(u.id), "email": u.email, "active": u.is_active, "platform_admin": u.is_platform_admin,
+                "mfa": u.mfa_enabled_at is not None,
                 "created_at": u.created_at.isoformat() if u.created_at else None,
                 "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
                 "failed_logins": u.failed_logins,

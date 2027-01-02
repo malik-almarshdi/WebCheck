@@ -64,6 +64,10 @@
       show(data.error || ("Request failed (HTTP " + res.status + ")."), false);
       return;
     }
+    if (data.notice) {                    // e.g. a one-time invitation link: keep it on screen, do not reload
+      show(data.notice, true);
+      return;
+    }
     if (redirect) {
       const obj = data.project || data.credential || data.environment || data.target || data.member || {};
       window.location.assign(redirect.replace("{id}", encodeURIComponent(obj.id || "")));

@@ -158,7 +158,7 @@ def test_credentials_are_write_only_with_server_side_roles(app, db, site):
     assert c["adam@example.com"].post(base, json=_form()).status_code == 400    # duplicate name
     url = f"{base}/{cred['id']}"
     r = c["adam@example.com"].put(url + "/secret", json={"fields": {"origin": "https://staging.example.test",
-                                                                     "username": "u2", "password": "N3w-Secret-99"}})
+                                                                     "username": "rotated-user-2", "password": "N3w-Secret-99"}})
     assert r.status_code == 200 and r.get_json()["credential"]["version"] == 2
     assert c["ted@example.com"].put(url + "/secret", json={"fields": {"username": "x", "password": "y"}}).status_code == 403
     assert c["adam@example.com"].patch(url, json={"name": "Renamed"}).get_json()["credential"]["name"] == "Renamed"
@@ -166,7 +166,8 @@ def test_credentials_are_write_only_with_server_side_roles(app, db, site):
         row = s.execute(text("select * from credentials")).mappings().one()
         dump = json.dumps({k: (v.hex() if isinstance(v, bytes) else str(v)) for k, v in row.items()})
         details = " ".join(str(d) for d in s.scalars(text("select details from audit_events where action like 'credential.%'")))
-    for plain in ("N3w-Secret-99", PASSWORD, "u2", "qa-admin"):
+    # (long, distinctive values: "u2" is 7532 in hex, which random ciphertext or an id contains by chance)
+    for plain in ("N3w-Secret-99", PASSWORD, "rotated-user-2", "qa-admin"):
         assert plain not in dump and plain.encode().hex() not in dump and plain not in details
     assert c["adam@example.com"].delete(url).status_code == 200
     with db.session() as s:
@@ -272,7 +273,7 @@ def test_vault_keygen_command(tmp_path):
 
 def test_configuration_gates():
     base = {"WEBCHECK_ENV": "production", "WEBCHECK_SECRET_KEY": "x" * 48}
-    with pytest.raises(ConfigError, match="Real-target browser testing is not available"):
+    with pytest.raises(ConfigError, match="must be 'off', 'local'"):
         load_settings({"WEBCHECK_BROWSER_TESTING": "on"})
     with pytest.raises(ConfigError, match="not allowed in production"):
         load_settings({**base, "WEBCHECK_BROWSER_TESTING": "local"})
